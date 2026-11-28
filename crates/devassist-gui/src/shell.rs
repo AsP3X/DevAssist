@@ -443,7 +443,10 @@ fn draw_status(ui: &Ui, status: Rect, shown: Option<&Status>, palette: Palette) 
     let said = widgets::ellipsis(&text, &small, right - left, ui);
     let (gone, shown) = notice_fade(ui.ctx(), (text, colour), (said.clone(), pos2(left, y)));
     if let Some(gone) = gone {
-        painter.text(gone.at, Align2::LEFT_CENTER, gone.painted, small.clone(), gone.colour.gamma_multiply(gone.opacity));
+        // Kept to the room the message has now: the old words never lie over the notes.
+        let room = Rect::from_min_max(pos2(status.left(), status.top()), pos2(right.max(status.left()), status.bottom())).intersect(status);
+        let clipped = painter.with_clip_rect(room);
+        clipped.text(gone.at, Align2::LEFT_CENTER, gone.painted, small.clone(), gone.colour.gamma_multiply(gone.opacity));
     }
     // At rest the words are in their own colour, untouched.
     let colour = if shown < 1.0 { colour.gamma_multiply(shown) } else { colour };
@@ -476,8 +479,11 @@ struct Notice {
     changes: u64,
     /// The message came by a change, and fades in; else it was the first one drawn, there at once.
     fades: bool,
-    /// The message before it, kept to fade out.
-    gone: Option<Said>,
+    /// The opacity the message was drawn at.
+    shown: f32,
+    /// The message before it, kept to fade out, and the opacity it had when it was replaced (one still fading in
+    /// fades out from where it had come to).
+    gone: Option<(Said, f32)>,
 }
 
 /// A message that fades out, with how far: its opacity, from 1 down to 0.
@@ -494,7 +500,8 @@ struct Fading {
 
 /// The status bar's message fading: a new message (other words or another colour than in the last pass) fades in over
 /// [`theme::MOTION_TINT`], and the one it replaced fades out over the same time from a kept copy of its words where
-/// they were painted (so nothing moves). The new words are there in the very frame they are given, and the old
+/// they were painted (so nothing moves), from the opacity they had (a message replaced while still fading in fades out
+/// from there, never back from full). The new words are there in the very frame they are given, and the old
 /// words go in the frame they are dropped, as without motion; only their opacity moves. The first message drawn, and
 /// one after a pass the bar was not drawn in, are there at once. Gives the message fading out, if any, and the
 /// opacity of the message shown: exactly 1 at rest and with motion off.
@@ -508,19 +515,20 @@ fn notice_fade(ctx: &egui::Context, (text, colour): (String, Color32), (said, at
             if (kept.now.text.as_str(), kept.now.colour) == (now.text.as_str(), now.colour) {
                 (kept.changes, kept.fades, kept.gone)
             } else {
-                (kept.changes.wrapping_add(1), true, Some(kept.now))
+                (kept.changes.wrapping_add(1), true, Some((kept.now, kept.shown)))
             }
         }
         Some(kept) => (kept.changes.wrapping_add(1), false, None),
         None => (0, false, None),
     };
     let shown = if fades { motion::flag_from(ctx, id.with(("in", changes)), true, false, theme::MOTION_TINT, Ease::Linear) } else { 1.0 };
-    let fading =
-        gone.as_ref().map(|gone| (gone, 1.0 - motion::flag_from(ctx, id.with(("out", changes)), true, false, theme::MOTION_TINT, Ease::Linear)));
-    let fading = fading.filter(|(_, opacity)| *opacity > 0.0);
-    let out = fading.as_ref().map(|(gone, opacity)| Fading { painted: gone.painted.clone(), at: gone.at, colour: gone.colour, opacity: *opacity });
-    let gone = fading.map(|(gone, _)| gone.clone());
-    ctx.data_mut(|data| data.insert_temp(id, Notice { now, pass, changes, fades, gone }));
+    let fading = gone.as_ref().map(|(gone, from)| {
+        (gone, *from, from * (1.0 - motion::flag_from(ctx, id.with(("out", changes)), true, false, theme::MOTION_TINT, Ease::Linear)))
+    });
+    let fading = fading.filter(|(.., opacity)| *opacity > 0.0);
+    let out = fading.as_ref().map(|(gone, _, opacity)| Fading { painted: gone.painted.clone(), at: gone.at, colour: gone.colour, opacity: *opacity });
+    let gone = fading.map(|(gone, from, _)| (gone.clone(), from));
+    ctx.data_mut(|data| data.insert_temp(id, Notice { now, pass, changes, fades, shown, gone }));
     (out, shown)
 }
 
@@ -1092,5 +1100,41 @@ mod tests {
         // With motion off a new message is whole at once and the old one gone.
         motion::set_on(&moving.ctx, false);
         assert_eq!(inks(&mut moving, 0.01, &old), (Some(quiet), None));
+    }
+
+    #[test]
+    fn a_message_replaced_while_it_fades_in_fades_out_from_where_it_was_inside_its_room() {
+        let quiet = theme::palette(Mode::Light).quiet;
+        let said = |text: &str| Status { text: text.to_owned(), ..Status::default() };
+        let first = said("Sorted by name, and a long sentence after it so that it reaches far to the right of the bar.");
+        let second = said("Opened the folder.");
+        let noted = Status { notes: vec![(Icon::Folder, "C:/a/long/folder/of/forks".to_owned())], ..said("Fetching.") };
+        let mut moving = moving();
+        let shell = |moving: &mut Moving, after: f64, status: &Status| moving_shell(moving, after, Page::Repositories, Some(status));
+        shell(&mut moving, 0.0, &first);
+        shell(&mut moving, 0.0, &first);
+        shell(&mut moving, 0.0, &second);
+        let reached = ink(&shell(&mut moving, f64::from(MOTION_TINT) / 4.0, &second), &second.text).unwrap();
+        assert!(0 < reached.a() && reached.a() < quiet.a(), "{reached:?}");
+        // A third message comes before the second is whole: the second fades out from where it had come to.
+        let shapes = shell(&mut moving, 0.0, &noted);
+        let going = ink(&shapes, &second.text).unwrap();
+        assert!(going.a() <= reached.a(), "the second went back up to {going:?} from {reached:?}");
+        // The copy of the long first message, replaced by one with a note, keeps out of the note's place.
+        shell(&mut moving, f64::from(MOTION_TINT), &first);
+        shell(&mut moving, f64::from(MOTION_TINT), &first);
+        let shapes = shell(&mut moving, 0.0, &noted);
+        let note = shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().ends_with("forks") => Some(text.pos.x),
+                _ => None,
+            })
+            .unwrap();
+        let copy = shapes
+            .iter()
+            .find(|clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text().starts_with("Sorted by name")))
+            .unwrap();
+        assert!(copy.clip_rect.right() < note, "the old words lie over the note: {:?} past {note}", copy.clip_rect);
     }
 }

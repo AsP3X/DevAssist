@@ -871,7 +871,7 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
         let under_line = index + 1 < plan.rows.len();
         let hover = table::hover_tint(ui.ctx(), id, hovered, palette);
         table::draw_fill(ui.painter(), &Fill { row: place, shown, panel, under_line, hover }, &[fill], palette);
-        draw_row(ui, place, shown, &plan.columns, row, palette, id);
+        draw_row(ui, place, shown, &plan.columns, row, palette, (id, &plan.repo));
         let [folder, github] = button_rects(place, &plan.columns);
         let folder = row.folder.then(|| row_button(ui, folder, shown, Icon::FolderOpen, OPEN_THE_FOLDER, palette, id.with("folder")).clicked());
         let github = row.github.then(|| row_button(ui, github, shown, Icon::ExternalLink, OPEN_ON_GITHUB, palette, id.with("github")).clicked());
@@ -987,8 +987,9 @@ fn draw_head(ui: &Ui, head: Rect, plan: &Plan, palette: Palette) {
 }
 
 /// Paints a fork's cells in the row at `place` (of which `shown` is in view); a cut cell shows all of its words on
-/// hover, named from `id`.
-fn draw_row(ui: &Ui, place: Rect, shown: Rect, c: &ForkColumns, row: &Row, palette: Palette, id: Id) {
+/// hover, named from `id`; its ahead bar is named by `id` and the repository `repo` whose forks are shown, so the fork
+/// of the same owner of another repository is another bar.
+fn draw_row(ui: &Ui, place: Rect, shown: Rect, c: &ForkColumns, row: &Row, palette: Palette, (id, repo): (Id, &str)) {
     let at = |span: Span| place.left() + span.left;
     draw_cell(ui, place, shown, at(c.fork), &row.fork, c.fork.width, palette, id.with("fork"));
     for (span, cell, name) in [(c.branches, &row.branches, "branches"), (c.pulls, &row.pulls, "pulls"), (c.newest, &row.newest, "newest")] {
@@ -997,7 +998,7 @@ fn draw_row(ui: &Ui, place: Rect, shown: Rect, c: &ForkColumns, row: &Row, palet
         }
     }
     let y = place.center().y;
-    table::draw_forward(ui.painter(), at(c.ahead), y, columns::forward(row.ahead, c.room), c.room, palette, id.with("ahead-bar"));
+    table::draw_forward(ui.painter(), at(c.ahead), y, columns::forward(row.ahead, c.room), c.room, palette, id.with(("ahead-bar", repo)));
     let words_left = at(c.ahead) + columns::rule_length(c.room) + RULE_LABEL_GAP;
     draw_cell(ui, place, shown, words_left, &row.ahead_words, place.left() + c.ahead.right() - words_left, palette, id.with("ahead"));
     let mut left = at(c.state);
@@ -2605,5 +2606,35 @@ pub(crate) mod tests {
         for after in [0.0, half] {
             assert_eq!(highlight_bars(&mut moving, after, &repos, &mut screen), [filtered], "{after} s after the filter");
         }
+    }
+
+    #[test]
+    fn the_forks_highlight_moves_with_the_rows_as_they_scroll() {
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let mut repos = many(30);
+        let mut screen = Screen::default();
+        let mut moving = moving();
+        let row = |repos: &Repos, owner: &str, scroll: f32| {
+            let plan = plan_at(&context(), repos, [1440.0, 900.0]);
+            row_rect(&plan, scroll, owner).unwrap().intersect(table::body_rect(plan.panel))
+        };
+        repos.move_fork(4);
+        highlight_bars(&mut moving, 0.0, &repos, &mut screen);
+        highlight_bars(&mut moving, 0.0, &repos, &mut screen);
+        // Scrolled with the highlight where it is: the bar is on its row at once.
+        screen.scroll = 2.0 * ROW_HEIGHT;
+        for after in [0.0, half] {
+            assert_eq!(highlight_bars(&mut moving, after, &repos, &mut screen), [row(&repos, "owner-004", screen.scroll)], "{after} s on");
+        }
+        // On its way two rows down, the rows scroll a row further: the bar goes on between the two rows where they are.
+        repos.move_fork(2);
+        highlight_bars(&mut moving, 0.0, &repos, &mut screen);
+        let early = highlight_bars(&mut moving, half / 2.0, &repos, &mut screen);
+        screen.scroll += ROW_HEIGHT;
+        let scrolled = highlight_bars(&mut moving, 0.0, &repos, &mut screen);
+        let (old, new) = (row(&repos, "owner-004", screen.scroll), row(&repos, "owner-006", screen.scroll));
+        assert!(scrolled.len() == 1 && old.top() < scrolled[0].top() && scrolled[0].top() < new.top(), "{scrolled:?}");
+        assert!((scrolled[0].top() - (early[0].top() - ROW_HEIGHT)).abs() < 1e-3, "moved with the rows: {scrolled:?} after {early:?}");
+        assert_eq!(highlight_bars(&mut moving, f64::from(MOTION_GLIDE), &repos, &mut screen), [new]);
     }
 }

@@ -420,7 +420,7 @@ fn task(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, 
     painter.text(pos2(left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.name, &medium, TASK_NAME, ui), medium.clone(), palette.on_glass);
     let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
     if item.state != ItemState::Waiting {
-        let fill = eased(ui.ctx(), Id::unique(("dialog-task-bar", run, index)), item.bar_fill(), item.state == ItemState::Running);
+        let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
         draw_bar(painter, bar.min, TASK_BAR, fill, palette);
     }
     let colour = match item.state {
@@ -438,6 +438,8 @@ fn task(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, 
 /// What a bar of the dialog kept of its fill between frames ([`eased`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Rise {
+    /// The run it is the bar of.
+    run: u64,
     /// The fill it was going to.
     target: f32,
     /// How many times its fill fell back: each fall starts a movement of its own, so it drops at once.
@@ -447,9 +449,10 @@ struct Rise {
 /// The fill `share` of a bar named `id` as drawn: while `going` (its task or run goes on), a fill that grows eases
 /// to it over [`MOTION_GLIDE`] (eased out) from where it was; a fill that falls back (the steps start over) is there
 /// at once, so the bar never runs backwards. Once it has ended (not `going`), with motion off, on first sight and at
-/// rest it is `share` exactly: a bar is full in the frame its run ends. `None` (not known) stays `None`. Name each
-/// bar by its run (`Repos::job_stamp`), so a new run starts afresh.
-fn eased(ctx: &Context, id: Id, share: Option<f64>, going: bool) -> Option<f64> {
+/// rest it is `share` exactly: a bar is full in the frame its run ends. `None` (not known) stays `None`. `id` names
+/// the bar by its place in the dialog (one kept fill each), `run` the run it is a bar of (`Repos::job_stamp`): a new
+/// run starts afresh.
+fn eased(ctx: &Context, (id, run): (Id, u64), share: Option<f64>, going: bool) -> Option<f64> {
     let share = share?;
     if !going {
         return Some(share);
@@ -457,12 +460,21 @@ fn eased(ctx: &Context, id: Id, share: Option<f64>, going: bool) -> Option<f64> 
     #[expect(clippy::cast_possible_truncation, reason = "a share between 0 and 1, which f32 holds")]
     let target = share.clamp(0.0, 1.0) as f32;
     let kept = ctx.data(|data| data.get_temp::<Rise>(id));
-    let falls = kept.map_or(0, |kept| if target < kept.target { kept.falls.wrapping_add(1) } else { kept.falls });
-    let now = Rise { target, falls };
+    let falls = match kept {
+        Some(kept) if kept.run == run => {
+            if target < kept.target {
+                kept.falls.wrapping_add(1)
+            } else {
+                kept.falls
+            }
+        }
+        _ => 0,
+    };
+    let now = Rise { run, target, falls };
     if kept != Some(now) {
         ctx.data_mut(|data| data.insert_temp(id, now));
     }
-    let drawn = motion::value(ctx, id.with(falls), target, MOTION_GLIDE, Ease::Out);
+    let drawn = motion::value(ctx, id.with((run, falls)), target, MOTION_GLIDE, Ease::Out);
     Some(if drawn.to_bits() == target.to_bits() { share } else { f64::from(drawn) })
 }
 
@@ -492,7 +504,7 @@ fn count(ui: &Ui, rect: Rect, progress: &ForkProgress, (run, going): (u64, bool)
     let bar = pos2(inner.left(), inner.top() + words.size().y + COUNT_GAP);
     inset.painter.galley(inner.min, words, palette.on_glass);
     let share = if progress.total == 0 { 0.0 } else { f64::from(progress.done) / f64::from(progress.total) };
-    let share = eased(ui.ctx(), Id::unique(("dialog-count-bar", run)), Some(share), going);
+    let share = eased(ui.ctx(), (Id::unique("dialog-count-bar"), run), Some(share), going);
     draw_bar(&inset.painter, bar, inner.width(), share, palette);
     if let Some(pause) = &progress.pause {
         let top = bar.y + PROGRESS_HEIGHT + COUNT_GAP;
@@ -1264,12 +1276,13 @@ mod tests {
         assert!(window.repos().mode == CoreMode::List);
         assert!(window.repaint, "the frame that hid it asks for the next at once");
     }
+
     #[test]
     fn a_bar_eases_up_as_its_steps_advance_drops_at_once_and_is_its_fill_once_its_run_ends() {
         let half = f64::from(MOTION_GLIDE) / 2.0;
         let mut moving = crate::widgets::tests::moving();
-        let run = |stamp: u64| Id::unique(("test-bar", stamp));
-        let mut fill = |after: f64, id: Id, share: Option<f64>, going: bool| moving.frame(after, |ui| eased(ui.ctx(), id, share, going));
+        let run = |stamp: u64| (Id::unique("test-bar"), stamp);
+        let mut fill = |after: f64, id: (Id, u64), share: Option<f64>, going: bool| moving.frame(after, |ui| eased(ui.ctx(), id, share, going));
         // First sight: its fill at once.
         assert_eq!(fill(0.0, run(1), Some(0.25), true), Some(0.25));
         // A step on (Steps 1 of 4 to 2 of 4): where it was, halfway on its way, then the new fill exactly.
@@ -1300,5 +1313,29 @@ mod tests {
         // With motion off a new fill is there at once.
         crate::motion::set_on(&moving.ctx, false);
         assert_eq!(moving.frame(0.01, |ui| eased(ui.ctx(), run(2), Some(0.9), true)), Some(0.9));
+    }
+
+    #[test]
+    fn a_running_tasks_bar_eases_to_its_next_step_in_the_dialog() {
+        let mut job = run(&["api", "web"], 3);
+        job.on(JobEvent::Steps(1, 4));
+        let mut window = Window::new(session_with(job));
+        crate::motion::set_on(&window.ctx, true);
+        let mut time = 0.0;
+        let mut width = |window: &mut Window, after: f64| {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+            let bars = filled_bars(window, parts(window).tasks);
+            assert_eq!(bars.len(), 1, "{bars:?}");
+            bars[0].width()
+        };
+        width(&mut window, 0.0);
+        let quarter = width(&mut window, 0.5);
+        assert!((quarter - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{quarter}");
+        window.session.repos_mut().unwrap().job.as_mut().unwrap().on(JobEvent::Steps(3, 4));
+        assert!((width(&mut window, 0.01) - quarter).abs() < 1e-3, "where it was");
+        let midway = width(&mut window, f64::from(MOTION_GLIDE) / 2.0);
+        assert!(quarter < midway && midway < (TASK_BAR * 0.75).round(), "halfway: {midway}");
+        assert!((width(&mut window, f64::from(MOTION_GLIDE)) - (TASK_BAR * 0.75).round()).abs() < 1e-3);
     }
 }

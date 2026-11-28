@@ -310,7 +310,8 @@ pub fn segments(ui: &mut Ui, rect: Rect, segments: &[Segment<'_>], palette: Pale
     let places = segment_rects(&painter, rect, segments);
     // The chosen segment's pill glides from the segment chosen before; on its way it is painted by itself, under the
     // segments' words, and no segment paints its own.
-    let pill = ui.scope_id().with(("segments-pill", rect.min.x.to_bits()));
+    // One mark per control: a resize moves its segments, so the pill is at the chosen one at once.
+    let pill = ui.scope_id().with("segments-pill");
     let gliding = segments.iter().position(|segment| segment.chosen).is_some_and(|chosen| {
         let at = |key: Id| (0..places.len()).find(|&index| Id::unique(index) == key).map(|index| places[index]);
         let drawn = glide(ui.ctx(), pill, pill, Id::unique(chosen), places[chosen], at);
