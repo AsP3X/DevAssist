@@ -252,15 +252,23 @@ impl Queued {
 /// their rows show them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeldWish {
-    /// Update these repositories, in the order they are installed: the
-    /// ticked ones, the highlighted one, or what "Update all" would
-    /// update (every row but those already up to date).
-    Update(Vec<String>),
+    /// Update `names`, in the order they are installed: the ticked rows
+    /// or the highlighted one (`skipped` None), or what "Update all"
+    /// would update, every row but the `skipped` ones already up to date
+    /// (`skipped` Some, 0 too). Play it as `update_job(names, skipped)`
+    /// and end it with `update_one_result` for a run of one asked for
+    /// itself, else with `update_batch_result` over `names.len()` plus
+    /// `skipped` rows.
+    Update {
+        names: Vec<String>,
+        skipped: Option<usize>,
+    },
     /// Fetch the forks of this repository, which has them cloned: the
     /// forks screen's "Fetch the forks", or the menu's "Update the forks".
     ForksOf(String),
-    /// Update the forks of every repository that has them cloned.
-    AllForks,
+    /// Update the forks of every repository that has them cloned: these,
+    /// in the order they are installed ("Update all forks").
+    AllForks(Vec<String>),
     /// Clone the forks of this repository, which has none cloned yet:
     /// the menu's "Clone the forks".
     CloneForks(String),
@@ -825,6 +833,9 @@ pub struct Repos {
     /// Cancel was asked while a held run played, for its player
     /// (`take_held_cancel`).
     held_cancel: bool,
+    /// `take_held_wish` gave a wish that waited in `held_queue`: the run
+    /// started for it keeps a hidden dialog hidden, as `start_queued` does.
+    held_from_queue: bool,
     /// GitHub is not asked for the catalog or the pull request counts,
     /// while local work runs as always: set by `testing::hold_github`, for
     /// the tests that run real work on checkouts whose origin names GitHub.
@@ -944,13 +955,15 @@ impl Repos {
     /// to fetch, update or clone forks hands that over (`take_held_wish`)
     /// instead of saying the held notice; every other held action says it
     /// as before. A player that stops listening drops what it was handed
-    /// and had not taken. Outside a held session it changes nothing.
+    /// and had not taken; it ends its run first (`end_held_job`), since
+    /// nothing else ends it. Outside a held session it changes nothing.
     pub fn held_player(&mut self, listens: bool) {
         self.player_listens = listens;
         if !listens {
             self.held_wish = None;
             self.held_queue.clear();
             self.held_cancel = false;
+            self.held_from_queue = false;
         }
     }
 
@@ -961,7 +974,7 @@ impl Repos {
     /// plays, or another wish waits, it is queued with the live queue's
     /// words. Without a player, or live, it returns false.
     fn hand_over(&mut self, wish: HeldWish, task: &Queued) -> bool {
-        if !(self.work_held && self.player_listens) {
+        if !self.hands_over() {
             return false;
         }
         if self.held_running() || self.held_wish.is_some() || !self.held_queue.is_empty() {
@@ -974,6 +987,12 @@ impl Repos {
         true
     }
 
+    /// A held session that a player listens to: what it can play is
+    /// handed over (`hand_over`) instead of held.
+    fn hands_over(&self) -> bool {
+        self.work_held && self.player_listens
+    }
+
     /// A held session has a run on screen that has not ended: a player's,
     /// or one the story gave.
     fn held_running(&self) -> bool {
@@ -984,15 +1003,47 @@ impl Repos {
     /// (`held_player`), once: after that it is gone. A run asked while a
     /// held run played waits, as the live queue does, until that run has
     /// ended (`end_held_job`) and, when it failed, until its dialog is
-    /// closed. None when nothing waits or nothing may start yet.
+    /// closed; the run the player then starts (`hold_job`,
+    /// `hold_forks_job`) keeps a dialog the person hid hidden, as the live
+    /// queue keeps it. Rows that left the list meanwhile (Forget) are no
+    /// longer named, and a wish that names none is dropped, as a live run
+    /// acts only on the rows still there. None when nothing waits or
+    /// nothing may start yet.
     pub fn take_held_wish(&mut self) -> Option<HeldWish> {
-        if let Some(wish) = self.held_wish.take() {
-            return Some(wish);
+        while let Some(wish) = self.held_wish.take() {
+            if let Some(wish) = self.still_named(wish) {
+                self.held_from_queue = false;
+                return Some(wish);
+            }
         }
         if self.held_running() || self.failed_on_screen() {
             return None;
         }
-        self.held_queue.pop_front()
+        while let Some(wish) = self.held_queue.pop_front() {
+            if let Some(wish) = self.still_named(wish) {
+                self.held_from_queue = true;
+                return Some(wish);
+            }
+        }
+        None
+    }
+
+    /// `wish` with only the rows still on the list; None when it names
+    /// none of them.
+    fn still_named(&self, wish: HeldWish) -> Option<HeldWish> {
+        let there = |name: &String| self.installed.iter().any(|repo| &repo.folder == name);
+        let kept = |names: Vec<String>| {
+            let names: Vec<String> = names.into_iter().filter(there).collect();
+            (!names.is_empty()).then_some(names)
+        };
+        match wish {
+            HeldWish::Update { names, skipped } => {
+                kept(names).map(|names| HeldWish::Update { names, skipped })
+            }
+            HeldWish::AllForks(names) => kept(names).map(HeldWish::AllForks),
+            HeldWish::ForksOf(name) => there(&name).then_some(HeldWish::ForksOf(name)),
+            HeldWish::CloneForks(name) => there(&name).then_some(HeldWish::CloneForks(name)),
+        }
     }
 
     /// Whether Cancel was asked for the held run that plays, since this
@@ -1075,6 +1126,7 @@ impl Repos {
             held_wish: None,
             held_queue: VecDeque::new(),
             held_cancel: false,
+            held_from_queue: false,
             github_held: false,
             token_source: github::token,
             local_forks: None,
@@ -3627,12 +3679,19 @@ impl Repos {
             self.notice("Select a repository first.", true);
             return;
         }
-        let task = Queued::Update(folders.clone());
-        if self.hand_over(HeldWish::Update(folders), &task) || self.held() {
+        if !self.hands_over() && self.held() {
             return;
         }
         self.marked.clear();
         self.mode = Mode::List;
+        let task = Queued::Update(folders.clone());
+        let wish = HeldWish::Update {
+            names: folders,
+            skipped: None,
+        };
+        if self.hand_over(wish, &task) {
+            return;
+        }
         self.submit(task);
     }
 
@@ -3756,7 +3815,10 @@ impl Repos {
             } else {
                 HeldWish::CloneForks(only.clone())
             };
-            if self.hand_over(wish, &Queued::Forks(folders.clone())) {
+            if self.hands_over() {
+                // As the live run goes on after its held check.
+                self.marked.clear();
+                self.hand_over(wish, &Queued::Forks(folders));
                 return;
             }
         }
@@ -3795,8 +3857,8 @@ impl Repos {
             );
             return;
         }
-        let task = Queued::Forks(folders);
-        if self.hand_over(HeldWish::AllForks, &task) || self.held() {
+        let task = Queued::Forks(folders.clone());
+        if self.hand_over(HeldWish::AllForks(folders), &task) || self.held() {
             return;
         }
         self.submit(task);
@@ -3831,27 +3893,16 @@ impl Repos {
             );
             return;
         }
-        let named = match work.as_slice() {
-            [only] => only.folder.clone(),
-            many => count_label(many.len()),
-        };
-        let names = work.iter().map(|work| work.folder.clone()).collect();
+        let names: Vec<String> = work.iter().map(|work| work.folder.clone()).collect();
         // With every folder there already it is an update.
-        let verb = if work.iter().all(|work| gitops::forks_cloned(&work.path)) {
-            "Updating"
-        } else {
-            "Cloning"
-        };
-        let job = gitprogress::job(format!("{verb} the forks of {named}"), names, 0);
-        let label = format!("{verb} the forks of {named}…");
+        let cloning = !work.iter().all(|work| gitops::forks_cloned(&work.path));
+        let job = gitprogress::job(forks_title(&names, cloning), names.clone(), 0);
+        let label = format!("{}…", job.title);
         let local = self.local_forks.clone();
         let token_of = self.token_getter();
         self.start_fork_job(label, job, move |tx| {
             let token = token_of();
-            let mut fetched = 0;
-            let mut kept = 0;
-            let mut gone = 0;
-            let mut missed = 0;
+            let mut tally = ForksTally::default();
             let mut failed = Vec::new();
             let mut last = None;
             for (index, work) in work.iter().enumerate() {
@@ -3869,10 +3920,7 @@ impl Repos {
                 ) {
                     Ok(None) => send(tx, JobEvent::Done(index, "no forks".into())),
                     Ok(Some((dest, saved))) => {
-                        fetched += saved.fetched;
-                        kept += saved.unchanged + saved.gone;
-                        gone += saved.gone;
-                        missed += saved.failed.len();
+                        tally.add(&saved);
                         let mut note = format!(
                             "{} forks, {} fetched, {} with a folder",
                             saved.fetched + saved.unchanged + saved.gone,
@@ -3898,37 +3946,10 @@ impl Repos {
                 }
             }
             if !failed.is_empty() {
-                return Err(format!(
-                    "Forks: {fetched} fetched, {kept} unchanged, {} failed: {}",
-                    failed.len(),
-                    failed.join(", ")
-                ));
+                return Err(forks_failed_result(tally, &failed));
             }
-            let mut missed = match missed {
-                0 => String::new(),
-                count => format!(" {count} could not be fetched."),
-            };
-            if gone > 0 {
-                missed.push_str(&format!(
-                    " {gone} are no longer on GitHub and were left as they are."
-                ));
-            }
-            Ok(match (&last, work.len()) {
-                (None, _) => format!("{named} has no forks."),
-                (Some((dest, saved)), 1) => format!(
-                    "Forks of {named}: {} in {}, {} fetched now, {} with changes and a folder. {} branches, {} pull requests.{missed}",
-                    saved.fetched + saved.unchanged + saved.gone,
-                    dest.display(),
-                    saved.fetched,
-                    saved.folders,
-                    saved.branches,
-                    saved.pulls
-                ),
-                _ => format!(
-                    "Forks of {named}: {} in the -fork folders beside the repositories, {fetched} fetched now.{missed}",
-                    fetched + kept
-                ),
-            })
+            let last = last.as_ref().map(|(dest, saved)| (dest.as_path(), saved));
+            Ok(forks_result(&names, tally, last))
         });
     }
 
@@ -4109,7 +4130,12 @@ impl Repos {
                 let total = self.installed.len();
                 self.notice(format!("All {total} repositories are up to date."), false);
             } else {
-                self.hand_over(HeldWish::Update(folders), &Queued::UpdateAll);
+                let skipped = Some(self.installed.len() - folders.len());
+                let wish = HeldWish::Update {
+                    names: folders,
+                    skipped,
+                };
+                self.hand_over(wish, &Queued::UpdateAll);
             }
             return;
         }
@@ -4148,20 +4174,18 @@ impl Repos {
             );
             return;
         };
-        let job = gitprogress::job(format!("Updating {folder}"), vec![folder.clone()], 0);
+        let job = update_job(vec![folder.clone()], None);
+        let label = format!("{}…", job.title);
         let pull_requests = self.pull_requests;
-        self.start_job(format!("Updating {folder}…"), Some(job), move |tx| {
+        self.start_job(label, Some(job), move |tx| {
             let token = github::token();
             let how = gitops::Fetch {
                 token: token.as_deref(),
                 pull_requests,
             };
             send(tx, JobEvent::Start(0));
-            if pull_one(tx, &path, how, expected)? {
-                Ok(format!("{folder} is already up to date."))
-            } else {
-                Ok(format!("Updated {folder}."))
-            }
+            let up_to_date = pull_one(tx, &path, how, expected)?;
+            Ok(update_one_result(&folder, up_to_date))
         });
     }
 
@@ -4194,10 +4218,9 @@ impl Repos {
     /// Updates `work` one after another in the progress dialog. `skipped`
     /// of the `total` were left out because they had nothing new.
     fn update_batch(&mut self, work: Vec<Planned>, skipped: usize, total: usize) {
-        let count = work.len();
         let names = work.iter().map(|item| item.folder.clone()).collect();
-        let job = gitprogress::job(format!("Updating {}", count_label(count)), names, skipped);
-        let label = format!("Updating {}…", count_label(count));
+        let job = update_job(names, Some(skipped));
+        let label = format!("{}…", job.title);
         let pull_requests = self.pull_requests;
         self.start_job(label, Some(job), move |tx| {
             let token = github::token();
@@ -4236,21 +4259,7 @@ impl Repos {
                     }
                 }
             }
-            if failed.is_empty() {
-                if updated == 0 {
-                    Ok(format!("All {total} repositories are up to date."))
-                } else if current == 0 {
-                    Ok(format!("Updated {updated}."))
-                } else {
-                    Ok(format!("Updated {updated}. {current} already up to date."))
-                }
-            } else {
-                Err(format!(
-                    "Updated {updated}, {} failed: {}",
-                    failed.len(),
-                    failed.join(", ")
-                ))
-            }
+            update_batch_result(updated, current, &failed, total)
         });
     }
 
@@ -4852,36 +4861,53 @@ impl Repos {
     /// line), and shows it in the progress dialog: story data for a demo.
     /// No worker runs it, so it never ends by itself; Cancel says the held
     /// notice (with a player, the cancel is the player's) and Hide hides
-    /// it. It starts afresh as `hold_job` does, and a player feeds it with
-    /// `on_msg` and ends it with `end_held_job`. A live session gets
-    /// nothing here.
+    /// it. It is `hold_forks_job` of one repository whose forks are
+    /// cloned. A live session gets nothing here.
     pub fn hold_fork_job(&mut self, repo: &str, lines: &[(&str, bool)]) {
-        self.hold_fork_job_of(&[repo], lines);
+        self.hold_forks_job(&[repo], false, lines);
     }
 
     /// Gives a held session `job` as a run that starts now, for a player
     /// to play (`held_player`): as a live run starts, it gets a stamp of
     /// its own (`job_stamp`), the status line says its title, and it
-    /// opens in the progress dialog unless someone is in another dialog;
-    /// a dialog hidden before shows again, and nothing of the run before
-    /// (its fetch of forks, its closing, a cancel of it) carries over.
-    /// Nothing runs it: it is not busy, nothing is fetched or queued, and
-    /// it ends only by `end_held_job`. Its events go to `on_msg` as
-    /// `Msg::Job`, as a worker would send them. A live session gets
-    /// nothing here, and nothing is said.
+    /// opens in the progress dialog unless someone is in another dialog,
+    /// and nothing of the run before (its fetch of forks, its closing, a
+    /// cancel of it) carries over. A dialog the person hid shows again,
+    /// except for a run of a wish that waited in the queue
+    /// (`take_held_wish`): that one stays out of the way, as the live
+    /// queue's runs do, until the person shows it (`show_job`). Nothing
+    /// runs it: it is not busy, nothing is fetched or queued, and it ends
+    /// only by `end_held_job`. Its events go to `held_job_event`, as a
+    /// worker would send them. A live session gets nothing here, and
+    /// nothing is said.
     pub fn hold_job(&mut self, job: Job) {
         if !self.work_held {
             return;
         }
+        let stay_hidden = std::mem::take(&mut self.held_from_queue) && self.dialog_hidden;
         self.notice(format!("{}…", job.title), false);
         self.job = Some(job);
         self.job_stamp += 1;
         self.fork_watch = None;
         self.job_close_at = None;
-        self.dialog_hidden = false;
         self.held_cancel = false;
+        if stay_hidden {
+            return;
+        }
+        self.dialog_hidden = false;
         if matches!(self.mode, Mode::List | Mode::Filter | Mode::Progress) {
             self.mode = Mode::Progress;
+        }
+    }
+
+    /// Hands `event` to the held run that plays, as a worker's
+    /// `Msg::Job` would reach it: its progress, output, steps and what
+    /// each repository ended with, and the count of a fetch of forks.
+    /// Nothing else can be sent this way. Nothing happens live or without
+    /// a held run that plays.
+    pub fn held_job_event(&mut self, event: JobEvent) {
+        if self.held_running() {
+            self.on_msg(Msg::Job(event));
         }
     }
 
@@ -4919,22 +4945,21 @@ impl Repos {
         }
     }
 
-    /// `hold_fork_job` for the forks of `repos`, one task each, the first
-    /// running.
-    fn hold_fork_job_of(&mut self, repos: &[&str], lines: &[(&str, bool)]) {
+    /// Gives a held session a fetch of the forks of `repos` (row names,
+    /// one task each, in this order), the first running and having said
+    /// `lines` (each with whether it is a progress line), as `hold_job`
+    /// gives a run: titled as the live run is (`forks_title`), "Cloning
+    /// the forks of …" when it clones them (`cloning`), else "Updating
+    /// the forks of …". Its lines are read for `fork_progress`; no worker
+    /// counts its pauses down, so they stand as they were said until the
+    /// next line. A player feeds it with `held_job_event` and ends it with
+    /// `end_held_job`. Held only: a live session gets nothing here.
+    pub fn hold_forks_job(&mut self, repos: &[&str], cloning: bool, lines: &[(&str, bool)]) {
         if !self.work_held {
             return;
         }
-        let named = match repos {
-            [only] => (*only).to_string(),
-            many => count_label(many.len()),
-        };
-        let title = format!("Updating the forks of {named}");
-        self.hold_job(gitprogress::job(
-            title,
-            repos.iter().map(|repo| (*repo).to_string()).collect(),
-            0,
-        ));
+        let names: Vec<String> = repos.iter().map(|repo| (*repo).to_string()).collect();
+        self.hold_job(gitprogress::job(forks_title(&names, cloning), names, 0));
         // No worker counts its pauses down: they stand as they were said.
         self.fork_watch = Some(ForkWatch::held());
         self.on_msg(Msg::Job(JobEvent::Start(0)));
@@ -5488,9 +5513,6 @@ fn forks_moved_words(
     }
 }
 
-/// Whether a run that ended with `result` ended as cancelled: it failed
-/// while a cancel was up (`cancel_up`), unless it said it did all it had to
-/// do (`whole`, `Msg::RanToTheEnd`) and the cancel came after its last work.
 /// "Update all" leaves `repo` out: it was read and fetched, says nothing
 /// is wrong, and nothing is coming in.
 fn skips_update(repo: &LocalRepo) -> bool {
@@ -5504,22 +5526,191 @@ fn skips_update(repo: &LocalRepo) -> bool {
         && !repo.has_incoming()
 }
 
-/// What the status line says when a run named `label` is queued and
-/// `waiting` runs wait now, it among them.
-fn queued_words(label: &str, waiting: usize) -> String {
+/// What the status line says when a run named `label` (`Queued::label`)
+/// is queued and `waiting` runs wait now, it among them: "Queued: {label}.
+/// It starts when the current task is done." for one, "Queued: {label}.
+/// {waiting} tasks are waiting." for more.
+pub fn queued_words(label: &str, waiting: usize) -> String {
     match waiting {
         1 => format!("Queued: {label}. It starts when the current task is done."),
         count => format!("Queued: {label}. {count} tasks are waiting."),
     }
 }
 
-/// The error a held run ends with (`Repos::end_held_job`) is the core's
-/// word for a cancelled run: "cancelled" as a worker gives it, what it
-/// gives with something left on the disk, or "Cancelled." as said.
-fn is_cancelled_text(err: &str) -> bool {
-    err == "cancelled" || err == "Cancelled." || err.starts_with(CANCELLED_LEAVING)
+/// What the status line says when a run ends cancelled.
+pub const CANCELLED: &str = "Cancelled.";
+
+/// The progress dialog's run for an update of `names` (in this order):
+/// one repository asked for itself (`skipped` None) is titled by its
+/// name, "Updating api"; any other is titled by the count, "Updating 3
+/// repositories", and an "Update all" (`skipped` Some) says how many it
+/// left out as up to date. The live update builds its run with it.
+pub fn update_job(names: Vec<String>, skipped: Option<usize>) -> Job {
+    let title = match (names.as_slice(), skipped) {
+        ([only], None) => format!("Updating {only}"),
+        (many, _) => format!("Updating {}", count_label(many.len())),
+    };
+    gitprogress::job(title, names, skipped.unwrap_or(0))
 }
 
+/// The result line of an update of one repository, `folder`, asked for
+/// itself (the run `update_job` titles by its name) that ended well:
+/// "{folder} is already up to date." when it brought nothing
+/// (`up_to_date`), else "Updated {folder}.". One that failed ends with
+/// git's error as its result.
+pub fn update_one_result(folder: &str, up_to_date: bool) -> String {
+    if up_to_date {
+        format!("{folder} is already up to date.")
+    } else {
+        format!("Updated {folder}.")
+    }
+}
+
+/// The result of an update of several repositories, or of an "Update
+/// all" (the runs `update_job` titles by their count), over `total` rows:
+/// `updated` brought something, `current` were already up to date (the
+/// ones "Update all" left out among them), and `failed` (by name, in
+/// order) did not get through. Ok with "All {total} repositories are up
+/// to date.", "Updated {updated}." or "Updated {updated}. {current}
+/// already up to date."; Err with "Updated {updated}, {n} failed:
+/// {names}" when any failed.
+pub fn update_batch_result(
+    updated: usize,
+    current: usize,
+    failed: &[String],
+    total: usize,
+) -> Result<String, String> {
+    if failed.is_empty() {
+        if updated == 0 {
+            Ok(format!("All {total} repositories are up to date."))
+        } else if current == 0 {
+            Ok(format!("Updated {updated}."))
+        } else {
+            Ok(format!("Updated {updated}. {current} already up to date."))
+        }
+    } else {
+        Err(format!(
+            "Updated {updated}, {} failed: {}",
+            failed.len(),
+            failed.join(", ")
+        ))
+    }
+}
+
+/// The progress dialog's title of a run over the forks of `names` (row
+/// names, in order): "Cloning the forks of api" when it clones them
+/// (`cloning`: not every one has its forks cloned yet), else "Updating
+/// the forks of api"; several are named by their count, "Updating the
+/// forks of 2 repositories".
+pub fn forks_title(names: &[String], cloning: bool) -> String {
+    let verb = if cloning { "Cloning" } else { "Updating" };
+    format!("{verb} the forks of {}", forks_named(names))
+}
+
+/// How a run over the forks of `names` names them: the one row, or the
+/// count.
+fn forks_named(names: &[String]) -> String {
+    match names {
+        [only] => only.clone(),
+        many => count_label(many.len()),
+    }
+}
+
+/// What a fetch or clone of forks counted over all its repositories, for
+/// its result line (`forks_result`, `forks_failed_result`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ForksTally {
+    /// Forks fetched now.
+    pub fetched: u32,
+    /// Forks left as they were: unchanged ones and ones gone from GitHub.
+    pub kept: u32,
+    /// Forks GitHub lists but no longer has.
+    pub gone: u32,
+    /// Forks that could not be fetched.
+    pub missed: usize,
+}
+
+impl ForksTally {
+    /// Counts what collecting the forks of one more repository did.
+    pub fn add(&mut self, saved: &gitops::ForksSaved) {
+        self.fetched += saved.fetched;
+        self.kept += saved.unchanged + saved.gone;
+        self.gone += saved.gone;
+        self.missed += saved.failed.len();
+    }
+}
+
+/// The result line of a fetch or clone of the forks of `names` (row
+/// names, in order) that ended well, every repository done: `tally` over
+/// all of them, and `last`, the folder and what collecting there did, of
+/// the last repository that had forks (None when none had any). One
+/// repository: "Forks of api: 38 in {folder}, 12 fetched now, 3 with
+/// changes and a folder. 90 branches, 7 pull requests."; several: "Forks
+/// of 2 repositories: 41 in the -fork folders beside the repositories,
+/// 12 fetched now."; each with what could not be fetched or is gone said
+/// after it. "api has no forks." when none had any.
+pub fn forks_result(
+    names: &[String],
+    tally: ForksTally,
+    last: Option<(&Path, &gitops::ForksSaved)>,
+) -> String {
+    let named = forks_named(names);
+    let ForksTally {
+        fetched,
+        kept,
+        gone,
+        missed,
+    } = tally;
+    let mut missed = match missed {
+        0 => String::new(),
+        count => format!(" {count} could not be fetched."),
+    };
+    if gone > 0 {
+        missed.push_str(&format!(
+            " {gone} are no longer on GitHub and were left as they are."
+        ));
+    }
+    match (last, names.len()) {
+        (None, _) => format!("{named} has no forks."),
+        (Some((dest, saved)), 1) => format!(
+            "Forks of {named}: {} in {}, {} fetched now, {} with changes and a folder. {} branches, {} pull requests.{missed}",
+            saved.fetched + saved.unchanged + saved.gone,
+            dest.display(),
+            saved.fetched,
+            saved.folders,
+            saved.branches,
+            saved.pulls
+        ),
+        _ => format!(
+            "Forks of {named}: {} in the -fork folders beside the repositories, {fetched} fetched now.{missed}",
+            fetched + kept
+        ),
+    }
+}
+
+/// The error a fetch or clone of forks ends with when the repositories
+/// `failed` (by name, in order) did not get through: "Forks: {fetched}
+/// fetched, {kept} unchanged, {n} failed: {names}".
+pub fn forks_failed_result(tally: ForksTally, failed: &[String]) -> String {
+    format!(
+        "Forks: {} fetched, {} unchanged, {} failed: {}",
+        tally.fetched,
+        tally.kept,
+        failed.len(),
+        failed.join(", ")
+    )
+}
+
+/// The error a held run ends with (`Repos::end_held_job`) is the core's
+/// word for a cancelled run: "cancelled" as a worker gives it, what it
+/// gives with something left on the disk, or `CANCELLED` as said.
+fn is_cancelled_text(err: &str) -> bool {
+    err == "cancelled" || err == CANCELLED || err.starts_with(CANCELLED_LEAVING)
+}
+
+/// Whether a run that ended with `result` ended as cancelled: it failed
+/// while a cancel was up (`cancel_up`), unless it said it did all it had to
+/// do (`whole`, `Msg::RanToTheEnd`) and the cancel came after its last work.
 fn ended_cancelled(result: &Result<String, String>, cancel_up: bool, whole: bool) -> bool {
     result.is_err() && cancel_up && !whole
 }
@@ -5545,7 +5736,7 @@ fn finished_words(result: Result<String, String>, cancelled: bool, push: bool) -
         Err(_) if cancelled && push => (PUSH_CANCELLED.to_string(), false),
         Err(err) if cancelled => match err.strip_prefix(CANCELLED_LEAVING) {
             Some(left) => (format!("Cancelled. {left}"), true),
-            None => ("Cancelled.".to_string(), false),
+            None => (CANCELLED.to_string(), false),
         },
         Ok(message) => (message, false),
         Err(err) => (err, true),
@@ -5882,7 +6073,7 @@ pub mod testing {
     /// the first runs and has said `lines`.
     pub fn fork_job_of(repos: &mut Repos, names: &[&str], lines: &[(&str, bool)]) {
         repos.hold_work();
-        repos.hold_fork_job_of(names, lines);
+        repos.hold_forks_job(names, false, lines);
     }
 
     /// Moves the held fetch of forks (`fork_job_of`) on: the task that
@@ -10359,7 +10550,10 @@ mod tests {
     /// network, the disk) and this thread's disk reads as they were.
     /// Other tests reach in parallel and may move the counts during a
     /// run; a scenario that reached itself would move them in every run.
-    /// Without the `testing` feature there are no counts: it runs once.
+    /// A reach on a worker thread may land after the compare and be
+    /// missed, so the scenarios also assert that nothing is busy,
+    /// fetching or waiting. Without the `testing` feature there are no
+    /// counts: it runs once.
     fn reaches_nothing(mut scenario: impl FnMut()) -> bool {
         #[cfg(feature = "testing")]
         {
@@ -10460,7 +10654,10 @@ mod tests {
             (
                 "update the highlighted",
                 Repos::update_chosen,
-                HeldWish::Update(vec!["api".into()]),
+                HeldWish::Update {
+                    names: vec!["api".into()],
+                    skipped: None,
+                },
             ),
             (
                 "update the ticked, in their order",
@@ -10468,7 +10665,10 @@ mod tests {
                     app.marked = vec!["web".into(), "docs".into()];
                     app.update_chosen();
                 },
-                HeldWish::Update(vec!["docs".into(), "web".into()]),
+                HeldWish::Update {
+                    names: vec!["docs".into(), "web".into()],
+                    skipped: None,
+                },
             ),
             (
                 "update all but the one up to date",
@@ -10483,7 +10683,10 @@ mod tests {
                     app.installed[2].fetched = false;
                     app.update_all();
                 },
-                HeldWish::Update(vec!["docs".into(), "notes".into(), "web".into()]),
+                HeldWish::Update {
+                    names: vec!["docs".into(), "notes".into(), "web".into()],
+                    skipped: Some(1),
+                },
             ),
             (
                 "update the forks from the menu",
@@ -10501,7 +10704,7 @@ mod tests {
             (
                 "update all forks",
                 Repos::update_all_forks,
-                HeldWish::AllForks,
+                HeldWish::AllForks(vec!["api".into()]),
             ),
             (
                 "clone the forks",
@@ -10599,7 +10802,7 @@ mod tests {
         let mut app = played_app();
         app.held_player(true);
         app.update_chosen();
-        let Some(HeldWish::Update(names)) = app.take_held_wish() else {
+        let Some(HeldWish::Update { names, .. }) = app.take_held_wish() else {
             panic!("the first wish is handed over");
         };
         app.hold_job(Job::new("Updating api", names, 0));
@@ -10625,7 +10828,10 @@ mod tests {
         app.end_held_job(Ok("Updated api.".into()));
         assert_eq!(
             app.take_held_wish(),
-            Some(HeldWish::Update(vec!["docs".into()]))
+            Some(HeldWish::Update {
+                names: vec!["docs".into()],
+                skipped: None
+            })
         );
         app.hold_job(Job::new("Updating docs", vec!["docs".into()], 0));
         assert_eq!(app.take_held_wish(), None);
@@ -10633,7 +10839,10 @@ mod tests {
         app.end_held_job(Err("docs failed.".into()));
         assert_eq!(app.take_held_wish(), None, "the failed run is on screen");
         app.hide_job();
-        assert_eq!(app.take_held_wish(), Some(HeldWish::AllForks));
+        assert_eq!(
+            app.take_held_wish(),
+            Some(HeldWish::AllForks(vec!["api".into()]))
+        );
         assert_eq!(app.take_held_wish(), None);
         assert!(app.queue.is_empty() && !app.busy && !app.waiting());
     }
@@ -10660,9 +10869,11 @@ mod tests {
             assert_eq!(app.job_stamp(), stamp);
             assert!(app.take_held_cancel());
             assert!(!app.take_held_cancel(), "read once");
-            // What waited is dropped, as a live cancel drops the queue.
+            // What waited is dropped, as a live cancel drops the queue:
+            // with the dialog closed, nothing holds a kept one back.
             app.end_held_job(Err("Cancelled.".into()));
-            assert_eq!(app.take_held_wish(), None);
+            app.hide_job();
+            assert_eq!(app.take_held_wish(), None, "the queued wish is dropped");
             let job = app.job.as_ref().unwrap();
             assert!(job.cancelled && !job.running());
             assert_eq!(app.status, "Cancelled.");
@@ -10688,6 +10899,16 @@ mod tests {
         assert_eq!((app.job_stamp(), app.status.as_str()), (stamp, "before"));
         app.end_held_job(Ok("Updated.".into()));
         assert_eq!(app.status, "before");
+        // Live with a job of its own: the job is not ended, nothing said.
+        let mut job = Job::new("Updating api", vec!["api".into()], 0);
+        job.on(JobEvent::Start(0));
+        app.job = Some(job);
+        app.end_held_job(Ok("Updated.".into()));
+        app.held_job_event(JobEvent::Line("not heard".into(), false));
+        let job = app.job.as_ref().unwrap();
+        assert!(job.running() && job.items[0].output.is_empty());
+        assert_eq!(app.status, "before");
+        assert!(app.mode == Mode::List);
 
         // Held: a run of its own in the progress dialog, nothing running.
         assert!(reaches_nothing(|| {
@@ -10767,11 +10988,13 @@ mod tests {
             );
             // Ended, it ends no more, and hears nothing.
             app.end_held_job(Err("late".into()));
-            app.on_msg(Msg::Job(JobEvent::Line("late".into(), false)));
+            app.held_job_event(JobEvent::Line("late".into(), false));
             assert_eq!(
                 app.job.as_ref().unwrap().result,
                 Some(Ok("Updated 2 repositories.".into()))
             );
+            assert_eq!(app.status, "Updated 2 repositories.");
+            assert!(app.job.as_ref().unwrap().items[1].output.is_empty());
 
             // A failed run: an error, and what ran failed with its reason.
             app.hold_job(Job::new("Updating api", vec!["api".into()], 0));
@@ -10787,6 +11010,13 @@ mod tests {
             app.end_held_job(Err("cancelled".into()));
             assert!(app.job.as_ref().unwrap().cancelled);
             assert_eq!(app.status, "Cancelled.");
+            // And so does the spelling that says what was left on the
+            // disk: "Cancelled." and what was left, as an error.
+            app.hold_job(Job::new("Updating api", vec!["api".into()], 0));
+            app.end_held_job(Err("cancelled. api-fork was left.".into()));
+            assert!(app.job.as_ref().unwrap().cancelled);
+            assert_eq!(app.status, "Cancelled. api-fork was left.");
+            assert!(app.status_error);
         }));
     }
 
@@ -10823,5 +11053,297 @@ mod tests {
             app.show_job();
             assert!(!app.job.as_ref().unwrap().running());
         }));
+    }
+
+    #[test]
+    fn a_queued_held_run_keeps_a_hidden_dialog_hidden_as_the_live_queue_does() {
+        let mut app = played_app();
+        app.held_player(true);
+        app.update_chosen();
+        let Some(HeldWish::Update { names, skipped }) = app.take_held_wish() else {
+            panic!("the first wish is handed over");
+        };
+        app.hold_job(update_job(names, skipped));
+        assert!(app.mode == Mode::Progress, "a fresh run opens its dialog");
+        // The person hides the dialog and asks for more while it plays.
+        app.hide_job();
+        app.selected = Some("docs".into());
+        app.update_chosen();
+        app.update_all_forks();
+        app.end_held_job(Ok(update_one_result("api", false)));
+        let Some(HeldWish::Update { names, skipped }) = app.take_held_wish() else {
+            panic!("the queued update comes next");
+        };
+        app.hold_job(update_job(names, skipped));
+        assert!(app.mode == Mode::List, "the hidden dialog stays hidden");
+        let job = app.job.as_ref().unwrap();
+        assert!(job.running() && job.title == "Updating docs");
+        assert_eq!(app.status, "Updating docs…");
+        // A fetch of forks from the queue stays out of the way too.
+        app.end_held_job(Ok(update_one_result("docs", true)));
+        let Some(HeldWish::AllForks(names)) = app.take_held_wish() else {
+            panic!("the queued fetch of forks comes last");
+        };
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        app.hold_forks_job(&names, false, &[]);
+        assert!(app.mode == Mode::List && app.job.as_ref().unwrap().running());
+        // Shown (`l`), it is there.
+        app.show_job();
+        assert!(app.mode == Mode::Progress);
+        // Hidden again and ended hidden: a fresh press opens its dialog,
+        // as a live run begun at once does.
+        app.hide_job();
+        app.end_held_job(Ok("Updated the forks.".into()));
+        app.selected = Some("web".into());
+        app.update_chosen();
+        let Some(HeldWish::Update { names, skipped }) = app.take_held_wish() else {
+            panic!("a fresh wish");
+        };
+        app.hold_job(update_job(names, skipped));
+        assert!(app.mode == Mode::Progress && !app.dialog_hidden);
+    }
+
+    #[test]
+    fn a_hand_over_leaves_the_ticks_and_the_screen_as_the_live_action_does() {
+        /// What a person asks for, by name.
+        type Call = (&'static str, fn(&mut Repos));
+        let calls: [Call; 3] = [
+            ("update_chosen", Repos::update_chosen),
+            ("clone the forks", Repos::clone_forks_chosen),
+            ("update_all", Repos::update_all),
+        ];
+        let set_up = |app: &mut Repos| {
+            app.marked = vec!["docs".into()];
+            app.mode = Mode::Filter;
+        };
+        for (what, call) in calls {
+            // Live and busy, the action queues and starts nothing.
+            let mut live = grouped_app();
+            live.busy = true;
+            set_up(&mut live);
+            call(&mut live);
+            assert_eq!(live.queue.len(), 1, "{what}: the live one queues");
+            let mut held = played_app();
+            held.held_player(true);
+            set_up(&mut held);
+            call(&mut held);
+            assert!(held.take_held_wish().is_some(), "{what}");
+            assert_eq!(held.marked, live.marked, "{what}: the ticks");
+            assert!(held.mode == live.mode, "{what}: the screen");
+            // Without a player the ticks stay, as before.
+            let mut plain = played_app();
+            set_up(&mut plain);
+            call(&mut plain);
+            assert_eq!(plain.status, HELD, "{what}");
+            assert_eq!(plain.marked, ["docs"], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_wish_no_longer_names_rows_that_were_forgotten() {
+        let mut app = played_app();
+        app.held_player(true);
+        app.update_chosen();
+        assert!(app.take_held_wish().is_some());
+        app.hold_job(update_job(vec!["api".into()], None));
+        app.marked = vec!["docs".into(), "web".into()];
+        app.update_chosen();
+        app.selected = Some("notes".into());
+        app.run_menu(MenuItem::Forks);
+        app.selected = Some("web".into());
+        app.update_chosen();
+        // Forget docs and notes while the run plays.
+        app.mode = Mode::ConfirmRemove {
+            folders: vec!["docs".into(), "notes".into()],
+        };
+        app.forget_chosen();
+        assert!(
+            app.installed
+                .iter()
+                .all(|repo| repo.folder != "docs" && repo.folder != "notes")
+        );
+        app.end_held_job(Ok("Updated api.".into()));
+        let web = HeldWish::Update {
+            names: vec!["web".into()],
+            skipped: None,
+        };
+        assert_eq!(app.take_held_wish(), Some(web.clone()), "docs is not named");
+        assert_eq!(
+            app.take_held_wish(),
+            Some(web),
+            "the clone of notes' forks is dropped"
+        );
+        assert_eq!(app.take_held_wish(), None);
+    }
+
+    #[test]
+    fn a_held_run_hears_its_events_as_a_workers_and_nothing_else_does() {
+        let events = || {
+            vec![
+                JobEvent::Start(0),
+                JobEvent::Steps(1, 3),
+                JobEvent::Line("Fetching origin".into(), false),
+                JobEvent::Line("Receiving objects: 50%".into(), true),
+                JobEvent::Done(0, "updated".into()),
+                JobEvent::Start(1),
+                JobEvent::Failed(1, "no network".into()),
+            ]
+        };
+        let seen = |app: &Repos| {
+            let job = app.job.as_ref().unwrap();
+            let items: Vec<_> = job
+                .items
+                .iter()
+                .map(|item| {
+                    (
+                        item.note.clone(),
+                        item.output.clone(),
+                        item.progress.clone(),
+                        item.steps,
+                    )
+                })
+                .collect();
+            (items, job.shown(), job.running())
+        };
+        let mut by_msg = played_app();
+        by_msg.hold_job(update_job(vec!["api".into(), "web".into()], None));
+        for event in events() {
+            by_msg.on_msg(Msg::Job(event));
+        }
+        let mut app = played_app();
+        // No run yet: nothing hears it.
+        app.held_job_event(JobEvent::Start(0));
+        assert!(app.job.is_none());
+        app.hold_job(update_job(vec!["api".into(), "web".into()], None));
+        for event in events() {
+            app.held_job_event(event);
+        }
+        assert_eq!(seen(&app), seen(&by_msg));
+        assert!(app.job.as_ref().unwrap().running(), "no event ends a run");
+        assert_eq!(app.job.as_ref().unwrap().items[1].note, "no network");
+        // A fetch of forks counts from what it hears.
+        app.end_held_job(Ok("Updated 1, 1 failed: web".into()));
+        let total = forklines::total(38, &PathBuf::from("api-fork"));
+        app.hold_forks_job(&["api"], false, &[(total.as_str(), false)]);
+        app.held_job_event(JobEvent::Line(forklines::fetching(5, 38), true));
+        assert_eq!(app.fork_progress(), fork_fetch(5, 38, None));
+        assert!(!app.busy && !app.fetching && !app.waiting());
+    }
+
+    #[test]
+    fn a_held_fetch_of_forks_is_titled_as_the_live_run_and_may_run_over_several() {
+        let mut live = grouped_app();
+        live.hold_forks_job(&["api"], true, &[]);
+        assert!(live.job.is_none(), "live, nothing is held");
+        let mut app = played_app();
+        app.hold_forks_job(&["docs"], true, &[]);
+        assert_eq!(app.job.as_ref().unwrap().title, "Cloning the forks of docs");
+        assert_eq!(app.status, "Cloning the forks of docs…");
+        app.end_held_job(Ok("docs has no forks.".into()));
+        app.hold_forks_job(
+            &["api", "docs"],
+            false,
+            &[("38 forks, into api-fork", false)],
+        );
+        let job = app.job.as_ref().unwrap();
+        assert_eq!(job.title, "Updating the forks of 2 repositories");
+        assert_eq!((job.items.len(), job.shown()), (2, 0));
+        assert_eq!(app.fork_progress(), fork_fetch(0, 38, None));
+        app.end_held_job(Ok("Updated.".into()));
+        app.hold_fork_job("api", &[]);
+        assert_eq!(app.job.as_ref().unwrap().title, "Updating the forks of api");
+    }
+
+    #[test]
+    fn the_sentences_a_run_ends_with_are_the_live_runs() {
+        assert_eq!(update_job(vec!["api".into()], None).title, "Updating api");
+        let all = update_job(vec!["api".into()], Some(3));
+        assert_eq!(
+            (all.title.as_str(), all.skipped),
+            ("Updating 1 repository", 3)
+        );
+        let two = update_job(vec!["api".into(), "web".into()], None);
+        assert_eq!(
+            (two.title.as_str(), two.skipped),
+            ("Updating 2 repositories", 0)
+        );
+        assert_eq!(update_one_result("api", true), "api is already up to date.");
+        assert_eq!(update_one_result("api", false), "Updated api.");
+        assert_eq!(
+            update_batch_result(0, 4, &[], 4),
+            Ok("All 4 repositories are up to date.".into())
+        );
+        assert_eq!(update_batch_result(2, 0, &[], 2), Ok("Updated 2.".into()));
+        assert_eq!(
+            update_batch_result(2, 3, &[], 5),
+            Ok("Updated 2. 3 already up to date.".into())
+        );
+        assert_eq!(
+            update_batch_result(1, 1, &["web".into(), "docs".into()], 4),
+            Err("Updated 1, 2 failed: web, docs".into())
+        );
+        assert_eq!(
+            forks_title(&["api".into()], true),
+            "Cloning the forks of api"
+        );
+        assert_eq!(
+            forks_title(&["api".into(), "web".into()], false),
+            "Updating the forks of 2 repositories"
+        );
+        let saved = gitops::ForksSaved {
+            created: false,
+            fetched: 12,
+            unchanged: 25,
+            gone: 1,
+            failed: vec!["bob/api".into()],
+            folders: 3,
+            branches: 90,
+            pulls: 7,
+        };
+        let mut tally = ForksTally::default();
+        tally.add(&saved);
+        assert_eq!(
+            tally,
+            ForksTally {
+                fetched: 12,
+                kept: 26,
+                gone: 1,
+                missed: 1
+            }
+        );
+        let dest = Path::new("api-fork");
+        assert_eq!(
+            forks_result(&["api".into()], tally, Some((dest, &saved))),
+            "Forks of api: 38 in api-fork, 12 fetched now, 3 with changes and a folder. \
+             90 branches, 7 pull requests. 1 could not be fetched. \
+             1 are no longer on GitHub and were left as they are."
+        );
+        assert_eq!(
+            forks_result(&["api".into(), "web".into()], tally, Some((dest, &saved))),
+            "Forks of 2 repositories: 38 in the -fork folders beside the repositories, \
+             12 fetched now. 1 could not be fetched. \
+             1 are no longer on GitHub and were left as they are."
+        );
+        assert_eq!(
+            forks_result(&["api".into()], ForksTally::default(), None),
+            "api has no forks."
+        );
+        assert_eq!(
+            forks_failed_result(tally, &["web".into()]),
+            "Forks: 12 fetched, 26 unchanged, 1 failed: web"
+        );
+        assert_eq!(
+            queued_words("update api", 1),
+            "Queued: update api. It starts when the current task is done."
+        );
+        assert_eq!(
+            queued_words("update api", 3),
+            "Queued: update api. 3 tasks are waiting."
+        );
+        assert_eq!(CANCELLED, "Cancelled.");
+        assert_eq!(
+            finished_words(Err("cancelled".into()), true, false),
+            (CANCELLED.to_string(), false)
+        );
     }
 }
