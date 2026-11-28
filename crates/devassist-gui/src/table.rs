@@ -79,6 +79,14 @@ pub enum Did {
         /// Where its button is: the menu stands under it.
         anchor: Rect,
     },
+    /// Asked for the menu of the repository with this key by a right click on its row (on its tick and its "…" too),
+    /// let go at `at`: the menu stands with its corner there.
+    Context {
+        /// The repository's key.
+        key: String,
+        /// Where the secondary button was let go.
+        at: Pos2,
+    },
     /// Nothing.
     None,
 }
@@ -205,16 +213,20 @@ fn draw_line(
             let tick = if repo.ticked { Tick::On } else { Tick::Off };
             // Placed on the whole row, so the box keeps to the row's centre line; the clip keeps its press to the
             // part shown.
-            let ticked = widgets::checkbox(ui, tick_rect(row, columns), &repo.key, tick, palette, &select(&repo.name)).clicked();
+            let ticked = widgets::checkbox(ui, tick_rect(row, columns), &repo.key, tick, palette, &select(&repo.name));
             let dots = cell(row, columns.action);
             let open = menu == Some(repo.key.as_str());
-            let asked = draw_dots(ui, dots, shown, &repo.key, &repo.name, open, palette).clicked();
-            if ticked {
+            let asked = draw_dots(ui, dots, shown, &repo.key, &repo.name, open, palette);
+            // A right click anywhere on the row, its tick and its "…" too, asks for its menu, and is no press of them.
+            let right = [&response, &ticked, &asked].into_iter().any(Response::secondary_clicked);
+            if ticked.clicked() {
                 did = Some(Did::Ticked(repo.key.clone()));
-            } else if asked {
+            } else if asked.clicked() {
                 did = Some(Did::Menu { key: repo.key.clone(), anchor: dots });
             } else if response.clicked() {
                 did = Some(Did::Picked(repo.key.clone()));
+            } else if right && let Some(at) = ui.input(|input| input.pointer.interact_pos()) {
+                did = Some(Did::Context { key: repo.key.clone(), at });
             }
         }
     }
@@ -780,6 +792,22 @@ fn draw_dots(ui: &Ui, dots: Rect, shown: Rect, key: &str, name: &str, open: bool
     // Held down, the "…" sinks; its fill stays.
     draw_icon(ui.painter(), dots.center() + widgets::press_sink(&response), Icon::Ellipsis, ICON, ink);
     response
+}
+
+/// The key of the repository whose row is at `at` in the table at `rect`, its lines moved up by `scroll`: where its
+/// row takes a press, inside the lines' room. `None` on a group's header, the head, the room under the last line, and
+/// outside the table.
+#[must_use]
+pub fn repo_at(rect: Rect, lines: &[Line], scroll: f32, at: Pos2) -> Option<&str> {
+    let body = body_rect(rect);
+    if !body.contains(at) {
+        return None;
+    }
+    let heights: Vec<f32> = lines.iter().map(height).collect();
+    placed(body, &heights, scroll).into_iter().find(|(_, row)| row.intersect(body).contains(at)).and_then(|(index, _)| match &lines[index] {
+        Line::Repo(repo) => Some(repo.key.as_str()),
+        Line::Group(_) => None,
+    })
 }
 
 /// Where the menu button of the line with `key` is in the table at `rect`, its lines moved up by `scroll`: the

@@ -122,6 +122,22 @@ pub fn menu_rect(anchor: Rect, size: Vec2, window: Rect) -> Rect {
     Rect::from_min_size(pos2(x.min(right - size.x).max(left), y.min(bottom - size.y).max(top)), size)
 }
 
+/// Where a menu of `size` stands in `window` for a right click let go at `point`: its corner on the point, below it
+/// and to its right; at the point's left where the window's right edge would cut it (and there is more room at the
+/// left), above the point where the bottom would (and there is more room above). It is pushed back inside the window
+/// to [`DIALOG_MARGIN`] from an edge, and cut to that room when larger.
+#[must_use]
+pub fn menu_rect_at(point: Pos2, size: Vec2, window: Rect) -> Rect {
+    let room = window.shrink(DIALOG_MARGIN);
+    let size = size.min(room.size()).max(Vec2::ZERO);
+    // Along one axis: from the point on, or back from it when the room's end cuts it and there is more room before it.
+    let along = |at: f32, length: f32, start: f32, end: f32| {
+        let from = if at + length <= end || end - at >= at - start { at } else { at - length };
+        from.min(end - length).max(start)
+    };
+    Rect::from_min_size(pos2(along(point.x, size.x, room.left(), room.right()), along(point.y, size.y, room.top(), room.bottom())), size)
+}
+
 /// Where the side menu of `size` stands in `window` for the line `line` of the menu at `menu`: at the menu's left,
 /// [`SUBMENU_GAP`] away, its bottom level with the line's; at the menu's right when the left has no room. Neither
 /// side leaves the window's [`DIALOG_MARGIN`]: in a window too narrow for both, it lies over the menu at the side
@@ -670,7 +686,24 @@ pub fn submenu_part() -> Id {
 /// the overlay ([`pane`], the controls), not the rest of the click that opened the overlay, not the second click
 /// of a double click. Added before anything else on the overlay.
 pub fn shield(ui: &mut Ui, window: Rect, id: Id) -> bool {
-    fresh_click(ui, &ui.interact(window, id, Sense::CLICK))
+    shield_clicks(ui, window, id).0
+}
+
+/// The [`shield`], which also says where a right click on it was let go ([`fresh_right_click`]): whether the scrim
+/// itself was clicked, and the point of a right click on it. Only a menu acts on that right click; a dialog's scrim
+/// takes it and does nothing.
+pub fn shield_clicks(ui: &mut Ui, window: Rect, id: Id) -> (bool, Option<Pos2>) {
+    let response = ui.interact(window, id, Sense::CLICK);
+    (fresh_click(ui, &response), fresh_right_click(ui, &response))
+}
+
+/// Where `response`, of a control on the open overlay, was right-clicked by a person in this frame: the point the
+/// secondary button was let go at, when its press came after the overlay opened. `None` for any other click: a right
+/// click is never a press of a control ([`fresh_click`] takes none).
+#[must_use]
+pub fn fresh_right_click(ui: &Ui, response: &Response) -> Option<Pos2> {
+    let fresh = response.secondary_clicked() && opening(ui.ctx()).is_some_and(|opening| opening.presses >= 1);
+    fresh.then(|| response.interact_pointer_pos().or_else(|| ui.input(|input| input.pointer.interact_pos()))).flatten()
 }
 
 /// Whether `response`, of a control on the open overlay, was pressed by a person in this frame: by the keyboard
@@ -1132,6 +1165,50 @@ mod tests {
                 assert!(window.contains_rect(menu) && menu.height().to_bits() == size.y.to_bits(), "{menu:?} for {anchor:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_menu_at_a_point_opens_below_right_of_it_and_flips_where_an_edge_would_cut_it() {
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 600.0));
+        let size = vec2(292.0, 419.0);
+        // Room below and to the right: its top left corner on the point, and it grows from there.
+        let at = pos2(100.0, 100.0);
+        let menu = menu_rect_at(at, size, window);
+        assert_eq!((menu.min, menu.size()), (at, size));
+        assert_eq!(menu_origin(menu, at), at);
+        // Near the right edge: at the point's left, its top right corner on the point.
+        let right = pos2(900.0, 100.0);
+        let menu = menu_rect_at(right, size, window);
+        assert_eq!((menu.right(), menu.top(), menu.size()), (right.x, right.y, size));
+        assert_eq!(menu_origin(menu, right), right);
+        // Near the bottom: above the point, its bottom left corner on it.
+        let low = pos2(100.0, 560.0);
+        let menu = menu_rect_at(low, size, window);
+        assert_eq!((menu.left(), menu.bottom()), (low.x, low.y));
+        assert_eq!(menu_origin(menu, low), low);
+        // Both: its bottom right corner on the point.
+        let corner = pos2(900.0, 560.0);
+        let menu = menu_rect_at(corner, size, window);
+        assert_eq!(menu.max, corner);
+        // Too close to the left edge: pushed in to the margin.
+        assert_eq!(menu_rect_at(pos2(4.0, 100.0), size, window).left(), DIALOG_MARGIN);
+        // Room for it neither above nor below: inside the margins.
+        let middle = menu_rect_at(pos2(400.0, 300.0), size, window);
+        assert!(middle.top() >= DIALOG_MARGIN && middle.bottom() <= 600.0 - DIALOG_MARGIN, "{middle:?}");
+        // Wherever the point is in the window, the menu stays in it, whole.
+        let room = window.shrink(DIALOG_MARGIN);
+        for x in (0..=960).step_by(8) {
+            for y in (0..=600).step_by(8) {
+                #[expect(clippy::cast_precision_loss, reason = "places in a 960 by 600 window")]
+                let at = pos2(x as f32, y as f32);
+                let menu = menu_rect_at(at, size, window);
+                assert!(room.contains_rect(menu) && window.contains_rect(menu), "{menu:?} for {at:?}");
+                assert_eq!(menu.size(), size, "{at:?}");
+            }
+        }
+        // A window smaller than the menu: cut to its room.
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 300.0));
+        assert_eq!(menu_rect_at(pos2(50.0, 50.0), size, small), small.shrink(DIALOG_MARGIN));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use egui::{CursorIcon, Event, FontFamily, Id, Key, Modifiers, Painter, PointerBu
 
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
+use crate::menu::{self, Anchor};
 use crate::repos_view::{self, Line, Status};
 use crate::session::Session;
 use crate::shell::{self, Layout, Page, Wants};
@@ -101,15 +102,21 @@ pub struct Screen {
     filter_focused: bool,
     /// The filter field had the focus when an overlay took the keyboard, and gets it back when the overlay goes.
     refocus: bool,
-    /// While the row's menu is open: the key of the row it was opened on, and where that row's button is.
-    menu: Option<(String, Rect)>,
+    /// While the row's menu is open: the key of the row it was opened on, what it stands at (that row's "…" or the
+    /// point of a right click), and where that row's button is.
+    menu: Option<(String, Anchor, Rect)>,
 }
 
 #[cfg(test)]
 impl Screen {
     /// The key of the row the open menu belongs to.
     pub(crate) fn menu_row(&self) -> Option<&str> {
-        self.menu.as_ref().map(|(key, _)| key.as_str())
+        self.menu.as_ref().map(|(key, ..)| key.as_str())
+    }
+
+    /// What the open menu stands at.
+    pub(crate) fn menu_at(&self) -> Option<Anchor> {
+        self.menu.as_ref().map(|(_, anchor, _)| *anchor)
     }
 
     /// How far the table's lines are moved up.
@@ -118,12 +125,12 @@ impl Screen {
     }
 }
 
-/// Where the button is that the open menu stands under, as the screen placed it in the last frame: the "…" of the
-/// row it was opened on (`table::dots_rect`). `None` while no menu is open, and in the frame one opens, before the
-/// screen has placed it.
+/// Where the open menu stands, as the screen placed it in the last frame: the "…" of the row it was opened on
+/// (`table::dots_rect`), and what it stands at: under that button, or with its corner at the point a right click on
+/// the row was let go. `None` while no menu is open, and in the frame one opens, before the screen has placed it.
 #[must_use]
-pub fn menu_anchor(screen: &Screen) -> Option<Rect> {
-    screen.menu.as_ref().map(|(_, anchor)| *anchor)
+pub fn menu_anchor(screen: &Screen) -> Option<(Rect, Anchor)> {
+    screen.menu.as_ref().map(|(_, anchor, dots)| (*dots, *anchor))
 }
 
 /// Opens the menu for the row `key`, as its "…" asks: for that row alone when it is not ticked (the ticks are
@@ -579,7 +586,7 @@ pub(crate) fn follow(heights: &[f32], index: usize, scroll: f32, room: f32) -> f
 }
 
 /// The id of the filter field.
-fn filter_id() -> Id {
+pub(crate) fn filter_id() -> Id {
     Id::unique("repositories-filter")
 }
 
@@ -619,6 +626,8 @@ pub fn show(
     // The frame's keys are the filter's when it held the focus at the end of the last frame; egui takes the focus
     // away on Esc before the frame sees the key, so the focus now would not say it.
     let typing = screen.filter_focused;
+    // Taken every frame, so a right click that closed the menu is heard in the next frame or never.
+    let right_click = menu::take_right_click(ui.ctx());
     // The rest of a double click whose first click closed an overlay is no press here (`overlay::settle` took the
     // repeats of a key held since from the input already).
     let presses = keys && !overlay::stale_click(ui.ctx());
@@ -699,12 +708,20 @@ pub fn show(
             screen.scroll = follow(&heights, index, screen.scroll, table::body_rect(layout.panel).height());
         }
     }
-    let open = screen.menu.as_ref().filter(|_| repos.mode == CoreMode::Menu).map(|(key, _)| key.as_str());
+    let open = screen.menu.as_ref().filter(|_| repos.mode == CoreMode::Menu).map(|(key, ..)| key.as_str());
     let did = table::show(ui, layout.panel, &lines, sheet, palette, mode, &mut screen.scroll, open);
-    match if presses { did } else { Did::None } {
-        Did::Menu { key, anchor } => {
-            open_menu(repos, &key);
-            screen.menu = Some((key, anchor));
+    // A right click outside the open menu closed it: on a repository's row, that row's menu opens there, as a right
+    // click on it does with no menu open (in the frame after, the menu's overlay having shown it the last time).
+    let did = match right_click {
+        Some(at) => table::repo_at(layout.panel, &lines, screen.scroll, at).map_or(Did::None, |key| Did::Context { key: key.to_owned(), at }),
+        None if presses => did,
+        None => Did::None,
+    };
+    match did {
+        Did::Menu { key, anchor } => menu_for(repos, screen, key, (Anchor::Dots, anchor)),
+        Did::Context { key, at } => {
+            let dots = table::dots_rect(layout.panel, &lines, screen.scroll, &key).unwrap_or(Rect::NOTHING);
+            menu_for(repos, screen, key, (Anchor::Point(at), dots));
         }
         Did::Picked(key) => repos.pick(&key),
         Did::Ticked(key) => repos.toggle_mark_of(&key),
@@ -764,17 +781,25 @@ fn controls(ui: &mut Ui, plan: &Plan, repos: &mut Repos, palette: theme::Palette
     }
 }
 
-/// Keeps the open menu under its row's button: the row it was opened on (the highlighted one when the screen did
-/// not open it: Enter, `--show menu`), placed again each frame. When that row is no longer shown (filtered out,
-/// removed, the list read again without it) the menu closes. No menu, no row.
+/// Opens the menu of the row `key` as its "…" does ([`open_menu`]), standing at `anchor` (with the row's button at
+/// `dots`): the one way a press on the table opens it, by the "…" or by a right click on the row.
+fn menu_for(repos: &mut Repos, screen: &mut Screen, key: String, (anchor, dots): (Anchor, Rect)) {
+    open_menu(repos, &key);
+    screen.menu = Some((key, anchor, dots));
+}
+
+/// Keeps the open menu at its row: the row it was opened on (the highlighted one when the screen did not open it:
+/// Enter, `--show menu`), its button placed again each frame; a menu under the "…" follows it, one at a right click's
+/// point stays there. When that row is no longer shown (filtered out, removed, its group folded, the list read again
+/// without it) the menu closes, wherever it stands. No menu, no row.
 fn keep_menu(repos: &mut Repos, panel: Rect, screen: &mut Screen) {
     if repos.mode != CoreMode::Menu {
         screen.menu = None;
         return;
     }
-    let key = screen.menu.take().map(|(key, _)| key).or_else(|| repos.selected.clone());
+    let kept = screen.menu.take().map(|(key, anchor, _)| (key, anchor)).or_else(|| repos.selected.clone().map(|key| (key, Anchor::Dots)));
     let lines = repos_view::lines(repos);
-    screen.menu = key.and_then(|key| table::dots_rect(panel, &lines, screen.scroll, &key).map(|anchor| (key, anchor)));
+    screen.menu = kept.and_then(|(key, anchor)| table::dots_rect(panel, &lines, screen.scroll, &key).map(|dots| (key, anchor, dots)));
     if screen.menu.is_none() {
         repos.close_menu();
     }

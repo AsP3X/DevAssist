@@ -176,7 +176,12 @@ impl Window {
         let scene = Scene { size: self.size, pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
         let output = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
-            let planned = before(&ctx, session.repos(), anchor.or_else(|| repos_screen::menu_anchor(screen)), dialogs);
+            let planned = before(
+                &ctx,
+                session.repos(),
+                anchor.map(|dots| (dots, crate::menu::Anchor::Dots)).or_else(|| repos_screen::menu_anchor(screen)),
+                dialogs,
+            );
             baked = planned.is_some();
             baked_side = planned.as_ref().and_then(|plan| plan.wants().into_iter().find(|want| want.id == overlay::SUBMENU)).map(|want| want.rect);
             let layout = shell::layout(window.size(), true, repos_screen::has_toolbar(session));
@@ -190,7 +195,13 @@ impl Window {
             let clock = Duration::from_secs_f64(ctx.input(|input| input.time).max(0.0));
             let drawn = glass.as_mut().map_or_else(Vec::new, |baker| baker.frame(&ctx, &scene, &wanted, clock));
             after(&ctx, planned, session.repos_mut(), &drawn, Mode::Light, dialogs);
-            plan = super::plan(ui.painter(), window, session.repos(), anchor.or_else(|| repos_screen::menu_anchor(screen)), dialogs);
+            plan = super::plan(
+                ui.painter(),
+                window,
+                session.repos(),
+                anchor.map(|dots| (dots, crate::menu::Anchor::Dots)).or_else(|| repos_screen::menu_anchor(screen)),
+                dialogs,
+            );
             painted = ctx.graphics(|layers| layers.get(overlay::layer()).is_some_and(|list| !list.is_empty()));
             ghost = ctx.graphics(|layers| layers.get(overlay::ghost_layer()).map_or_else(Vec::new, |list| list.all_entries().cloned().collect()));
         });
@@ -371,6 +382,19 @@ impl Window {
     /// The row whose menu the screen keeps open.
     pub(crate) fn screen_menu(&self) -> Option<&str> {
         self.screen.menu_row()
+    }
+
+    /// What the menu the screen keeps open stands at.
+    pub(crate) fn screen_menu_at(&self) -> Option<crate::menu::Anchor> {
+        self.screen.menu_at()
+    }
+
+    /// A right click at `at` over four frames: the pointer there, the secondary button pressed, let go, a frame after.
+    pub(crate) fn right_click(&mut self, at: Pos2) {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], Vec::new()] {
+            self.frame(events);
+        }
     }
 
     fn button_width(words: &str) -> f32 {

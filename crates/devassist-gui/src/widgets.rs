@@ -8,8 +8,8 @@ use std::hash::Hash;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align2, Color32, Context, Event, EventFilter, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Painter, Pos2, Rect, Response, RichText,
-    Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, Context, Event, EventFilter, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::assets::{self, Icon};
@@ -420,11 +420,31 @@ pub(crate) fn field_keeping(ui: &mut Ui, rect: Rect, text: &mut String, hint: &s
         // Tab and the arrows stay with the field: nothing else on a screen takes the keyboard's focus, and the
         // screen reads the up and down arrows itself.
         .event_filter(EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape });
-    ui.scope(|ui| {
-        ui.visuals_mut().weak_text_color = Some(palette.quiet);
-        ui.put(room, edit)
-    })
-    .inner
+    // A right click in the field does nothing: egui's field takes a press of any button as a click there (the focus,
+    // the caret, a drag of the selection), so while the secondary button alone is at work they are put back as they were.
+    let right = ui.input(|input| {
+        let state = &input.pointer;
+        (state.button_down(PointerButton::Secondary) || state.button_released(PointerButton::Secondary))
+            && !state.primary_down()
+            && !state.primary_released()
+    });
+    let kept = right.then(|| (TextEdit::load_state(ui.ctx(), id), ui.memory(|memory| memory.has_focus(id))));
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().weak_text_color = Some(palette.quiet);
+            ui.put(room, edit)
+        })
+        .inner;
+    if let Some((state, focused)) = kept {
+        match state {
+            Some(state) => state.store(ui.ctx(), id),
+            None => ui.ctx().data_mut(|data| data.remove::<TextEditState>(id)),
+        }
+        if !focused {
+            ui.memory_mut(|memory| memory.surrender_focus(id));
+        }
+    }
+    response
 }
 
 /// What a person did in a [`folder_field`] in one frame.

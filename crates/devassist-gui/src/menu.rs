@@ -201,19 +201,69 @@ impl Places {
     }
 }
 
-/// Where the menu of `repos` stands in `window` for the button at `anchor` ([`place`]), as wide as its lines need,
-/// measured with `painter`'s faces ([`pane_width`]), with its side menu while the core's Migrate menu is open.
+/// What the open menu stands at, as the screen keeps it with the menu's row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// Under the row's "…" (a click on it, Enter), which it follows as the list moves.
+    Dots,
+    /// With its corner at this point, where a right click on the row was let go: it stays there while it is open,
+    /// also when the list moves under it.
+    Point(Pos2),
+}
+
+/// Where the menu of `repos` stands in `window` for its row's "…" at `dots` and its `anchor` ([`place`],
+/// [`place_at`]), as wide as its lines need, measured with `painter`'s faces ([`pane_width`]), with its side menu
+/// while the core's Migrate menu is open.
 #[must_use]
-pub fn plan(painter: &Painter, window: Rect, anchor: Rect, repos: &Repos) -> Places {
-    place(window, anchor, repos.migrate_highlight().is_some(), pane_width(painter, repos, window))
+pub fn plan(painter: &Painter, window: Rect, (dots, anchor): (Rect, Anchor), repos: &Repos) -> Places {
+    let (side, width) = (repos.migrate_highlight().is_some(), pane_width(painter, repos, window));
+    match anchor {
+        Anchor::Dots => place(window, dots, side, width),
+        Anchor::Point(point) => place_at(window, point, side, width),
+    }
 }
 
 /// Where a menu `width` wide stands in `window` for the button at `anchor`: under it, its right edge on the button's
 /// (`overlay::menu_rect`); with `side`, the side menu beside it, level with Migrate (`overlay::submenu_rect`).
 fn place(window: Rect, anchor: Rect, side: bool, width: f32) -> Places {
-    let pane = overlay::menu_rect(anchor, vec2(width, height()), window);
+    beside(window, overlay::menu_rect(anchor, vec2(width, height()), window), anchor.center(), side)
+}
+
+/// Where a menu `width` wide stands in `window` for a right click let go at `point`: its corner on the point
+/// (`overlay::menu_rect_at`); with `side`, the side menu beside it as [`place`] puts it.
+fn place_at(window: Rect, point: Pos2, side: bool, width: f32) -> Places {
+    beside(window, overlay::menu_rect_at(point, vec2(width, height()), window), point, side)
+}
+
+/// The menu's places with its pane at `pane`, opened from `from`: with `side`, the side menu beside it, level with
+/// Migrate (`overlay::submenu_rect`), wherever the pane stands.
+fn beside(window: Rect, pane: Rect, from: Pos2, side: bool) -> Places {
     let side = side.then(|| overlay::submenu_rect(pane, layout(pane).0[side_line()], vec2(SUBMENU_WIDTH, side_height()), window));
-    Places { pane, side, from: anchor.center() }
+    Places { pane, side, from }
+}
+
+/// A right click outside the open menu, which closed it: the pass it came in and where it was let go.
+#[derive(Clone, Copy, Debug)]
+struct RightClick {
+    pass: u64,
+    at: Pos2,
+}
+
+/// Where egui keeps the [`RightClick`].
+fn right_click_id() -> Id {
+    Id::unique("menu-right-click")
+}
+
+/// Where a right click outside the open menu was let go, when it closed the menu in the last frame or this one; taken
+/// once. The screen opens the menu of the repository's row there, if one is, as a right click on that row with no
+/// menu open does: so a right click on another row moves the menu there in one click, and anywhere else only closes
+/// it.
+#[must_use]
+pub fn take_right_click(ctx: &egui::Context) -> Option<Pos2> {
+    let now = ctx.cumulative_pass_nr();
+    let kept = ctx.data(|data| data.get_temp::<RightClick>(right_click_id()));
+    ctx.data_mut(|data| data.remove::<RightClick>(right_click_id()));
+    kept.filter(|click| click.pass + 1 >= now).map(|click| click.at)
 }
 
 /// The lines of the menu in its pane at `pane`, each with its place, and the places of the rules between them.
@@ -395,10 +445,11 @@ enum Done {
 /// The menu at `places`, for `repos`'s chosen repositories, on the overlay in `ui`: its lines, the highlighted one
 /// on the selection's fill, Remove in the danger colour, each line's key at its right, Migrate's before its chevron;
 /// and the side menu, while the core's Migrate menu is open and the frame baked its glass (among `drawn`). `outside`
-/// is whether the shield was clicked this frame (outside both panes). The highlight follows the pointer only in a
-/// frame the pointer moves, so a highlight moved by a key stays while the pointer rests, and a pointer resting where
-/// the menu opens does not choose its line. What a person does goes to `repos` through its methods.
-pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, outside: bool, drawn: &[Drawn]) {
+/// is whether the shield was clicked this frame (outside both panes), `right` where it was right-clicked: either
+/// closes the menu, and a right click is kept for the screen ([`take_right_click`]). The highlight follows the pointer
+/// only in a frame the pointer moves, so a highlight moved by a key stays while the pointer rests, and a pointer
+/// resting where the menu opens does not choose its line. What a person does goes to `repos` through its methods.
+pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (outside, right): (bool, Option<Pos2>), drawn: &[Drawn]) {
     // No Tab here: the lines take no focus, so Enter and Space press none of them; the arrows move the highlight.
     overlay::walk(ui, &[]);
     let migrate = side_line();
@@ -459,7 +510,7 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
         }
     }
     let on_side = open && !leave;
-    let done = keyed(&events, on_side, &mut at, &mut side_at, done.or(outside.then_some(Done::Close)));
+    let done = keyed(&events, on_side, &mut at, &mut side_at, done.or((outside || right.is_some()).then_some(Done::Close)));
     if leave {
         repos.close_migrate();
         // As every other way it closes: a key down now (one held since before it opened) is not the menu's.
@@ -488,7 +539,13 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
             overlay::open_submenu(ui.ctx());
         }
         Some(Done::Run(item)) => run(repos, item),
-        Some(Done::Close) => repos.close_menu(),
+        Some(Done::Close) => {
+            repos.close_menu();
+            if let Some(at) = right {
+                let pass = ui.ctx().cumulative_pass_nr();
+                ui.ctx().data_mut(|data| data.insert_temp(right_click_id(), RightClick { pass, at }));
+            }
+        }
         Some(Done::Back) => {
             repos.close_migrate();
             overlay::close_submenu(ui.ctx());
@@ -651,12 +708,13 @@ fn key_name(key: char) -> String {
 
 #[cfg(test)]
 mod tests {
-    use devassist_core::repos::state::{HELD, Mode as CoreMode};
+    use devassist_core::repos::state::{GROUP_KEY, HELD, Mode as CoreMode};
     use egui::{Memory, Modifiers, Pos2};
 
     use super::*;
     use crate::dialogs::Which;
     use crate::dialogs::testing::{Window, behind, live, until};
+    use crate::repos_view::Line;
     use crate::session::Session;
     use crate::table;
     use crate::theme::SUBMENU_GAP;
@@ -2901,5 +2959,286 @@ mod tests {
             window.frame(Vec::new());
         }
         assert!(!window.repaint, "an idle window asks for frames");
+    }
+
+    /// A point on the row `key` in the last frame, on its name, away from its tick and its "…".
+    fn on_row(window: &Window, key: &str) -> Pos2 {
+        let dots = dots(window, key);
+        pos2(dots.center().x - 400.0, dots.center().y)
+    }
+
+    /// A right click let go at `at`, its press at egui's clock `pressed` and its release 0.05 s later, and one frame
+    /// after it.
+    fn right_click_at_time(window: &mut Window, at: Pos2, pressed: f64) {
+        let button = |down| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: down, modifiers: Modifiers::NONE };
+        window.frame_at(vec![Event::PointerMoved(at)], Some(pressed - 0.01));
+        window.frame_at(vec![button(true)], Some(pressed));
+        window.frame_at(vec![button(false)], Some(pressed + 0.05));
+        window.frame_at(Vec::new(), Some(pressed + 0.07));
+    }
+
+    /// What the core keeps of an open menu and the table: the highlight, the ticks, what the menu acts on, its line.
+    fn menu_state(window: &Window) -> (Option<String>, Vec<String>, Vec<String>, Option<MenuItem>) {
+        let repos = window.repos();
+        (repos.selected.clone(), repos.marked.clone(), repos.chosen(), repos.menu_highlight())
+    }
+
+    /// The places of the top row's and the toolbar's controls on the demo as it starts, with their words.
+    fn control_places(layout: &crate::shell::Layout) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(crate::dialogs::testing::window()), ..Default::default() };
+        let mut controls = Vec::new();
+        let session = Session::demo(crate::demo::repos());
+        crate::widgets::tests::context()
+            .run_ui(input, |ui| {
+                let plan = crate::repos_screen::plan(ui.painter(), layout, &session).unwrap();
+                controls = crate::repos_screen::control_places(ui.painter(), &plan);
+            })
+            .drop_without_applying_deltas();
+        controls
+    }
+
+    #[test]
+    fn a_right_click_on_a_row_opens_its_menu_at_the_pointer_as_its_dots_do() {
+        for key in ["homelab", "api"] {
+            // The "…" on a fresh demo, for what it does to the highlight and the ticks.
+            let mut dotted = demo();
+            open_on(&mut dotted, key);
+            let mut window = demo();
+            let at = on_row(&window, key);
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            window.frame(vec![Event::PointerMoved(at)]);
+            let before = screen_state(&window);
+            // The press alone does nothing.
+            window.frame(vec![button(true)]);
+            window.frame(Vec::new());
+            assert!(!window.open() && window.repos().mode == CoreMode::List, "{key}: the press opened the menu");
+            assert_eq!(screen_state(&window), before, "{key}: the press changed the table");
+            // Let go: the menu opens, drawn in the next frame with its corner at the pointer.
+            window.frame(vec![button(false)]);
+            assert!(window.repos().mode == CoreMode::Menu, "{key}: the release opened no menu");
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Menu) && window.painted, "{key}: the menu was not drawn");
+            assert_eq!(window.screen_menu(), Some(key));
+            assert_eq!(window.screen_menu_at(), Some(Anchor::Point(at)));
+            let pane = window.menu_pane().unwrap();
+            assert_eq!(pane, overlay::menu_rect_at(at, pane.size(), crate::dialogs::testing::window()), "{key}");
+            assert_eq!(overlay::menu_origin(pane, at), at, "{key}: its corner is not at the pointer");
+            // The highlight and the ticks as the "…" leaves them: homelab alone, its ticks cleared; api with the
+            // ticked web.
+            assert_eq!(menu_state(&window), menu_state(&dotted), "{key}");
+            assert_eq!(window.repos().selected.as_deref(), Some(key));
+        }
+    }
+
+    #[test]
+    fn a_menu_opened_by_a_right_click_grows_from_the_pointer() {
+        let mut window = moving_demo();
+        let at = on_row(&window, "homelab");
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        window.frame_at(vec![Event::PointerMoved(at)], Some(0.4));
+        window.frame_at(vec![button(true)], Some(0.45));
+        window.frame_at(vec![button(false)], Some(0.5));
+        window.frame_at(Vec::new(), Some(0.52));
+        assert!(window.shows(Which::Menu) && window.painted);
+        let first = shown_part(&window, menu_part());
+        assert_eq!((first.opacity.to_bits(), first.anchor), (0.0f32.to_bits(), at), "it does not grow from the pointer");
+    }
+
+    #[test]
+    fn a_right_click_on_another_row_moves_the_menu_there_in_one_click_and_on_its_row_to_the_new_point() {
+        let mut born = std::collections::HashMap::new();
+        let mut window = moving_demo();
+        let first = on_row(&window, "homelab");
+        right_click_at_time(&mut window, first, 0.5);
+        assert!(window.shows(Which::Menu) && overlay::menu_origin(window.menu_pane().unwrap(), first) == first);
+        // On notes: the first menu closes, notes' opens at the new point, opened afresh (from nothing).
+        let second = on_row(&window, "notes") + vec2(60.0, 0.0);
+        let mut time = 1.5;
+        right_click_at_time(&mut window, second, time);
+        time += 0.07;
+        checked_ghosts(&window, time, &mut born);
+        for _ in 0..3 {
+            if window.painted && window.shows(Which::Menu) && window.menu_pane().is_some_and(|pane| overlay::menu_origin(pane, second) == second) {
+                break;
+            }
+            time += 0.02;
+            window.frame_at(Vec::new(), Some(time));
+            checked_ghosts(&window, time, &mut born);
+        }
+        assert!(window.shows(Which::Menu), "the menu did not open on notes");
+        assert_eq!((window.screen_menu(), window.screen_menu_at()), (Some("notes"), Some(Anchor::Point(second))));
+        assert_eq!(overlay::menu_origin(window.menu_pane().unwrap(), second), second);
+        assert_eq!(window.repos().selected.as_deref(), Some("notes"));
+        assert_eq!(window.repos().chosen(), ["notes"]);
+        let shown = shown_part(&window, menu_part());
+        assert!(shown.opacity < 1.0 && shown.anchor == second, "notes' menu was not opened afresh at its point: {shown:?}");
+        assert!(checked_ghosts(&window, time, &mut born).is_empty(), "the first menu's ghost stayed under notes' menu");
+        // On notes again, elsewhere on its row: the menu moves to the new point.
+        let third = on_row(&window, "notes") - vec2(120.0, 0.0);
+        time += 1.0;
+        right_click_at_time(&mut window, third, time);
+        window.frame_at(Vec::new(), Some(time + 0.1));
+        assert!(window.shows(Which::Menu), "the menu did not move");
+        assert_eq!((window.screen_menu(), overlay::menu_origin(window.menu_pane().unwrap(), third)), (Some("notes"), third));
+        assert_eq!(window.repos().chosen(), ["notes"]);
+    }
+
+    #[test]
+    fn a_right_click_outside_the_open_menu_closes_it_and_acts_on_nothing_under_it() {
+        let layout = demo().layout();
+        let lines = crate::repos_view::lines(demo().repos());
+        let header = table::dots_rect(layout.panel, &lines, 0.0, "group::home").unwrap();
+        let body = table::body_rect(layout.panel);
+        let mut places = vec![
+            ("a group's header".to_owned(), pos2(header.center().x - 400.0, header.center().y)),
+            ("the table's head".to_owned(), pos2(header.center().x - 400.0, f32::midpoint(layout.panel.top(), body.top()))),
+            ("the status bar".to_owned(), layout.status.center()),
+        ];
+        let lines_height: f32 = lines.iter().map(table::height).sum();
+        if body.top() + lines_height + 8.0 < body.bottom() {
+            places.push(("the room under the last line".to_owned(), pos2(body.center().x, body.bottom() - 4.0)));
+        }
+        // The controls of the top row and the toolbar under the shield.
+        places.extend(control_places(&layout).into_iter().map(|(words, place)| (words, place.center())));
+        for (what, at) in places {
+            let mut window = demo();
+            open_on(&mut window, "homelab");
+            if window.menu_pane().unwrap().contains(at) {
+                continue;
+            }
+            let open = screen_state(&window);
+            let (sort, status) = (window.repos().sort == devassist_core::repos::state::SortMode::Name, window.repos().status.clone());
+            window.right_click(at);
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            assert!(!window.open() && window.repos().mode == CoreMode::List, "{what}: the menu stayed open");
+            assert_eq!(screen_state(&window), open, "{what}: the right click acted under the menu");
+            assert_eq!(
+                (window.repos().sort == devassist_core::repos::state::SortMode::Name, &window.repos().status),
+                (sort, &status),
+                "{what}: the right click pressed something"
+            );
+        }
+    }
+
+    #[test]
+    fn a_right_click_presses_nothing() {
+        let layout = demo().layout();
+        // The top row's and the toolbar's controls: nothing opens, runs or changes.
+        let controls = control_places(&layout);
+        assert!(controls.len() > 5, "{controls:?}");
+        for (words, place) in &controls {
+            let mut window = demo();
+            let before = (
+                screen_state(&window),
+                window.repos().sort == devassist_core::repos::state::SortMode::Name,
+                window.repos().status.clone(),
+                window.repos().list_filter.clone(),
+            );
+            window.right_click(place.center());
+            window.frame(Vec::new());
+            assert!(!window.open() && window.repos().mode == CoreMode::List, "{words}: a right click opened something");
+            let after = (
+                screen_state(&window),
+                window.repos().sort == devassist_core::repos::state::SortMode::Name,
+                window.repos().status.clone(),
+                window.repos().list_filter.clone(),
+            );
+            assert_eq!(after, before, "{words}: a right click pressed it");
+        }
+        // A group's header: no fold, no menu, no highlight.
+        let mut window = demo();
+        let lines = crate::repos_view::lines(window.repos());
+        let header = table::dots_rect(layout.panel, &lines, 0.0, "group::home").unwrap();
+        let before = screen_state(&window);
+        window.right_click(pos2(header.center().x - 400.0, header.center().y));
+        window.frame(Vec::new());
+        assert!(!window.open() && screen_state(&window) == before, "a right click on a group's header acted");
+        // The ticked api's tick and its "…": its menu, for api and web, and the tick stays as it was.
+        let tick_x = layout.panel.left() + crate::columns::columns(layout.panel.width()).check.left + 8.0;
+        for at in [pos2(tick_x, dots(&window, "api").center().y), dots(&window, "api").center()] {
+            let mut window = demo();
+            window.right_click(at);
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Menu), "no menu at {at:?}");
+            assert_eq!(window.repos().marked, ["api", "web"], "a right click at {at:?} ticked or cleared");
+            assert_eq!(window.screen_menu_at(), Some(Anchor::Point(at)));
+        }
+        // The menu's lines: none runs, the menu stays.
+        let mut window = demo();
+        open_on(&mut window, "homelab");
+        let status = window.repos().status.clone();
+        for (index, row) in rows(&window).iter().enumerate() {
+            window.right_click(row.center());
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Menu) && window.repos().migrate_highlight().is_none(), "a right click on line {index} ran it");
+            assert_eq!(window.repos().status, status, "a right click on line {index} asked for work");
+        }
+        // A dialog's buttons and its scrim: the dialog stays, nothing ran.
+        let mut window = demo();
+        window.session.repos_mut().unwrap().open_group_prompt();
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        assert!(window.shows(Which::Group));
+        let mut places: Vec<Pos2> = window.buttons().into_iter().map(|(place, _)| place.center()).collect();
+        places.push(pos2(layout.panel.left() + 20.0, layout.panel.center().y));
+        let prompt = window.repos().group_prompt.as_ref().map(|prompt| (prompt.input.clone(), prompt.repos.clone()));
+        for at in places {
+            window.right_click(at);
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Group), "a right click at {at:?} closed the group dialog");
+            assert_eq!(window.repos().group_prompt.as_ref().map(|prompt| (prompt.input.clone(), prompt.repos.clone())), prompt);
+        }
+    }
+
+    #[test]
+    fn a_menu_at_a_point_stays_there_as_the_list_moves_and_closes_when_its_row_goes() {
+        let lines = crate::repos_view::lines(demo().repos());
+        let keys: Vec<String> = lines
+            .iter()
+            .map(|line| match line {
+                Line::Group(group) => group.key.clone(),
+                Line::Repo(repo) => repo.key.clone(),
+            })
+            .collect();
+        // The last repository, and a group above it that is not its own: folded, the rows under it move up.
+        let last = lines.iter().rev().find_map(|line| match line {
+            Line::Repo(repo) => Some(repo.key.clone()),
+            Line::Group(_) => None,
+        });
+        let last = last.expect("no repository");
+        let own = keys[..keys.iter().position(|key| *key == last).unwrap()].iter().rev().find(|key| key.starts_with(GROUP_KEY)).cloned();
+        let above = keys.iter().find(|key| key.starts_with(GROUP_KEY) && Some(*key) != own.as_ref()).cloned();
+        let (own, above) = (own.expect("its group"), above.expect("a group above it"));
+        for anchor in ["point", "dots"] {
+            let mut window = demo();
+            let at = on_row(&window, &last);
+            if anchor == "point" {
+                window.right_click(at);
+            } else {
+                open_on(&mut window, &last);
+            }
+            window.frame(Vec::new());
+            let pane = window.menu_pane().unwrap();
+            let row = dots(&window, &last);
+            window.session.repos_mut().unwrap().toggle_group(above.strip_prefix(GROUP_KEY).unwrap());
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Menu), "{anchor}: the menu closed as the list moved");
+            let moved = dots(&window, &last);
+            assert!(moved.top() < row.top(), "{anchor}: the row did not move up: {row:?} {moved:?}");
+            let now = window.menu_pane().unwrap();
+            if anchor == "point" {
+                assert_eq!(now, pane, "a menu at a point followed its row");
+                assert_eq!(overlay::menu_origin(now, at), at);
+            } else {
+                assert_eq!(now.translate(row.min - moved.min), pane, "a menu under its button did not follow it");
+            }
+            // Its own group folded: its row is gone, and the menu closes.
+            window.session.repos_mut().unwrap().toggle_group(own.strip_prefix(GROUP_KEY).unwrap());
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            assert!(!window.open() && window.repos().mode == CoreMode::List, "{anchor}: the menu stayed with its row gone");
+        }
     }
 }

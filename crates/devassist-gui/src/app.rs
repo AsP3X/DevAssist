@@ -291,8 +291,9 @@ impl Pages {
         }
     }
 
-    /// Where the menu stands under: the "…" of the row the Repositories screen opened it on, in the last frame.
-    pub(crate) fn menu_anchor(&self) -> Option<egui::Rect> {
+    /// Where the menu stands: the "…" of the row the Repositories screen opened it on, in the last frame, and what it
+    /// stands at (that button, or the point of the right click that opened it).
+    pub(crate) fn menu_anchor(&self) -> Option<(egui::Rect, crate::menu::Anchor)> {
         repos_screen::menu_anchor(&self.screen)
     }
 

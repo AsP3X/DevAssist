@@ -388,12 +388,13 @@ impl Plan {
 }
 
 /// Where the dialog or the menu the core's mode asks for stands in `window`, a dialog's header laid out with
-/// `painter`'s faces, the menu under the row's button at `anchor` (from `repos_screen::menu_anchor`) and its side
-/// menu beside it while the core's Migrate menu is open, with what
+/// `painter`'s faces, the menu at `anchor` (from `repos_screen::menu_anchor`: the row's button and what the menu
+/// stands at, the button or a right click's point) and its side menu beside it while the core's Migrate menu is open,
+/// with what
 /// `dialogs` keep (the Add and folder dialogs' folder fields and their rows); `None` when the mode asks for none, or for the menu
 /// while the screen has not placed its button yet.
 #[must_use]
-pub fn plan(painter: &Painter, window: Rect, repos: Option<&Repos>, anchor: Option<Rect>, dialogs: &Dialogs) -> Option<Plan> {
+pub fn plan(painter: &Painter, window: Rect, repos: Option<&Repos>, anchor: Option<(Rect, menu::Anchor)>, dialogs: &Dialogs) -> Option<Plan> {
     let repos = repos?;
     match which(repos)? {
         Which::Progress => progress::plan(painter, window, repos),
@@ -408,9 +409,9 @@ pub fn plan(painter: &Painter, window: Rect, repos: Option<&Repos>, anchor: Opti
 
 /// Before the bake, first thing in a frame: keeps what is left of the press that closed an overlay from the screen
 /// ([`overlay::settle`]), brings the overlay in line with the core's mode ([`sync`]) and gives the place of the dialog
-/// or the menu it asks for (the menu under `anchor`), whose glass is then baked with the other panes
+/// or the menu it asks for (the menu at `anchor`), whose glass is then baked with the other panes
 /// ([`Plan::wants`]).
-pub fn before(ctx: &Context, repos: Option<&Repos>, anchor: Option<Rect>, dialogs: &mut Dialogs) -> Option<Plan> {
+pub fn before(ctx: &Context, repos: Option<&Repos>, anchor: Option<(Rect, menu::Anchor)>, dialogs: &mut Dialogs) -> Option<Plan> {
     overlay::settle(ctx);
     sync(ctx, repos, dialogs);
     plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), repos, anchor, dialogs)
@@ -459,8 +460,9 @@ pub fn show(ctx: &Context, plan: &Plan, repos: &mut Repos, drawn: &[Drawn], mode
     let palette = theme::palette(mode);
     let window = ctx.content_rect();
     overlay::show(ctx, |ui| {
-        // For a dialog a click on its scrim; for the menu, which has none, a click outside it.
-        let outside = overlay::shield(ui, window, shield_id());
+        // For a dialog a click on its scrim; for the menu, which has none, a click outside it, or a right click there,
+        // which a dialog's scrim takes and does nothing with.
+        let (outside, right) = overlay::shield_clicks(ui, window, shield_id());
         let scrim = matches!(plan.0, Planned::Dialog(..)).then_some(palette.scrim);
         let part = overlay::Part { id: part_id(plan.which()), anchor: plan.anchor(), scrim, side: false };
         overlay::part(ui, part, |ui| {
@@ -474,7 +476,7 @@ pub fn show(ctx: &Context, plan: &Plan, repos: &mut Repos, drawn: &[Drawn], mode
                 Planned::Dialog(header, Parts::Add(places)) => add::show(ui, header, *places, repos, palette, dialogs, outside),
                 Planned::Dialog(header, Parts::Folder(places)) => folder::show(ui, header, *places, repos, palette, dialogs, outside),
                 Planned::Dialog(header, Parts::Push(places)) => push::show(ui, header, *places, repos, palette, dialogs, outside),
-                Planned::Menu(places) => menu::show(ui, *places, repos, palette, outside, drawn),
+                Planned::Menu(places) => menu::show(ui, *places, repos, palette, (outside, right), drawn),
             }
         });
     });
@@ -576,7 +578,7 @@ pub(crate) mod testing;
 #[cfg(test)]
 mod tests {
     use devassist_core::repos::state::testing::test_settings;
-    use egui::RawInput;
+    use egui::{Pos2, RawInput};
 
     use super::testing::{Window, run, window};
     use super::*;
@@ -938,5 +940,83 @@ mod tests {
         assert!(opacities.windows(2).all(|pair| pair[0] <= pair[1]) && time - 1.5 > open, "{opacities:?}");
         assert_eq!(opacities.last().map(|opacity| opacity.to_bits()), Some(1.0f32.to_bits()));
         assert!(overlay::ghosts(&window.ctx).is_empty(), "the group dialog's ghost outlived its time");
+    }
+
+    /// A field's caret and whether it has the focus, in `window`.
+    fn field_state(window: &Window, id: Id) -> (Option<egui::text::CCursorRange>, bool) {
+        let caret = egui::TextEdit::load_state(&window.ctx, id).and_then(|state| state.cursor.char_range());
+        (caret, window.ctx.memory(|memory| memory.has_focus(id)))
+    }
+
+    /// A right click at `at` over four frames.
+    fn right_click(window: &mut Window, at: Pos2) {
+        window.right_click(at);
+        window.frame(Vec::new());
+    }
+
+    #[test]
+    fn a_right_click_in_a_text_field_does_nothing() {
+        use egui::text::{CCursor, CCursorRange};
+        // The filter, without the focus and with it, its text selected.
+        let mut window = Window::new(Session::demo(crate::demo::repos()));
+        window.frame(Vec::new());
+        let layout = window.layout();
+        let mut field = None;
+        let session = Session::demo(crate::demo::repos());
+        let input = RawInput { screen_rect: Some(super::testing::window()), ..Default::default() };
+        context()
+            .run_ui(input, |ui| {
+                let plan = crate::repos_screen::plan(ui.painter(), &layout, &session).unwrap();
+                field = crate::repos_screen::control_places(ui.painter(), &plan).into_iter().find(|(words, _)| words == "Filter repositories");
+            })
+            .drop_without_applying_deltas();
+        let (_, filter) = field.expect("no filter");
+        let filter_id = crate::repos_screen::filter_id();
+        for focused in [false, true] {
+            let mut window = Window::new(Session::demo(crate::demo::repos()));
+            window.frame(Vec::new());
+            if focused {
+                window.click(filter.center());
+                window.typed(Key::A, "a");
+                window.typed(Key::B, "b");
+                let mut state = egui::TextEdit::load_state(&window.ctx, filter_id).unwrap();
+                state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(2))));
+                state.store(&window.ctx, filter_id);
+                window.frame(Vec::new());
+            }
+            let before = (screen_state(&window), window.repos().list_filter.clone(), field_state(&window, filter_id));
+            assert_eq!(before.2.1, focused);
+            right_click(&mut window, filter.center());
+            assert!(!window.open(), "a right click in the filter opened something");
+            let after = (screen_state(&window), window.repos().list_filter.clone(), field_state(&window, filter_id));
+            assert_eq!(after, before, "a right click in the filter (focused: {focused}) changed something");
+        }
+        // The folder field of Import and the Push address, each with the focus its dialog opens with.
+        for (name, which) in [("import", Which::Folder), ("push", Which::Push)] {
+            let mut repos = crate::demo::repos();
+            crate::demo::show(&mut repos, name).unwrap();
+            let mut window = Window::new(Session::demo(repos));
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            assert!(window.shows(which), "{name}");
+            let (id, field) = match window.parts() {
+                Parts::Folder(places) => (folder::field_id(), places.field),
+                Parts::Push(places) => (push::field_id(), places.field),
+                _ => panic!("{name}: not its dialog"),
+            };
+            let at = egui::pos2(field.left() + 60.0, field.top() + theme::DIALOG_FIELD_HEIGHT / 2.0);
+            let text = |window: &Window| match which {
+                Which::Folder => window.repos().prompt.as_ref().map(|prompt| prompt.input.clone()),
+                _ => window.repos().service_prompt.as_ref().map(|prompt| prompt.input.clone()),
+            };
+            let before = (screen_state(&window), text(&window), field_state(&window, id));
+            right_click(&mut window, at);
+            assert!(window.shows(which), "{name}: a right click in its field closed it");
+            assert_eq!(
+                (screen_state(&window), text(&window), field_state(&window, id)),
+                before,
+                "{name}: a right click in its field changed something"
+            );
+        }
     }
 }
