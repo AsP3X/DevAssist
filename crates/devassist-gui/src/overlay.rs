@@ -675,6 +675,34 @@ pub fn side_origin(menu: Rect, side: Rect, line: Rect) -> Pos2 {
     pos2(x, line.center().y.max(side.top()).min(side.bottom()))
 }
 
+/// Whether the pointer at `now`, having left a menu's line at `left_at` while that line's side menu is open at
+/// `side`, is on its way to the side menu: inside the triangle (its edges included) whose corners are `left_at` and
+/// the two corners of the side menu's edge facing the point it left from (the side menu's right edge when it stands
+/// at the left of that point, its left edge when it stands at the right). A side menu that lies over the point's
+/// column (a window too narrow for it beside its menu) has no edge facing it: no point is on its way there.
+#[must_use]
+pub fn aiming(left_at: Pos2, now: Pos2, side: Rect) -> bool {
+    let x = if left_at.x >= side.right() {
+        side.right()
+    } else if left_at.x <= side.left() {
+        side.left()
+    } else {
+        return false;
+    };
+    let corners = [left_at, pos2(x, side.top()), pos2(x, side.bottom())];
+    // Which side of each edge, in turn, the point lies on: inside (or on an edge) when never on both.
+    let turns = (0..3).map(|edge| {
+        let (from, to) = (corners[edge], corners[(edge + 1) % 3]);
+        (to - from).x * (now - from).y - (to - from).y * (now - from).x
+    });
+    let (mut left, mut right) = (false, false);
+    for turn in turns {
+        left |= turn > 0.0;
+        right |= turn < 0.0;
+    }
+    !(left && right)
+}
+
 /// The name of a menu's side menu as a [`Part`].
 #[must_use]
 pub fn submenu_part() -> Id {
@@ -1277,6 +1305,42 @@ mod tests {
         let menu = Rect::from_min_size(pos2(1164.0, 24.0), vec2(256.0, 252.0));
         let line = Rect::from_min_size(pos2(1168.0, 260.0), vec2(248.0, 32.0));
         assert_eq!(submenu_rect(menu, line, size, short).bottom(), 300.0 - DIALOG_MARGIN);
+    }
+
+    #[test]
+    fn a_pointer_aims_at_the_side_menu_inside_the_triangle_to_its_near_edge() {
+        // The drawing's side menu at the menu's left (892 to 1156, 576 to 648), the pointer leaving Migrate's line at
+        // 1300, 632: the triangle's corners are that point, 1156, 576 and 1156, 648.
+        let side = Rect::from_min_max(pos2(892.0, 576.0), pos2(1156.0, 648.0));
+        let from = pos2(1300.0, 632.0);
+        let inside = [pos2(1200.0, 620.0), pos2(1160.0, 600.0), pos2(1160.0, 646.0), pos2(1290.0, 631.0)];
+        for at in inside {
+            assert!(aiming(from, at, side), "{at:?} is on the way");
+        }
+        // Over the lines above and below the way, behind the point, past the side menu's top or bottom, away to the right.
+        let outside = [pos2(1200.0, 560.0), pos2(1200.0, 660.0), pos2(1310.0, 632.0), pos2(1160.0, 570.0), pos2(1160.0, 652.0), pos2(1300.0, 500.0)];
+        for at in outside {
+            assert!(!aiming(from, at, side), "{at:?} is not on the way");
+        }
+        // Its edges and corners are on the way: the point itself, the near edge's ends and middle, the middle of each side.
+        let edges = [from, pos2(1156.0, 576.0), pos2(1156.0, 648.0), pos2(1156.0, 612.0), pos2(1228.0, 604.0), pos2(1228.0, 640.0)];
+        for at in edges {
+            assert!(aiming(from, at, side), "{at:?} on an edge is on the way");
+        }
+        // Not past the near edge: the side menu's own room is not the triangle's (the side menu is its own place).
+        assert!(!aiming(from, pos2(1000.0, 612.0), side));
+        // A side menu at the menu's right: the triangle goes to its left edge.
+        let right = Rect::from_min_max(pos2(460.0, 576.0), pos2(724.0, 648.0));
+        let from = pos2(300.0, 632.0);
+        for at in [pos2(400.0, 620.0), pos2(456.0, 600.0), pos2(460.0, 576.0), pos2(460.0, 648.0), from] {
+            assert!(aiming(from, at, right), "{at:?} is on the way to the right");
+        }
+        for at in [pos2(400.0, 560.0), pos2(400.0, 660.0), pos2(290.0, 632.0), pos2(500.0, 612.0)] {
+            assert!(!aiming(from, at, right), "{at:?} is not on the way to the right");
+        }
+        // A side menu over the point's column has no edge facing it.
+        let over = Rect::from_min_max(pos2(200.0, 576.0), pos2(464.0, 648.0));
+        assert!(!aiming(from, pos2(300.0, 600.0), over) && !aiming(from, from, over));
     }
 
     #[test]

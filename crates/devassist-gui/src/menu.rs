@@ -16,14 +16,21 @@
 //! chose it does nothing there (`overlay::settle`, `overlay::stale_click`).
 //!
 //! Migrate, set apart by a rule as Remove is, ends with a chevron: Enter, Right, its letter or a click opens the
-//! core's Migrate menu (`Repos::run_menu`), which the window draws as a side menu, a second glass pane of the same
+//! core's Migrate menu at once, and so does the pointer that moves onto its line and rests there for
+//! `theme::SUBMENU_INTENT` (moving on the line does not start the wait again; once the side menu has opened, or closed
+//! with the pointer on the line, the pointer must leave the line and come back for another rest), (`Repos::run_menu`), which the window draws as a side menu, a second glass pane of the same
 //! overlay beside the menu (`overlay::submenu_rect`, `overlay::want_submenu`), with the core's two lines in its
 //! words and keys (`MigrateItem`). The side menu follows the core's state (`Repos::migrate_highlight`): the window
 //! keeps none of its own. While it is open, Migrate keeps the selection's fill; Up and Down (`k`, `j`, Home, End)
 //! move in it and stop at its ends, Right does nothing, Left, Esc or `q` close it and the menu stays, a click on
 //! Migrate closes it too, and the menu's letters do nothing; Enter, a line's letter or a click runs the line
 //! (`Repos::run_migrate`), whose dialog the bridge opens in the next frame. The pointer moving over another line of
-//! the menu closes the side menu and highlights that line. It is drawn only in a frame whose bake placed its glass,
+//! the menu closes the side menu and highlights that line, unless it is on its way to the side menu: inside the
+//! triangle from where it left Migrate's line to the side menu's near edge (`overlay::aiming`), coming nearer the side
+//! menu at least every `theme::SUBMENU_GRACE`. On that way no line it passes over is highlighted or shows its words,
+//! though a click there runs that line as ever; when it has come no nearer for that long, the side menu closes and the
+//! line under it is highlighted. Both waits ask for the frame they end in, on egui's clock, with motion on or off
+//! ([`steer`]). It is drawn only in a frame whose bake placed its glass,
 //! and never in a frame that closes it; the key or click that opened it does nothing in it
 //! (`overlay::open_submenu`).
 //!
@@ -35,6 +42,8 @@
 //! highlighted line and close it (it has no letters); a click outside it, or a right click there, closes it as it
 //! closes the row menu.
 
+use std::time::Duration;
+
 use devassist_core::repos::forks::ForkMenuLine;
 use devassist_core::repos::state::{Menu, MenuItem, MigrateItem, Repos};
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Key, Painter, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
@@ -44,7 +53,7 @@ use crate::baker::Drawn;
 use crate::overlay;
 use crate::theme::{
     DIALOG_MARGIN, HAIRLINE, ICON, KEY_TEXT, MENU_CHEVRON, MENU_KEY_WIDTH, MENU_LINE, MENU_LINE_OPACITY, MENU_PAD, MENU_ROW, MENU_ROW_GAP,
-    MENU_ROW_PAD, MENU_ROW_RADIUS, MENU_WIDTH, Palette, SUBMENU_WIDTH, TEXT,
+    MENU_ROW_PAD, MENU_ROW_RADIUS, MENU_WIDTH, Palette, SUBMENU_GRACE, SUBMENU_INTENT, SUBMENU_WIDTH, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -446,6 +455,172 @@ fn side_row_id(index: usize) -> Id {
     Id::unique(("submenu-row", index))
 }
 
+/// How the pointer rests on the line that opens the side menu while the side menu is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Rest {
+    /// Not on the line, or on it without having moved there.
+    #[default]
+    Away,
+    /// On the line since this time on egui's clock, when it moved there, without leaving it since.
+    Since(f64),
+    /// On the line, and done with: the side menu opened, or closed while the pointer was on the line. It opens by a
+    /// rest again only once the pointer has left the line and come back.
+    Spent,
+}
+
+/// What the menu keeps of the pointer from one frame to the next for its side menu: the rest that opens it and the
+/// aim that keeps it open on the pointer's way to it ([`steer`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Intent {
+    /// The pass it was kept in: one kept before the last pass is a closed menu's, forgotten.
+    pass: u64,
+    /// The pointer's rest on the line that opens the side menu.
+    rest: Rest,
+    /// While the side menu is open: the last point the pointer was seen at on the line that opens it, where it left
+    /// the line ([`overlay::aiming`]).
+    left_at: Option<Pos2>,
+    /// On the way from there: how near the side menu the pointer has come, and when (on egui's clock) it last came
+    /// nearer.
+    aim: Option<(f32, f64)>,
+}
+
+/// Where egui keeps the [`Intent`].
+fn intent_id() -> Id {
+    Id::unique("menu-intent")
+}
+
+/// Where the pointer is in a frame, for the side menu's rest and aim.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    /// The frame's time on egui's clock.
+    now: f64,
+    /// The pointer, when it is in the window.
+    pointer: Option<Pos2>,
+    /// Whether it moved in the frame.
+    moving: bool,
+    /// The line that opens the side menu.
+    line: Rect,
+    /// Whether the pointer is over another line of the menu.
+    other: bool,
+    /// Whether the core's side menu is open.
+    open: bool,
+    /// The open side menu's pane, where this frame drew it, and the gap between it and the menu.
+    side: Option<(Rect, Option<Rect>)>,
+}
+
+impl Seen {
+    /// What is seen in a frame at `now` of the pointer at `pointer`, `moving` or not, over the menu at `places` with
+    /// its lines at `rows`, its side menu `open` in the core and drawn at `side`.
+    fn of(places: Places, rows: &[Rect], (open, side): (bool, Option<Rect>), (now, pointer, moving): (f64, Option<Pos2>, bool)) -> Seen {
+        let migrate = side_line();
+        let other = pointer.is_some_and(|at| rows.iter().enumerate().any(|(index, row)| index != migrate && row.intersect(places.pane).contains(at)));
+        Seen { now, pointer, moving, line: rows[migrate].intersect(places.pane), other, open, side: side.map(|side| (side, places.gap())) }
+    }
+}
+
+/// What the pointer does to the side menu in a frame ([`steer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Steer {
+    /// Nothing of its own: the line the pointer moves over is highlighted, and closes the open side menu.
+    Free,
+    /// The pointer is over another line on its way to the open side menu: no line takes its hover.
+    Hold,
+    /// The pointer's way to the side menu is over (it came no nearer for [`SUBMENU_GRACE`]): the side menu closes and
+    /// the line under the pointer is highlighted, moving or not.
+    Leave,
+    /// The pointer has rested on the line that opens the side menu for [`SUBMENU_INTENT`]: the side menu opens.
+    Open,
+}
+
+/// What the pointer `seen` in a frame does to the side menu, from what was kept of it (`intent`): what is kept for
+/// the next frame, what it does, and the time on egui's clock at which it will do something with the pointer still
+/// (the frame to ask for). With the side menu closed, the pointer that moves onto its line and stays on it for
+/// [`SUBMENU_INTENT`] opens it, however it moves on the line. With it open, the pointer that leaves its line keeps it
+/// open over the other lines of the menu as long as it is on its way to it ([`overlay::aiming`] from where it left)
+/// and comes nearer it at least every [`SUBMENU_GRACE`]; in the side menu or the gap between, it stays open; off the
+/// way, the line it comes over closes it, as without an aim. Behaviour, not motion: none of it reads the motion
+/// switch.
+fn steer(mut intent: Intent, seen: Seen) -> (Intent, Steer, Option<f64>) {
+    let on_line = seen.pointer.is_some_and(|at| seen.line.contains(at));
+    let Some((side, gap)) = seen.side else {
+        (intent.left_at, intent.aim) = (None, None);
+        intent.rest = match intent.rest {
+            _ if !on_line => Rest::Away,
+            _ if seen.open => Rest::Spent,
+            Rest::Away if seen.moving => Rest::Since(seen.now),
+            rest => rest,
+        };
+        let Rest::Since(since) = intent.rest else { return (intent, Steer::Free, None) };
+        let due = since + f64::from(SUBMENU_INTENT);
+        if seen.now >= due {
+            intent.rest = Rest::Spent;
+            return (intent, Steer::Open, None);
+        }
+        return (intent, Steer::Free, Some(due));
+    };
+    intent.rest = if on_line { Rest::Spent } else { Rest::Away };
+    let Some(at) = seen.pointer else {
+        intent.aim = None;
+        return (intent, Steer::Free, None);
+    };
+    if on_line {
+        (intent.left_at, intent.aim) = (Some(at), None);
+        return (intent, Steer::Free, None);
+    }
+    if side.contains(at) || gap.is_some_and(|gap| gap.contains(at)) {
+        (intent.left_at, intent.aim) = (None, None);
+        return (intent, Steer::Free, None);
+    }
+    let Some(from) = intent.left_at else { return (intent, Steer::Free, None) };
+    if !overlay::aiming(from, at, side) {
+        intent.aim = None;
+        if seen.other {
+            // Off the way, onto another line: that line closes it.
+            intent.left_at = None;
+        }
+        return (intent, Steer::Free, None);
+    }
+    let near = side.distance_to_pos(at);
+    let (nearest, since) = match intent.aim {
+        Some((nearest, since)) if near >= nearest => (nearest, since),
+        _ => (near, seen.now),
+    };
+    intent.aim = Some((nearest, since));
+    if !seen.other {
+        // On the way over no line (a rule, the pane's padding): nothing to keep from a hover.
+        return (intent, Steer::Free, None);
+    }
+    let due = since + f64::from(SUBMENU_GRACE);
+    if seen.now >= due {
+        (intent.left_at, intent.aim) = (None, None);
+        return (intent, Steer::Leave, None);
+    }
+    (intent, Steer::Hold, Some(due))
+}
+
+/// The [`Intent`] the last pass kept; a fresh one when none did (the menu was closed).
+fn kept_intent(ctx: &egui::Context) -> Intent {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<Intent>(intent_id())).filter(|kept| kept.pass + 1 >= pass).unwrap_or_default()
+}
+
+/// Keeps what [`steer`] gave in this frame at `now`, `(intent, steered, due)`, for the next frame, once the keys have
+/// moved the highlight (`on_migrate`: it is on Migrate): a rest is over when a key took the highlight off Migrate (it
+/// starts again when the pointer moves on Migrate). Asks for the frame at `due`, so a rest or an aim ends on time with
+/// the pointer still, and nothing after. Gives whether the side menu opens by the rest.
+fn keep_intent(ctx: &egui::Context, (mut intent, steered, mut due): (Intent, Steer, Option<f64>), now: f64, on_migrate: bool) -> bool {
+    let resting = matches!(intent.rest, Rest::Since(_)) || steered == Steer::Open;
+    if resting && !on_migrate {
+        (intent.rest, due) = (Rest::Away, None);
+    }
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(intent_id(), Intent { pass, ..intent }));
+    if let Some(due) = due {
+        ctx.request_repaint_after(Duration::from_secs_f64((due - now).max(0.0)));
+    }
+    steered == Steer::Open && on_migrate
+}
+
 /// What a person did in the menu in a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Done {
@@ -465,7 +640,8 @@ enum Done {
 /// is whether the shield was clicked this frame (outside both panes), `right` where it was right-clicked: either
 /// closes the menu, and a right click is kept for the screen ([`take_right_click`]). The highlight follows the pointer
 /// only in a frame the pointer moves, so a highlight moved by a key stays while the pointer rests, and a pointer
-/// resting where the menu opens does not choose its line. What a person does goes to `repos` through its methods.
+/// resting where the menu opens does not choose its line; and not while the pointer is on its way to the open side
+/// menu ([`steer`]). What a person does goes to `repos` through its methods.
 pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (outside, right): (bool, Option<Pos2>), drawn: &[Drawn]) {
     // No Tab here: the lines take no focus, so Enter and Space press none of them; the arrows move the highlight.
     overlay::walk(ui, &[]);
@@ -490,8 +666,10 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
     // The pointer moved over another line of the menu than Migrate: the side menu closes.
     let mut leave = false;
     let mut done = None;
-    let moving = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
+    let (moving, now, pointer) = ui.input(|input| (input.pointer.delta() != Vec2::ZERO, input.time, input.pointer.hover_pos()));
     let many = repos.chosen().len() > 1;
+    // The pointer's rest on Migrate, which opens the side menu, and its way to the open side menu, which keeps it.
+    let (intent, steered, due) = steer(kept_intent(ui.ctx()), Seen::of(places, &rows, (open, side), (now, pointer, moving)));
     // Which line the primary button is held on, the menu's and the side menu's: drawn pressed.
     let (mut down, mut side_down) = (None, None);
     for (index, row) in rows.iter().enumerate() {
@@ -499,7 +677,9 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
         if widgets::pressed(&response) {
             down = Some(index);
         }
-        if moving && response.hovered() {
+        // On its way to the side menu, the pointer passing over another line does nothing to it but a click.
+        let held = steered == Steer::Hold && index != migrate;
+        if (moving || steered == Steer::Leave) && response.hovered() && !held {
             at = Some(index);
             leave = open && index != migrate;
         }
@@ -508,10 +688,11 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
         }
         // A line cut to the window's room has all of its words on hover.
         let whole = words(SHOWN[index], many, repos.menu.as_ref());
-        if cut_words(ui, *row, SHOWN[index], whole).is_some() {
+        if cut_words(ui, *row, SHOWN[index], whole).is_some() && !held {
             response.on_hover_text(whole);
         }
     }
+    leave |= open && steered == Steer::Leave;
     if let Some(pane) = side {
         for (index, row) in side_rows.iter().enumerate() {
             let response = ui.interact(row.intersect(pane), side_row_id(index), Sense::CLICK);
@@ -527,7 +708,11 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
         }
     }
     let on_side = open && !leave;
-    let done = keyed(&events, on_side, &mut at, &mut side_at, done.or((outside || right.is_some()).then_some(Done::Close)));
+    let mut done = keyed(&events, on_side, &mut at, &mut side_at, done.or((outside || right.is_some()).then_some(Done::Close)));
+    if keep_intent(ui.ctx(), (intent, steered, due), now, at == Some(migrate)) {
+        // Rested on Migrate: it opens as a click on it opens it.
+        done = done.or(Some(Done::Run(SHOWN[migrate])));
+    }
     if leave {
         repos.close_migrate();
         // As every other way it closes: a key down now (one held since before it opened) is not the menu's.
@@ -993,6 +1178,65 @@ mod tests {
         let side = |events: Vec<Event>| asks(&events, side_letter);
         assert_eq!(side(vec![Event::Text("fS".to_owned())]), [Ask::Run(MigrateItem::Folder), Ask::Run(MigrateItem::Service)]);
         assert_eq!(side(vec![Event::Text("utdm".to_owned())]), []);
+    }
+
+    #[test]
+    fn the_rest_and_the_aim_are_decided_from_the_pointer_alone() {
+        use crate::theme::{SUBMENU_GRACE, SUBMENU_INTENT};
+        let (intent, grace) = (f64::from(SUBMENU_INTENT), f64::from(SUBMENU_GRACE));
+        // Migrate's line, the side menu at the menu's left and the gap between them.
+        let line = Rect::from_min_max(pos2(1168.0, 616.0), pos2(1416.0, 648.0));
+        let side = Rect::from_min_max(pos2(892.0, 576.0), pos2(1156.0, 648.0));
+        let gap = Rect::from_min_max(pos2(1156.0, 576.0), pos2(1164.0, 648.0));
+        let seen = |now: f64, at: Option<Pos2>, moving: bool, other: bool, open: bool| Seen {
+            now,
+            pointer: at,
+            moving,
+            line,
+            other,
+            open,
+            side: open.then_some((side, Some(gap))),
+        };
+        let on = Some(pos2(1380.0, 632.0));
+        // A pointer that is on the line without having moved there (the menu opened under it) waits for nothing.
+        let (kept, steered, due) = steer(Intent::default(), seen(1.0, on, false, false, false));
+        assert_eq!((kept.rest, steered, due), (Rest::Away, Steer::Free, None));
+        // Moved there: it waits its intent, then opens it, and asks for nothing more.
+        let (kept, steered, due) = steer(kept, seen(1.0, on, true, false, false));
+        assert_eq!((kept.rest, steered, due), (Rest::Since(1.0), Steer::Free, Some(1.0 + intent)));
+        let (kept, steered, due) = steer(kept, seen(1.0 + intent, on, false, false, false));
+        assert_eq!((kept.rest, steered, due), (Rest::Spent, Steer::Open, None));
+        // Spent: closed again with the pointer on the line, it does not open again, however long it rests or moves.
+        let (kept, steered, _) = steer(kept, seen(9.0, on, true, false, false));
+        assert_eq!((kept.rest, steered), (Rest::Spent, Steer::Free));
+        // Open: the point it left the line at is kept; the pointer leaving the window keeps nothing of an aim.
+        let (kept, ..) = steer(kept, seen(10.0, on, true, false, true));
+        assert_eq!(kept.left_at, on);
+        let (gone, steered, due) = steer(Intent { aim: Some((1.0, 10.0)), ..kept }, seen(10.1, None, false, false, true));
+        assert_eq!((gone.aim, steered, due), (None, Steer::Free, None));
+        // On the way over a rule (no line), it comes nearer but asks for no frame: no line's hover is kept from it.
+        let rule = Some(pos2(1220.0, 600.0));
+        let (way, steered, due) = steer(kept, seen(10.1, rule, true, false, true));
+        assert_eq!((steered, due), (Steer::Free, None));
+        assert_eq!(way.aim.map(|(_, since)| since), Some(10.1));
+        // Over a line on the way: held until its grace, from the last time it came nearer.
+        let (way, steered, due) = steer(way, seen(10.2, Some(pos2(1200.0, 610.0)), true, true, true));
+        assert_eq!((steered, due), (Steer::Hold, Some(10.2 + grace)));
+        let (still, steered, _) = steer(way, seen(10.2 + grace - 0.01, Some(pos2(1200.0, 610.0)), false, true, true));
+        assert_eq!(steered, Steer::Hold);
+        let (_, steered, _) = steer(still, seen(10.2 + grace, Some(pos2(1200.0, 610.0)), false, true, true));
+        assert_eq!(steered, Steer::Leave);
+        // Back away from the side menu on the way: no nearer, so its grace still counts from where it was nearest.
+        let (_, steered, due) = steer(way, seen(10.3, Some(pos2(1250.0, 615.0)), true, true, true));
+        assert_eq!((steered, due), (Steer::Hold, Some(10.2 + grace)));
+        // In the gap or the side menu, it is free, and the aim is forgotten.
+        for at in [gap.center(), side.center()] {
+            let (kept, steered, due) = steer(way, seen(10.3, Some(at), true, false, true));
+            assert_eq!((kept.left_at, kept.aim, steered, due), (None, None, Steer::Free, None), "{at:?}");
+        }
+        // Off the way over another line: free, and that line closes it.
+        let (off, steered, _) = steer(way, seen(10.3, Some(pos2(1300.0, 560.0)), true, true, true));
+        assert_eq!((off.left_at, steered), (None, Steer::Free));
     }
 
     #[test]
@@ -3412,5 +3656,207 @@ mod tests {
             window.frame(Vec::new());
             assert!(!window.open() && window.repos().mode == CoreMode::List, "{anchor}: the menu stayed with its row gone");
         }
+    }
+
+    /// The menu on homelab, opened by Enter at egui's clock 0.5, with motion on when `moving`, and settled by 1.5; the
+    /// pointer in the window, away from it (egui sees no move in the pointer's first place).
+    fn menu_on_homelab(moving: bool) -> Window {
+        let mut window = if moving { moving_demo() } else { demo() };
+        window.frame_at(vec![Event::PointerMoved(pos2(400.0, 160.0))], Some(0.2));
+        open_moving(&mut window, "homelab", 0.5);
+        window.frame_at(Vec::new(), Some(1.5));
+        window
+    }
+
+    /// The pointer moved onto Migrate's line, to `at`, at egui's clock `time`, and resting there until the side menu
+    /// opens by the rest and is drawn: gives the side menu's pane.
+    fn rest_on(window: &mut Window, at: Pos2, time: f64) -> Rect {
+        window.frame_at(vec![Event::PointerMoved(at)], Some(time));
+        let open = time + f64::from(SUBMENU_INTENT);
+        window.frame_at(Vec::new(), Some(open));
+        window.frame_at(Vec::new(), Some(open + 0.02));
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder), "the rest did not open the side menu");
+        window.submenu_pane().expect("the side menu was not drawn")
+    }
+
+    /// Where the pointer rests on Migrate's line among `lines` before it moves to the side menu: near its right end.
+    fn on_migrate(lines: &[Rect]) -> Pos2 {
+        let migrate = lines[migrate_line()];
+        pos2(migrate.right() - 24.0, migrate.center().y)
+    }
+
+    /// A point over the line above Migrate's among `lines`, near its left end: on the way from [`on_migrate`] to the
+    /// side menu at `side`.
+    fn on_the_way(lines: &[Rect], side: Rect) -> Pos2 {
+        let above = lines[migrate_line() - 1];
+        let stop = pos2(above.left() + 24.0, above.center().y);
+        assert!(overlay::aiming(on_migrate(lines), stop, side), "{stop:?} is not on the way to {side:?}");
+        stop
+    }
+
+    /// The menu's lines among `lines`, but Migrate's, that the last frame painted any fill on.
+    fn others_filled(window: &Window, lines: &[Rect]) -> Vec<usize> {
+        (0..lines.len())
+            .filter(|index| *index != migrate_line() && window.fills.iter().any(|(rect, fill)| *rect == lines[*index] && fill.a() > 0))
+            .collect()
+    }
+
+    #[test]
+    fn resting_on_migrate_for_its_intent_opens_the_side_menu_and_less_does_not() {
+        let intent = f64::from(SUBMENU_INTENT);
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let migrate = lines[migrate_line()];
+        // Onto Migrate and about on it: not open before its intent has passed since the pointer came, and moving on the
+        // line does not start the wait again.
+        window.frame_at(vec![Event::PointerMoved(migrate.center())], Some(2.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), None));
+        window.frame_at(vec![Event::PointerMoved(migrate.center() + vec2(40.0, 4.0))], Some(2.1));
+        window.frame_at(Vec::new(), Some(2.0 + intent - 0.01));
+        assert_eq!(window.repos().migrate_highlight(), None, "open before its intent");
+        // At its intent, the pointer still: open, and drawn in the next frame, where its glass was baked.
+        window.frame_at(Vec::new(), Some(2.0 + intent));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), Some(MigrateItem::Folder)));
+        window.frame_at(Vec::new(), Some(2.0 + intent + 0.02));
+        assert!(window.submenu_pane().is_some() && window.baked_side == window.submenu_pane(), "not drawn where its glass was baked");
+        // Left closes it, as before, and the pointer resting on Migrate does not open it again.
+        window.frame_at(vec![key_down(Key::ArrowLeft, false)], Some(3.0));
+        window.frame_at(vec![key_up(Key::ArrowLeft)], Some(3.05));
+        window.frame_at(Vec::new(), Some(4.0));
+        assert!(window.shows(Which::Menu) && window.repos().migrate_highlight().is_none(), "the rest opened it again");
+        // On Migrate for less than its intent, then away: it does not open.
+        window.frame_at(vec![Event::PointerMoved(lines[2].center())], Some(4.2));
+        window.frame_at(vec![Event::PointerMoved(migrate.center())], Some(4.3));
+        window.frame_at(vec![Event::PointerMoved(lines[2].center())], Some(4.3 + intent - 0.01));
+        window.frame_at(Vec::new(), Some(5.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Github), None));
+        // Back on Migrate: it waits its whole intent from the return.
+        window.frame_at(vec![Event::PointerMoved(migrate.center())], Some(5.1));
+        window.frame_at(Vec::new(), Some(5.1 + intent - 0.01));
+        assert!(window.repos().migrate_highlight().is_none(), "the wait did not start again from the return");
+        window.frame_at(Vec::new(), Some(5.1 + intent));
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder));
+    }
+
+    #[test]
+    fn a_straight_move_toward_the_side_menu_across_other_lines_keeps_it_open_and_lights_none_of_them() {
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let start = on_migrate(&lines);
+        let side = rest_on(&mut window, start, 2.0);
+        // From near Migrate's right end to near the side menu's top right corner, straight: over the rule and the line
+        // above Migrate, through the gap, onto the side menu's first line.
+        let target = pos2(side.right() - 12.0, side.top() + 8.0);
+        let (steps, mut crossed) = (16u8, 0);
+        for step in 1..=steps {
+            let at = start.lerp(target, f32::from(step) / f32::from(steps));
+            window.frame_at(vec![Event::PointerMoved(at)], Some(3.0 + 0.016 * f64::from(step)));
+            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line() && line.contains(at)));
+            assert!(window.repos().migrate_highlight().is_some(), "the side menu closed at {at:?}");
+            assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate), "another line took the highlight at {at:?}");
+            assert_eq!(others_filled(&window, &lines), Vec::<usize>::new(), "another line was lit at {at:?}");
+        }
+        assert!(crossed >= 3, "the way crossed no other line ({crossed} steps)");
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder), "the side menu's first line is not highlighted");
+        assert!(window.submenu_pane().is_some());
+    }
+
+    #[test]
+    fn stopping_on_the_way_for_its_grace_closes_the_side_menu_and_the_line_under_the_pointer_takes_the_hover() {
+        let grace = f64::from(SUBMENU_GRACE);
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let side = rest_on(&mut window, on_migrate(&lines), 2.0);
+        let stop = on_the_way(&lines, side);
+        window.frame_at(vec![Event::PointerMoved(stop)], Some(3.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), Some(MigrateItem::Folder)));
+        window.frame_at(Vec::new(), Some(3.0 + grace - 0.01));
+        assert!(window.repos().migrate_highlight().is_some(), "closed before its grace");
+        assert_eq!(others_filled(&window, &lines), Vec::<usize>::new());
+        // Its grace over with the pointer still: the side menu closes, the line under the pointer is highlighted.
+        window.frame_at(Vec::new(), Some(3.0 + grace));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::AllForks), None));
+        window.frame_at(Vec::new(), Some(4.0));
+        assert!(window.submenu_pane().is_none() && window.shows(Which::Menu));
+        assert_eq!(others_filled(&window, &lines), [migrate_line() - 1], "the line under the pointer is not lit");
+    }
+
+    #[test]
+    fn moving_away_from_the_side_menu_closes_it_at_once() {
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let migrate = migrate_line();
+        // Up, away from it, onto Open on GitHub.
+        rest_on(&mut window, on_migrate(&lines), 2.0);
+        window.frame_at(vec![Event::PointerMoved(lines[2].center())], Some(3.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Github), None));
+        // Down onto Remove, below the side menu.
+        rest_on(&mut window, on_migrate(&lines), 4.0);
+        window.frame_at(vec![Event::PointerMoved(lines[migrate + 1].center())], Some(5.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Remove), None));
+        // On the way, then onto a line off it: closed as it comes there.
+        let side = rest_on(&mut window, on_migrate(&lines), 6.0);
+        window.frame_at(vec![Event::PointerMoved(on_the_way(&lines, side))], Some(7.0));
+        assert!(window.repos().migrate_highlight().is_some());
+        window.frame_at(vec![Event::PointerMoved(lines[migrate - 2].center())], Some(7.05));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Forks), None));
+    }
+
+    #[test]
+    fn on_the_way_to_the_side_menu_its_keys_act_in_it_and_a_click_acts_on_the_line_under_the_pointer() {
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let side = rest_on(&mut window, on_migrate(&lines), 2.0);
+        let stop = on_the_way(&lines, side);
+        window.frame_at(vec![Event::PointerMoved(stop)], Some(3.0));
+        // Down moves in the side menu, as before.
+        window.frame_at(vec![key_down(Key::ArrowDown, false)], Some(3.04));
+        window.frame_at(vec![key_up(Key::ArrowDown)], Some(3.06));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), Some(MigrateItem::Service)));
+        // A click there runs the line under the pointer, which the move did not highlight, and the menu closes with
+        // its side menu.
+        let stamp = window.repos().status_stamp();
+        click_at_time(&mut window, stop, 3.15);
+        assert_eq!(window.repos().status, HELD);
+        assert_eq!(window.repos().status_stamp(), stamp + 1);
+        assert!(window.repos().mode == CoreMode::List && window.repos().migrate_highlight().is_none());
+    }
+
+    #[test]
+    fn with_motion_off_the_rest_and_the_aim_work_and_ask_for_their_frames_only() {
+        let (intent, grace) = (f64::from(SUBMENU_INTENT), f64::from(SUBMENU_GRACE));
+        // How long after its last frame the window asked for the next, in seconds.
+        let asked = |window: &Window| window.repaint_delay.as_secs_f64();
+        let mut window = menu_on_homelab(false);
+        // (egui asks for one more frame after a frame that had input or changed what it shows.)
+        window.frame_at(Vec::new(), Some(1.6));
+        assert_eq!(window.repaint_delay, Duration::MAX, "an idle menu asked for a frame");
+        let lines = rows(&window);
+        let migrate = migrate_line();
+        // The rest asks for the frame it runs out in, and it opens then.
+        window.frame_at(vec![Event::PointerMoved(on_migrate(&lines))], Some(2.0));
+        window.frame_at(Vec::new(), Some(2.04));
+        window.frame_at(Vec::new(), Some(2.08));
+        assert!((asked(&window) - (intent - 0.08)).abs() < 1e-3, "{:?} asked for", window.repaint_delay);
+        window.frame_at(Vec::new(), Some(2.0 + intent));
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder));
+        window.frame_at(Vec::new(), Some(2.0 + intent + 0.02));
+        let side = window.submenu_pane().expect("the side menu was not drawn");
+        window.frame_at(Vec::new(), Some(2.5));
+        window.frame_at(Vec::new(), Some(2.6));
+        assert_eq!(window.repaint_delay, Duration::MAX, "an open side menu asked for a frame");
+        // On the way: no other line lit, and the frame its grace runs out in is asked for.
+        let stop = on_the_way(&lines, side);
+        window.frame_at(vec![Event::PointerMoved(stop)], Some(3.0));
+        window.frame_at(Vec::new(), Some(3.04));
+        window.frame_at(Vec::new(), Some(3.08));
+        assert_eq!(lit(&window), [lines[migrate], side_rows(&window)[0]]);
+        assert!((asked(&window) - (grace - 0.08)).abs() < 1e-3, "{:?} asked for", window.repaint_delay);
+        window.frame_at(Vec::new(), Some(3.0 + grace));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::AllForks), None));
+        assert_eq!(lit(&window), [lines[migrate - 1]]);
+        window.frame_at(Vec::new(), Some(3.5));
+        window.frame_at(Vec::new(), Some(3.6));
+        assert_eq!(window.repaint_delay, Duration::MAX, "a closed side menu asked for a frame");
     }
 }

@@ -93,6 +93,8 @@ pub(crate) struct Window {
     pub(crate) painted: bool,
     /// The last frame asked for the next one at once.
     pub(crate) repaint: bool,
+    /// How long after the last frame it asked for the next one (`Duration::MAX` when it asked for none).
+    pub(crate) repaint_delay: Duration,
     /// The filled rectangles the last frame painted, with their fills.
     pub(crate) fills: Vec<(Rect, egui::Color32)>,
     /// Where the menu stands under, in place of the row's button the screen placed: for a menu at another place.
@@ -126,6 +128,7 @@ impl Window {
             baked_side: None,
             painted: false,
             repaint: false,
+            repaint_delay: Duration::MAX,
             fills: Vec::new(),
             anchor: None,
             between: None,
@@ -206,7 +209,8 @@ impl Window {
             ghost = ctx.graphics(|layers| layers.get(overlay::ghost_layer()).map_or_else(Vec::new, |list| list.all_entries().cloned().collect()));
         });
         (self.baker, self.wanted, self.ghost) = (glass, wanted, ghost);
-        self.repaint = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
+        self.repaint_delay = output.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        self.repaint = self.repaint_delay.is_zero();
         self.fills = output
             .shapes
             .iter()
