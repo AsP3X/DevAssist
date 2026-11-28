@@ -12,6 +12,7 @@ use crate::demo;
 use crate::dialogs::{self, Dialogs};
 use crate::forks_screen;
 use crate::launch::{self, Launch};
+use crate::motion;
 use crate::overlay;
 use crate::repos_screen::{self, Screen};
 use crate::repos_view::Status;
@@ -117,6 +118,7 @@ impl App {
     /// The window's state, with the faces installed and the window's GPU lent to the glass.
     fn new(cc: &eframe::CreationContext<'_>, launch: &Launch, settings: Result<Settings, String>) -> App {
         assets::install_fonts(&cc.egui_ctx);
+        motion::set_on(&cc.egui_ctx, launch.motion());
         // The glass shader runs on the same GPU device the window is drawn with.
         if let Some(state) = &cc.wgpu_render_state {
             gpu::install(state.device.clone(), state.queue.clone());

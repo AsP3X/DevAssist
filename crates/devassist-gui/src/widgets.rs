@@ -815,11 +815,61 @@ pub(crate) mod tests {
     use super::*;
     use crate::theme::{self, Mode, TEXT};
 
-    /// A context with the window's faces installed.
+    /// A context with the window's faces installed, and motion off: every movement is at its end in its first frame
+    /// and asks for no frame, so a test sees what a still window draws.
     pub(crate) fn context() -> Context {
         let ctx = Context::default();
         assets::install_fonts(&ctx);
+        crate::motion::set_on(&ctx, false);
         ctx
+    }
+
+    /// A context with motion on, run frame by frame on a clock the test moves by hand ([`Moving::frame`]). Its first
+    /// frames, in which egui asks for more frames of its own, are drawn already (empty, at 0 s), so a frame's
+    /// [`Moving::repaint`] is what its own drawing asked for.
+    pub(crate) fn moving() -> Moving {
+        let ctx = context();
+        crate::motion::set_on(&ctx, true);
+        let mut moving = Moving { ctx, time: 0.0, repaint: true };
+        for _ in 0..4 {
+            if !moving.repaint {
+                break;
+            }
+            moving.frame(0.0, |_| ());
+        }
+        assert!(!moving.repaint, "egui still asks for frames after four empty ones");
+        moving
+    }
+
+    /// A window of 1440 by 900 points with motion on, whose clock moves only when a test says by how much.
+    pub(crate) struct Moving {
+        /// The window's context.
+        pub(crate) ctx: Context,
+        /// egui's clock at the last frame, in seconds.
+        pub(crate) time: f64,
+        /// Whether the last frame asked for the next one at once. egui keeps each request for one frame more, so the
+        /// frame after the last that asked has it too.
+        pub(crate) repaint: bool,
+    }
+
+    impl Moving {
+        /// Runs one frame of `body`, `after` seconds on egui's clock after the last one (0 for the first frame
+        /// at 0), and gives back what it returned; [`Moving::repaint`] then says whether the frame asked for another.
+        pub(crate) fn frame<R>(&mut self, after: f64, body: impl FnOnce(&mut Ui) -> R) -> R {
+            self.time += after;
+            let mut body = Some(body);
+            let mut out = None;
+            let input =
+                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), ..Default::default() };
+            let output: FullOutput = self.ctx.run_ui(input, |ui| {
+                if let Some(body) = body.take() {
+                    out = Some(body(ui));
+                }
+            });
+            self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
+            output.drop_without_applying_deltas();
+            out.unwrap()
+        }
     }
 
     /// Runs one frame of `body` in a window of 1440 by 900 points and gives back what it returned.

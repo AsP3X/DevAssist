@@ -1,6 +1,9 @@
 //! The `DevAssist` window.
 //!
-//! `devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--demo [--show NAME]]`
+//! `devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--demo [--show NAME]]`
+//!
+//! `--no-motion` draws every change at its end at once, nothing in the window moving; a `--screenshot` run is
+//! drawn so too.
 //!
 //! A release build on Windows starts without a console window; the settings warning is then said in the status
 //! bar for its first seconds as well.

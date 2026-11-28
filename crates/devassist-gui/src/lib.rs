@@ -12,6 +12,7 @@ pub mod frost;
 pub mod launch;
 pub mod logger;
 pub mod menu;
+pub mod motion;
 pub mod overlay;
 pub mod repos_screen;
 pub mod repos_view;

@@ -136,7 +136,10 @@ impl Window {
                 memory.surrender_focus(focused);
             }
         });
+        // The motion switch is the window's, not a control's: it stays as the test set it.
+        let motion = crate::motion::on(&self.ctx);
         self.ctx.data_mut(egui::util::IdTypeMap::clear);
+        crate::motion::set_on(&self.ctx, motion);
         // A second later on egui's clock, with every key let go that a step left down: no click made before is part of
         // a double click with the next one, and no key is down as the new window's overlay opens.
         let now = self.ctx.input(|input| input.time);

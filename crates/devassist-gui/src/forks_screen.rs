@@ -1202,7 +1202,10 @@ pub(crate) mod tests {
                     memory.surrender_focus(focused);
                 }
             });
+            // The motion switch is the window's, not a control's: it stays as the test set it.
+            let motion = crate::motion::on(&self.ctx);
             self.ctx.data_mut(egui::util::IdTypeMap::clear);
+            crate::motion::set_on(&self.ctx, motion);
             let down: Vec<Key> = self.ctx.input(|input| input.keys_down.iter().copied().collect());
             self.time += 1.0;
             self.frame(down.into_iter().map(|key| key_event(key, false, false, Modifiers::NONE)).collect());

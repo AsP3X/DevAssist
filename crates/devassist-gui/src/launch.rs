@@ -8,11 +8,11 @@ use crate::demo;
 use crate::theme::Mode;
 
 /// How the command line is written.
-pub const USAGE: &str =
-    "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--demo [--show NAME]]";
+pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--demo [--show NAME]]";
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "each bool is one on-or-off option of the command line, read as written")]
 pub struct Launch {
     /// The settings file to read instead of the usual one.
     pub config: Option<PathBuf>,
@@ -26,6 +26,8 @@ pub struct Launch {
     pub no_blur: bool,
     /// The window opens with its sidebar hidden.
     pub sidebar_hidden: bool,
+    /// Nothing in the window moves: every change is drawn at its end at once ([`Launch::motion`]).
+    pub no_motion: bool,
     /// The window shows the drawing's twelve repositories instead of the real ones, reading no disk and no network.
     pub demo: bool,
     /// The overlay or screen the demo opens before anything is drawn (one of `demo::SHOWS`): for pictures of a dialog.
@@ -48,6 +50,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
             "--backdrop" => launch.backdrop = Some(args.next().ok_or_else(|| format!("--backdrop needs a key: {}", BACKDROPS.join(", ")))?),
             "--no-blur" => launch.no_blur = true,
             "--no-sidebar" => launch.sidebar_hidden = true,
+            "--no-motion" => launch.no_motion = true,
             "--demo" => launch.demo = true,
             "--show" => launch.show = Some(args.next().ok_or("--show needs the name of a dialog, menu or screen")?),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -63,6 +66,15 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
         }
     }
     Ok(launch)
+}
+
+impl Launch {
+    /// Whether things in the window move (see `motion`): not with `--no-motion`, and not in a `--screenshot` run,
+    /// whose picture must be the same at every run.
+    #[must_use]
+    pub fn motion(&self) -> bool {
+        !self.no_motion && self.screenshot.is_none()
+    }
 }
 
 /// The mode, backdrop key and blur the window opens in: the settings' look (the default one when they could
@@ -102,6 +114,18 @@ mod tests {
         assert_eq!(parse(["--config".to_string()].into_iter()).unwrap_err(), "--config needs a file name");
         assert!(parse(["--backdrop".to_string()].into_iter()).unwrap_err().starts_with("--backdrop needs a key"));
         assert_eq!(parse(["stray".to_string()].into_iter()).unwrap_err(), "unexpected argument stray");
+    }
+
+    #[test]
+    fn no_motion_and_a_screenshot_each_stop_the_motion() {
+        let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned())).unwrap();
+        assert!(args(&["--no-motion"]).no_motion);
+        assert!(!args(&[]).no_motion);
+        assert!(args(&[]).motion());
+        assert!(args(&["--demo"]).motion());
+        assert!(!args(&["--no-motion"]).motion());
+        assert!(!args(&["--screenshot", "a.png"]).motion());
+        assert!(!args(&["--demo", "--no-motion", "--screenshot", "a.png"]).motion());
     }
 
     #[test]

@@ -568,6 +568,31 @@ pub const TICK_BUSY: Duration = Duration::from_millis(50);
 /// the automatic pull of watched repositories, still run on these looks).
 pub const TICK_IDLE: Duration = Duration::from_secs(1);
 
+/// How long a control's tint takes to follow the pointer onto it or off it, in seconds (hover; linear).
+pub const MOTION_TINT: f32 = 0.12;
+/// How long a control takes to sink as it is pressed, and to come back as it is let go, in seconds.
+pub const MOTION_PRESS: f32 = 0.08;
+/// How long a menu or dialog takes to open: to fade in and grow from [`OPEN_SCALE`] to its size, in seconds.
+pub const MOTION_OPEN: f32 = 0.18;
+/// How long a menu or dialog takes to close: to fade out and shrink back towards [`OPEN_SCALE`], in seconds.
+pub const MOTION_CLOSE: f32 = 0.12;
+/// How long a mark that moves from one place to another (the chosen page's tint, a selection) takes to glide
+/// there, in seconds.
+pub const MOTION_GLIDE: f32 = 0.22;
+/// How long a thing that comes into a list or a screen takes to fade in and slide [`ARRIVE_SLIDE`] into its
+/// place, in seconds.
+pub const MOTION_ARRIVE: f32 = 0.20;
+/// The size, as a share of its own, a menu or dialog opens from and closes towards.
+pub const OPEN_SCALE: f32 = 0.97;
+/// How far a thing that arrives slides into its place, in points.
+pub const ARRIVE_SLIDE: f32 = 8.0;
+/// How much stronger a pressed control's tint is than its hovered one: the hover tint's opacity times this.
+pub const PRESSED_STRENGTH: f32 = 1.6;
+/// How long the pointer must rest on a menu line before its submenu opens, in seconds.
+pub const SUBMENU_INTENT: f32 = 0.15;
+/// How long an open submenu stays open while the pointer is on its way to it across other lines, in seconds.
+pub const SUBMENU_GRACE: f32 = 0.30;
+
 /// Whether the window is drawn light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
