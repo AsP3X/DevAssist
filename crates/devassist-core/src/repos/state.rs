@@ -1858,9 +1858,14 @@ impl Repos {
     /// the fork is highlighted, as a press on its row's button does, and
     /// the menu offers what that row's buttons do (`ForkMenuLine::of`),
     /// the first line highlighted. A fork whose row has no button opens
-    /// no menu; an owner the overview does not show changes nothing. A
-    /// held session opens it too: its lines answer as the buttons do.
+    /// no menu; an owner the overview does not show changes nothing, and
+    /// so does any call while the overview is not what is shown (a dialog
+    /// or a menu is open: `Mode::List` only). A held session opens it too:
+    /// its lines answer as the buttons do.
     pub fn open_fork_menu(&mut self, owner: &str) {
+        if self.mode != Mode::List {
+            return;
+        }
         let Some(lines) = self
             .forks
             .as_ref()
@@ -1899,13 +1904,17 @@ impl Repos {
         })
     }
 
-    /// The highlighted line of the open menu of a fork.
+    /// The highlighted line of the open menu of a fork; its first line
+    /// when the highlighted one is no longer offered (a read took the
+    /// fork's folder away).
     pub fn fork_menu_highlight(&self) -> Option<ForkMenuLine> {
         let selected = self.fork_menu.as_ref()?.selected;
-        self.fork_menu()?
-            .lines
-            .contains(&selected)
-            .then_some(selected)
+        let lines = self.fork_menu()?.lines;
+        if lines.contains(&selected) {
+            Some(selected)
+        } else {
+            lines.first().copied()
+        }
     }
 
     /// Highlights the line `line` of the open menu of a fork. Nothing
@@ -8638,11 +8647,68 @@ mod tests {
         app.open_fork_menu("bob");
         app.close_forks();
         assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        // A read that takes the highlighted line away leaves the first one
+        // that is left highlighted.
+        app.forks = Some(fork_view(vec![
+            a_fork("bob", 1, 0, true, false),
+            a_fork("cy", 1, 0, false, false),
+        ]));
+        app.open_fork_menu("bob");
+        assert_eq!(app.fork_menu_highlight(), Some(OpenFolder));
+        app.forks.as_mut().unwrap().forks[0].folder = false;
+        assert_eq!(app.fork_menu_highlight(), Some(OpenOnGithub));
+        app.close_menu();
+        // Under a dialog (a run's progress) no menu opens and nothing moves.
+        app.pick_fork("cy");
+        app.mode = Mode::Progress;
+        app.open_fork_menu("bob");
+        assert!(app.mode == Mode::Progress && app.fork_menu.is_none());
+        assert_eq!(chosen(&app).as_deref(), Some("cy"));
+        app.mode = Mode::List;
         // A line that runs with no menu open does nothing.
         app.forks = Some(fork_view(vec![a_fork("bob", 1, 0, true, false)]));
         let stamp = app.status_stamp();
         app.run_fork_menu(OpenOnGithub);
         assert_eq!(app.status_stamp(), stamp);
+    }
+
+    #[test]
+    fn the_folder_line_of_a_forks_menu_opens_the_folder_not_the_page() {
+        use crate::repos::forks::ForkMenuLine::OpenFolder;
+        // Not held, so each line takes its own way; GitHub held, so nothing
+        // asks gh. The fork is gone from GitHub and its folder is not on
+        // disk: the folder's way refuses before any program starts, and
+        // the page's way would refuse too (it is gone), so no line here
+        // can start a program or open a browser, whichever way it took.
+        let temp = Temp::new("fork-menu-live");
+        let dest = temp.0.join("api-fork");
+        let mut app = Repos::empty(test_settings());
+        testing::hold_github(&mut app);
+        let mut bob = a_fork("bob", 1, 0, true, true);
+        bob.ahead = Some(1);
+        testing::open_forks_of(
+            &mut app,
+            "api",
+            gitops::ForkList {
+                original: "acme/api".into(),
+                dest: dest.clone(),
+                forks: vec![bob],
+                ..gitops::ForkList::default()
+            },
+        );
+        app.open_fork_menu("bob");
+        assert_eq!(
+            app.fork_menu().map(|view| view.lines),
+            Some(vec![OpenFolder])
+        );
+        app.run_fork_menu(OpenFolder);
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        let refusal = format!("{} is not a folder", dest.join("bob").display());
+        assert_eq!(
+            app.fork_notice(),
+            Some((refusal.as_str(), true)),
+            "the folder line did not ask for the fork's folder"
+        );
     }
 
     #[test]

@@ -793,7 +793,7 @@ pub fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, sheet: Option<&Sheet>, mo
     // The frame's keys are the filter's when it held the focus at the end of the last frame.
     let typing = screen.filter_focused;
     // Taken every frame, so a right click that closed the fork menu is heard in the next frame or never: on a fork's
-    // row, as the rows stood when it was let go, that fork's menu opens there.
+    // row, as the rows stand in this frame's plan (the scroll as the last frame left it), that fork's menu opens there.
     let right_click = menu::take_right_click(ui.ctx()).map(|at| (row_at(plan, screen.scroll, at).map(str::to_owned), at));
     // The rest of a double click whose first click closed an overlay is no press here.
     let presses_count = keys && !overlay::stale_click(ui.ctx());
@@ -2956,6 +2956,15 @@ pub(crate) mod tests {
         // With the menu closed, a fresh Enter is the screen's again.
         win.key(Key::Enter, None);
         assert_eq!(win.repos().status_stamp(), stamp + 2);
+        // A menu of one line: the keys stay on it, and Enter runs it.
+        menu_open_on(&mut win, "a-petrov");
+        for key in [Key::ArrowDown, Key::ArrowUp, Key::End, Key::Home] {
+            win.key(key, None);
+            assert_eq!(lit(&win), Some(OpenOnGithub), "after {key:?}");
+        }
+        win.key(Key::Enter, None);
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!((win.chosen().as_deref(), win.repos().status_stamp()), (Some("a-petrov"), stamp + 3));
     }
 
     #[test]
@@ -2991,6 +3000,39 @@ pub(crate) mod tests {
             assert_eq!(screen_state(&win), before, "a right click on {what} acted");
             assert!(win.repos().job.is_none(), "a right click on {what} started a run");
         }
+    }
+
+    #[test]
+    fn a_fork_menu_whose_fork_leaves_the_list_closes_and_does_not_come_back_with_it() {
+        let mut win = Win::demo();
+        let view = win.view();
+        let whole = ForkList { original: view.original.clone(), dest: view.dest.clone(), forks: view.forks.clone(), ..ForkList::default() };
+        let without = ForkList { forks: whole.forks.iter().filter(|fork| fork.owner != "mkoenig").cloned().collect(), ..whole.clone() };
+        menu_open_on(&mut win, "mkoenig");
+        // A read of the forks without it, as a run's end reads them: the menu closes, the core too.
+        win.repos_mut().hold_forks("api", without);
+        win.repos_mut().load_forks();
+        for _ in 0..3 {
+            win.frame(Vec::new());
+        }
+        assert!(win.repos().mode == CoreMode::List, "the core kept a fork menu with no fork");
+        assert!(!overlay::is_open(&win.ctx), "an overlay stayed with nothing on it");
+        // The screen has the keys again.
+        let sort = win.view().sort;
+        win.letter('s');
+        assert_ne!(win.view().sort, sort, "the screen did not take a key");
+        // A read that brings the fork back opens nothing.
+        win.repos_mut().hold_forks("api", whole);
+        win.repos_mut().load_forks();
+        for _ in 0..3 {
+            win.frame(Vec::new());
+        }
+        assert!(win.view().rows().iter().any(|fork| fork.owner == "mkoenig"), "the fork did not come back");
+        assert!(win.repos().mode == CoreMode::List && win.repos().fork_menu().is_none());
+        assert!(!overlay::is_open(&win.ctx), "the menu came back with its fork");
+        let sort = win.view().sort;
+        win.letter('s');
+        assert_ne!(win.view().sort, sort, "the screen did not take a key");
     }
 
     #[test]
