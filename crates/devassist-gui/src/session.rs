@@ -1,12 +1,13 @@
 //! What the window has loaded: the repositories, live, kept current by taking in what the core's workers send.
 
 use std::ops::{Deref, DerefMut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use devassist_core::config::Settings;
 use devassist_core::repos::state::Repos;
 
 use crate::demo;
+use crate::demo_play::Player;
 use crate::launch::Launch;
 use crate::theme;
 
@@ -21,16 +22,37 @@ pub enum Session {
     Demo(Held),
 }
 
-/// Repositories whose work the core holds (`Repos::hold_work`): made only by [`Held::new`], which holds it, so a
-/// [`Session::Demo`] can never be unheld, whoever builds it.
-pub struct Held(Box<Repos>);
+/// Repositories whose work the core holds (`Repos::hold_work`): made only by [`Held::new`] and [`Held::playing`],
+/// which hold it, so a [`Session::Demo`] can never be unheld, whoever builds it.
+pub struct Held {
+    repos: Box<Repos>,
+    /// What plays the runs the demo is asked for, when it plays them ([`Held::playing`]).
+    player: Option<Player>,
+    /// When the demo was made: the player's clock counts from here.
+    made: Instant,
+}
 
 impl Held {
-    /// `repos`, with all their work held from now on.
+    /// `repos`, with all their work held from now on: what is asked of them is refused, and the status line says so.
     #[must_use]
     pub fn new(mut repos: Repos) -> Held {
         repos.hold_work();
-        Held(Box::new(repos))
+        Held { repos: Box::new(repos), player: None, made: Instant::now() }
+    }
+
+    /// `repos`, with all their work held from now on, and a player that plays an update or a fetch of forks asked of
+    /// them in place of refusing it (`demo_play`): still nothing runs.
+    #[must_use]
+    pub fn playing(repos: Repos) -> Held {
+        let mut held = Held::new(repos);
+        held.repos.held_player(true);
+        held.player = Some(Player::default());
+        held
+    }
+
+    /// Plays what is due by `now`: the wait until the next step, or None when nothing plays.
+    fn play(&mut self, now: Duration) -> Option<Duration> {
+        self.player.as_mut()?.step(&mut self.repos, now)
     }
 }
 
@@ -38,19 +60,21 @@ impl Deref for Held {
     type Target = Repos;
 
     fn deref(&self) -> &Repos {
-        &self.0
+        &self.repos
     }
 }
 
 impl DerefMut for Held {
     fn deref_mut(&mut self) -> &mut Repos {
-        &mut self.0
+        &mut self.repos
     }
 }
 
 impl Session {
     /// Loads the repositories of `settings`, or the drawing's twelve when `launch` asks for the demo (whatever
-    /// `settings` is), with the overlay `--show` names open.
+    /// `settings` is), with the overlay `--show` names open. A demo started to be looked at, without `--show` and
+    /// without `--screenshot`, plays an update or a fetch of forks asked of it ([`Session::playing_demo`]); a picture
+    /// of one stands still.
     ///
     /// The window does not set `DevAssist` up: the settings' first-run mark is cleared, so the core opens no
     /// settings dialog and looks up no account. A run that only takes a picture reads the repositories as they are
@@ -65,6 +89,9 @@ impl Session {
                 // `launch::parse` lets only known names through.
                 log::warn!("{message}");
             }
+            if launch.show.is_none() && launch.screenshot.is_none() {
+                return Session::playing_demo(repos);
+            }
             return Session::demo(repos);
         }
         match settings {
@@ -77,16 +104,34 @@ impl Session {
         }
     }
 
-    /// A demo of `repos` (the drawing's, from [`demo::repos`]), its work held.
+    /// A demo of `repos` (the drawing's, from [`demo::repos`]), its work held: what is asked of it is refused.
     #[must_use]
     pub fn demo(repos: Repos) -> Session {
         Session::Demo(Held::new(repos))
     }
 
-    /// Takes in what the core's workers sent, and keeps the highlight on a row that is there. Returns how long the window may sleep before the next call: a short
-    /// while when the core waits for something, a longer one otherwise (the core's own timers still run then).
+    /// A demo of `repos` (the drawing's, from [`demo::repos`]), its work held, that plays an update or a fetch of
+    /// forks asked of it ([`Held::playing`]).
+    #[must_use]
+    pub fn playing_demo(repos: Repos) -> Session {
+        Session::Demo(Held::playing(repos))
+    }
+
+    /// Takes in what the core's workers sent, plays what is due of a demo's run, and keeps the highlight on a row that
+    /// is there. Returns how long the window may sleep before the next call: a short while when the core waits for
+    /// something, until the next step of a run a demo plays, a longer one otherwise (the core's own timers still run
+    /// then).
     pub fn tick(&mut self) -> Duration {
-        match self.repos_mut() {
+        let now = match self {
+            Session::Demo(held) => held.made.elapsed(),
+            Session::Live(_) | Session::Broken(_) => Duration::ZERO,
+        };
+        self.tick_at(now)
+    }
+
+    /// [`Session::tick`] at `now` on the demo's clock (counted from when it was made; a live session has none).
+    pub fn tick_at(&mut self, now: Duration) -> Duration {
+        let usual = match self.repos_mut() {
             None => theme::TICK_IDLE,
             Some(repos) => {
                 repos.drain();
@@ -97,7 +142,18 @@ impl Session {
                 }
                 if repos.waiting() { theme::TICK_BUSY } else { theme::TICK_IDLE }
             }
-        }
+        };
+        let next = match self {
+            Session::Demo(held) => held.play(now),
+            Session::Live(_) | Session::Broken(_) => None,
+        };
+        next.map_or(usual, |next| next.min(usual))
+    }
+
+    /// Whether a demo plays a run it was asked for.
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        matches!(self, Session::Demo(held) if held.player.as_ref().is_some_and(Player::playing))
     }
 
     /// Stops what runs, for closing the window.

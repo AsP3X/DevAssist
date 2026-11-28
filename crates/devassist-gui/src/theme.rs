@@ -567,6 +567,16 @@ pub const TICK_BUSY: Duration = Duration::from_millis(50);
 /// How long the window may sleep between two looks at the core while it is idle (the core's own timers, such as
 /// the automatic pull of watched repositories, still run on these looks).
 pub const TICK_IDLE: Duration = Duration::from_secs(1);
+/// How long apart the steps of a run the demo plays are (`demo_play`): a repository's fetch, each of its branches
+/// and its end, so one repository takes about two seconds.
+pub const PLAY_STEP: Duration = Duration::from_millis(450);
+/// How long apart the bursts of a fetch of forks the demo plays are: [`PLAY_BURST_FORKS`] counted at a time, about
+/// eight a second.
+pub const PLAY_BURST: Duration = Duration::from_millis(500);
+/// How many forks a burst of a played fetch counts.
+pub const PLAY_BURST_FORKS: usize = 4;
+/// A second of a played fetch's pause, counted down once a second as the core's fetch does.
+pub const PLAY_SECOND: Duration = Duration::from_secs(1);
 
 /// How long a control's tint takes to follow the pointer onto it or off it, in seconds (hover; linear).
 pub const MOTION_TINT: f32 = 0.12;

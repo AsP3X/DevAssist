@@ -6,6 +6,7 @@ pub mod assets;
 pub mod baker;
 pub mod columns;
 pub mod demo;
+pub mod demo_play;
 pub mod dialogs;
 pub mod forks_screen;
 pub mod frost;

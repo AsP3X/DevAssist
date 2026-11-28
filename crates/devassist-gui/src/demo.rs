@@ -161,7 +161,7 @@ pub fn repos() -> Repos {
 }
 
 /// The repository whose forks the demo holds: the drawing's api.
-const FORKS_OF: &str = "api";
+pub(crate) const FORKS_OF: &str = "api";
 /// The fork the drawing highlights.
 const FORK_HIGHLIGHTED: &str = "bob";
 /// The branch the forks are compared with, on the demo's account.
@@ -205,25 +205,59 @@ const fn noon((year, month, day): (i64, i64, i64)) -> i64 {
 /// folder is the core's name for it beside the demo's made-up checkout.
 fn forks() -> ForkList {
     let checkout = ENTRIES.iter().find(|entry| entry.name == FORKS_OF).map_or_else(PathBuf::new, |entry| PathBuf::from(entry.path));
-    let forks = FORKS
-        .iter()
-        .map(|&(owner, name, branches, pulls, ahead, date, state)| ForkInfo {
-            owner: owner.to_owned(),
-            name: name.to_owned(),
-            branches,
-            pulls,
-            ahead: (state != ForkState::Gone).then_some(ahead),
-            date: noon(date),
-            folder: state == ForkState::Changes,
-            gone: state == ForkState::Gone,
-        })
-        .collect();
     ForkList {
         original: format!("{OWNER}/{FORKS_OF}"),
         dest: gitops::forks_folder(&checkout).unwrap_or_default(),
-        forks,
+        forks: FORKS.iter().map(|fork| fork_info(fork, fork.1)).collect(),
         base: Some(format!("{OWNER}/{FORKS_BASE}")),
         fetched: Some(noon(FORKS_FETCHED)),
+    }
+}
+
+/// The core's fork for the drawing's `fork`, named `name`.
+fn fork_info(&(owner, _, branches, pulls, ahead, date, state): &DemoFork, name: &str) -> ForkInfo {
+    ForkInfo {
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+        branches,
+        pulls,
+        ahead: (state != ForkState::Gone).then_some(ahead),
+        date: noon(date),
+        folder: state == ForkState::Changes,
+        gone: state == ForkState::Gone,
+    }
+}
+
+/// How many forks the demo makes up for a repository whose forks a played run clones (`demo_play`).
+pub(crate) const CLONED_FORKS: usize = 6;
+
+/// The forks the row `repo` (by row name) of the demo's `repos` has once a played run fetched or cloned them, without
+/// the day of the fetch: api's own, or, for another row, the first [`CLONED_FORKS`] of the drawing's forks of api made
+/// forks of it, in the folder beside its made-up checkout. None for a row that is not there. Reads nothing.
+#[must_use]
+pub(crate) fn played_forks(repo: &str, repos: &Repos) -> Option<ForkList> {
+    let row = repos.installed.iter().find(|row| row.folder == repo)?;
+    if repo == FORKS_OF {
+        return Some(ForkList { fetched: None, ..forks() });
+    }
+    Some(ForkList {
+        original: format!("{}/{}", row.owner, row.repo),
+        dest: gitops::forks_folder(&row.path).unwrap_or_default(),
+        forks: FORKS[..CLONED_FORKS].iter().map(|fork| fork_info(fork, &row.repo)).collect(),
+        base: Some(format!("{}/{FORKS_BASE}", row.owner)),
+        fetched: None,
+    })
+}
+
+/// The rows `names` of the demo's `repos` once a played update brought them up to date: nothing behind on any branch
+/// and nothing new on another; what they are ahead by stays. Story data, in memory, as [`repos`] sets the rows up.
+pub(crate) fn updated(repos: &mut Repos, names: &[String]) {
+    for row in repos.installed.iter_mut().filter(|row| names.contains(&row.folder)) {
+        row.behind = Some(0);
+        row.total_behind = 0;
+        row.behind_branches = 0;
+        row.remote_new = 0;
+        row.remote_branches.clear();
     }
 }
 
@@ -250,15 +284,15 @@ pub const FORKS_SCREEN: &str = "forks";
 /// The name `--show` opens the forks of api by with the drawing's fetch of them running in the progress dialog.
 pub const FORKS_FETCHING: &str = "forks-fetching";
 /// How many forks the drawing's fetch has to fetch. (The demo's forks screen keeps its thirteen.)
-const FETCH_TOTAL: usize = 38;
+pub(crate) const FETCH_TOTAL: usize = 38;
 /// How many of them it has fetched.
-const FETCH_DONE: usize = 24;
+pub(crate) const FETCH_DONE: usize = 24;
 /// Why the drawing's fetch pauses, without its full stop.
-const FETCH_PAUSE_WHY: &str = "The fetch timed out";
+pub(crate) const FETCH_PAUSE_WHY: &str = "The fetch timed out";
 /// How long it pauses, in seconds.
 const FETCH_PAUSE: u64 = 30;
 /// How much of the pause is left, in seconds.
-const FETCH_LEFT: u64 = 12;
+pub(crate) const FETCH_LEFT: u64 = 12;
 /// The drawing's fork that is gone from GitHub: one of the demo's forks.
 const FETCH_GONE: &str = "old-contrib";
 
@@ -266,17 +300,30 @@ const FETCH_GONE: &str = "old-contrib";
 /// line, as the core's fetch says them: the fork lines in the core's own writers, the others in its words. (The
 /// progress lines stand in the dialog's count and its pause, not among the output's lines.)
 fn fetch_lines(into: &std::path::Path) -> Vec<(String, bool)> {
-    let original = format!("{OWNER}/{FORKS_OF}");
-    vec![
-        (format!("Asking GitHub for the forks of {original}."), false),
-        (format!("Listing forks: {FETCH_TOTAL}"), true),
-        (forklines::total(FETCH_TOTAL, into), false),
-        (format!("Fetching {original}, the original."), false),
-        (format!("{FETCH_GONE}/{FORKS_OF} is no longer on GitHub. What was fetched from it stays."), false),
+    let mut lines = fetch_opening(FORKS_OF, FETCH_TOTAL, into);
+    lines.extend([
         (forklines::fetching(FETCH_DONE, FETCH_TOTAL), true),
         (forklines::paused(FETCH_PAUSE_WHY, FETCH_PAUSE), false),
         (forklines::countdown(FETCH_LEFT), true),
-    ]
+    ]);
+    lines
+}
+
+/// The lines a fetch of the forks of the demo's `repo` (by name) into `into` says before it counts them, `total` of
+/// them listed, each with whether it is a progress line, as the core's fetch says them; for api with the drawing's fork
+/// that is gone from GitHub.
+pub(crate) fn fetch_opening(repo: &str, total: usize, into: &std::path::Path) -> Vec<(String, bool)> {
+    let original = format!("{OWNER}/{repo}");
+    let mut lines = vec![
+        (format!("Asking GitHub for the forks of {original}."), false),
+        (format!("Listing forks: {total}"), true),
+        (forklines::total(total, into), false),
+        (format!("Fetching {original}, the original."), false),
+    ];
+    if repo == FORKS_OF {
+        lines.push((format!("{FETCH_GONE}/{FORKS_OF} is no longer on GitHub. What was fetched from it stays."), false));
+    }
+    lines
 }
 
 /// The forks of api as [`show_forks`] opens them, with the drawing's fetch of them held in the progress dialog (the
@@ -328,9 +375,9 @@ const RUN_TITLE: &str = "Updating 2 repositories";
 /// The repositories of the drawing's update.
 const RUN_NAMES: [&str; 2] = ["api", "web"];
 /// How far api is: branches done, of the branches with news.
-const RUN_STEPS: (u32, u32) = (3, 4);
-/// What git printed for api so far, as the drawing has it.
-const RUN_OUTPUT: [&str; 7] = [
+pub(crate) const RUN_STEPS: (u32, u32) = (3, 4);
+/// What git printed for api so far, as the drawing has it: the fetch's four lines, then a line a branch.
+pub(crate) const RUN_OUTPUT: [&str; 7] = [
     "From https://github.com/acme/api",
     "   4c1e2aa..9d03b71  main        -> origin/main",
     "   77ab120..0e5f9c3  release/2.4 -> origin/release/2.4",
@@ -785,6 +832,30 @@ mod tests {
         HeldOrFetching,
         /// That too, or this refusal of the core's in its own words: a press meant to be refused.
         OrRefused(&'a str),
+        /// The demo's own line, the held notice, or what a run the demo plays says ([`played_words`]), a run asked
+        /// while one plays queued as one of these (the core's labels, `Queued::label`).
+        Playing(&'a [String]),
+    }
+
+    /// Every status line a run the demo plays may leave, each with whether it is an error, in one place: the run's
+    /// title as the core says a run that starts; its result as the core says a run's end (an error when it failed);
+    /// the core's "Cancelled."; the core's words for an Update all with nothing to update; and the core's queue words
+    /// for a run asked while one plays, queued as one of `labels`, with up to nine waiting.
+    fn played_words(repos: &Repos, labels: &[String]) -> Vec<(String, bool)> {
+        let mut words = vec![("Cancelled.".to_owned(), false), (format!("All {} repositories are up to date.", repos.installed.len()), false)];
+        if let Some(job) = &repos.job {
+            words.push((format!("{}…", job.title), false));
+            match &job.result {
+                Some(Ok(said)) => words.push((said.clone(), false)),
+                Some(Err(said)) if !job.cancelled => words.push((said.clone(), true)),
+                _ => {}
+            }
+        }
+        for label in labels {
+            words.push((format!("Queued: {label}. It starts when the current task is done."), false));
+            words.extend((2..10).map(|count| (format!("Queued: {label}. {count} tasks are waiting."), false)));
+        }
+        words
     }
 
     /// What the status line may say after a press in the walked overlay `name` that is meant to change nothing.
@@ -804,7 +875,9 @@ mod tests {
             matches!(says, Says::HeldOrFetching) && repos.job.as_ref().is_some_and(|job| job.running() && repos.status == format!("{}…", job.title));
         let quiet = (repos.status == STATUS || repos.status == devassist_core::repos::state::HELD || running) && !repos.status_error;
         let refused = matches!(says, Says::OrRefused(words) if repos.status == words && repos.status_error);
-        assert!(quiet || refused, "{what}: the status line says {:?} (an error: {}), allowed {says:?}", repos.status, repos.status_error);
+        let played = matches!(says, Says::Playing(labels)
+            if played_words(repos, labels).iter().any(|(words, error)| *words == repos.status && *error == repos.status_error));
+        assert!(quiet || refused || played, "{what}: the status line says {:?} (an error: {}), allowed {says:?}", repos.status, repos.status_error);
     }
 
     /// Checks, after the press `what`, that the status line says the demo's line or the held notice, nothing else.
@@ -869,6 +942,262 @@ mod tests {
         for back in [Key::Escape, Key::Backspace] {
             through_the_forks_and_back_on_one_window(&mut win, back, before);
         }
+    }
+
+    /// A run a demo plays: its name, and what asks for it.
+    type PlayedAsk = (&'static str, fn(&mut Repos));
+
+    /// A press in the walk of a playing demo: its name, and what presses it on the window.
+    type WindowPress = (&'static str, Box<dyn Fn(&mut Window)>);
+
+    /// A press in the walk of a playing demo on the forks screen: its name, and what presses it.
+    type WinPress = (&'static str, fn(&mut Win));
+
+    /// The runs a demo plays, by name, each with what asks for it on a fresh demo through the core, as the window's
+    /// controls ask: an update of one repository and of three (one of which fails), Update all, the forks screen's
+    /// "Fetch the forks", Update all forks, and the menu's "Clone the forks" on a repository without forks.
+    fn played_asks() -> [PlayedAsk; 6] {
+        [
+            ("an update of api", |repos| {
+                one_chosen(repos, FORKS_OF);
+                repos.update_chosen();
+            }),
+            ("an update of three", |repos| {
+                repos.marked.push("DevAssist".to_owned());
+                repos.update_chosen();
+            }),
+            ("Update all", Repos::update_all),
+            ("a fetch of the forks of api on their screen", |repos| {
+                show_forks(repos);
+                repos.update_shown_forks();
+            }),
+            ("Update all forks", Repos::update_all_forks),
+            ("a clone of the forks of homelab", |repos| {
+                one_chosen(repos, "homelab");
+                repos.enter_row();
+                repos.run_menu(MenuItem::Forks);
+            }),
+        ]
+    }
+
+    /// What a run's items said and how far its fetch of forks counted, to tell whether it moved.
+    fn played_so_far(repos: &Repos) -> String {
+        let job = repos.job.as_ref().expect("no run");
+        let items: Vec<_> = job.items.iter().map(|item| (&item.output, item.state, &item.note, item.steps)).collect();
+        format!("{items:?} {:?} {:?} {}", job.result, repos.fork_progress(), repos.job_stamp())
+    }
+
+    /// Plays the run `ask` asks for on a fresh playing demo in `window`, a frame drawn after each step, checking after
+    /// every step what [`held_in`] and [`said_in`] check. With `cancel`, Cancel is pressed after that step: the next
+    /// ends the run, cancelled, and nothing plays after it. The steps it played.
+    fn play_on(window: &mut Window, what: &str, ask: fn(&mut Repos), cancel: Option<usize>, before: [usize; 5]) -> usize {
+        window.restart(crate::session::Session::playing_demo(repos()));
+        ask(window.session.repos_mut().unwrap());
+        let mut now = std::time::Duration::ZERO;
+        let mut steps = 0;
+        loop {
+            now += window.session.tick_at(now);
+            window.frame(Vec::new());
+            steps += 1;
+            let step = format!("{what}, step {steps}");
+            held_in(window.repos(), &step, Expect::Free, before);
+            said_in(window.repos(), &step, Says::Playing(&[]));
+            if cancel == Some(steps) {
+                assert!(window.session.playing() && window.shows(Which::Progress), "{step}: no run to cancel");
+                window.press("Cancel");
+                held_in(window.repos(), &format!("{step}, Cancel"), Expect::Free, before);
+                said_in(window.repos(), &format!("{step}, Cancel"), Says::Playing(&[]));
+                assert!(window.job().cancelling, "{step}: Cancel did not reach the run");
+                now += window.session.tick_at(now);
+                window.frame(Vec::new());
+                let repos = window.repos();
+                assert!(!window.session.playing() && repos.job.as_ref().is_some_and(|job| job.cancelled && !job.running()), "{step}: not cancelled");
+                assert_eq!(repos.status, "Cancelled.", "{step}: the run's end said otherwise");
+                let was = played_so_far(repos);
+                for _ in 0..5 {
+                    now += window.session.tick_at(now);
+                    window.frame(Vec::new());
+                    held_in(window.repos(), &format!("{step}, after its cancel"), Expect::Free, before);
+                    said_in(window.repos(), &format!("{step}, after its cancel"), Says::Playing(&[]));
+                    assert_eq!(played_so_far(window.repos()), was, "{step}: it played on after its cancel");
+                }
+                return steps;
+            }
+            if !window.session.playing() {
+                assert!(window.repos().job.as_ref().is_some_and(|job| job.result.is_some()), "{step}: it ended without a result");
+                return steps;
+            }
+            assert!(steps < 1000, "{what}: it never ended");
+        }
+    }
+
+    #[test]
+    fn every_played_run_runs_nothing_to_its_end_or_through_a_cancel() {
+        let _live = crate::session::tests::live_git();
+        let before = reached_now();
+        let mut window = Window::new(crate::session::Session::playing_demo(repos()));
+        for (what, ask) in played_asks() {
+            let steps = play_on(&mut window, what, ask, None, before);
+            assert!(steps > 3, "{what}: {steps} steps");
+            // Cancelled early, half way and late.
+            for at in [1, steps / 2, steps - 2] {
+                play_on(&mut window, &format!("{what}, cancelled at {at}"), ask, Some(at), before);
+            }
+        }
+    }
+
+    /// The top row's capsule in the last plan of `window`: Import, Update all, Update all forks.
+    fn capsule_of(window: &Window) -> Vec<egui::Rect> {
+        let layout = window.layout();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window.size[0], window.size[1]));
+        let (mut controls, mut top) = (Vec::new(), None);
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        window
+            .ctx
+            .clone()
+            .run_ui(input, |ui| {
+                let plan = repos_screen::plan(ui.painter(), &layout, &window.session).unwrap();
+                controls = repos_screen::control_places(ui.painter(), &plan);
+                top = repos_screen::top_row(&plan);
+            })
+            .drop_without_applying_deltas();
+        let (capsule, _) = top.expect("no top row");
+        controls.iter().map(|(_, place)| *place).filter(|place| capsule.contains_rect(*place)).collect()
+    }
+
+    /// What the walk of a playing demo checks after the press `what`: nothing ran, was written or reached out, and the
+    /// status line says only the demo's words, the held notice or a played run's words, `labels` the queue's.
+    fn still_playing(repos: &Repos, what: &str, labels: &[String], before: [usize; 5]) {
+        held_in(repos, what, Expect::Free, before);
+        said_in(repos, what, Says::Playing(labels));
+    }
+
+    /// Plays on in `window` until nothing plays, checking each step; a failed run's dialog is closed with Close, so
+    /// what was asked meanwhile plays.
+    fn play_out_on(window: &mut Window, now: &mut std::time::Duration, labels: &[String], before: [usize; 5]) {
+        for steps in 1..5000 {
+            *now += window.session.tick_at(*now);
+            window.frame(Vec::new());
+            let step = format!("played out, step {steps}");
+            still_playing(window.repos(), &step, labels, before);
+            let failed = window.repos().job.as_ref().is_some_and(|job| matches!(job.result, Some(Err(_))) && !job.cancelled);
+            if failed && window.shows(Which::Progress) {
+                window.press("Close");
+                still_playing(window.repos(), &format!("{step}, Close"), labels, before);
+            } else if !window.session.playing() {
+                return;
+            }
+        }
+        panic!("the demo never stopped playing");
+    }
+
+    #[test]
+    fn a_playing_demo_runs_nothing_whatever_is_pressed_while_it_plays() {
+        use devassist_core::repos::state::Queued;
+        let _live = crate::session::tests::live_git();
+        let before = reached_now();
+        let label = |task: Queued| task.label();
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let labels = [
+            label(Queued::Update(names(&["api", "web"]))),
+            label(Queued::UpdateAll),
+            label(Queued::Forks(names(&[FORKS_OF]))),
+            label(Queued::Forks(names(&["homelab"]))),
+        ];
+        let mut window = Window::new(crate::session::Session::playing_demo(repos()));
+        let mut now = std::time::Duration::ZERO;
+        let mut step = |window: &mut Window, what: &str| {
+            now += window.session.tick_at(now);
+            window.frame(Vec::new());
+            still_playing(window.repos(), what, &labels, before);
+        };
+        // `u`: the ticked api and web are updated, in the progress dialog.
+        window.typed(Key::U, "u");
+        step(&mut window, "u");
+        assert!(window.session.playing() && window.shows(Which::Progress), "u played nothing");
+        assert_eq!(window.job().title, "Updating 2 repositories");
+        step(&mut window, "a step of the update");
+        // Esc hides it, and it plays on under what is pressed meanwhile.
+        window.key(Key::Escape);
+        assert!(!window.open() && window.session.playing(), "Esc did not hide the run");
+        still_playing(window.repos(), "Esc", &labels, before);
+        let capsule = capsule_of(&window);
+        assert_eq!(capsule.len(), 3, "the top row's capsule holds {} actions", capsule.len());
+        let (update_all, all_forks) = (capsule[1], capsule[2]);
+        let lines = crate::repos_view::lines(window.repos());
+        let homelab = table::dots_rect(window.layout().panel, &lines, 0.0, "homelab").unwrap();
+        let forks_letter = MenuItem::Forks.key().to_string();
+        let forks_key = Key::from_name(&forks_letter.to_uppercase()).unwrap();
+        let presses: [WindowPress; 8] = [
+            ("U", Box::new(|window| window.typed(Key::U, "U"))),
+            ("the capsule's Update all", Box::new(move |window| window.click(update_all.center()))),
+            ("the capsule's Update all forks", Box::new(move |window| window.click(all_forks.center()))),
+            (
+                "the menu's forks line on homelab",
+                Box::new(move |window| {
+                    window.click(homelab.center());
+                    window.frame(Vec::new());
+                    assert!(window.shows(Which::Menu), "no menu on homelab");
+                    window.typed(forks_key, &forks_letter);
+                }),
+            ),
+            ("r", Box::new(|window| window.typed(Key::R, "r"))),
+            ("o", Box::new(|window| window.typed(Key::O, "o"))),
+            ("l", Box::new(|window| window.typed(Key::L, "l"))),
+            ("Esc", Box::new(|window| window.key(Key::Escape))),
+        ];
+        for (what, press) in presses {
+            press(&mut window);
+            window.frame(Vec::new());
+            still_playing(window.repos(), what, &labels, before);
+            step(&mut window, &format!("a step after {what}"));
+        }
+        assert_eq!(window.repos().job_stamp(), 1, "a run asked while one played did not wait for it");
+        play_out_on(&mut window, &mut now, &labels, before);
+        // Each asked run played, in turn: the update, Update all twice, the forks of api, those of homelab.
+        assert_eq!(window.repos().job_stamp(), 5);
+        assert!(window.repos().job.as_ref().unwrap().title.ends_with("homelab"));
+
+        // The forks screen's "Fetch the forks", and `u` there while it plays; back to the table and to the forks.
+        let labels = [label(Queued::Forks(names(&[FORKS_OF])))];
+        let mut opened = repos();
+        show_forks(&mut opened);
+        let mut win = Win::new(crate::session::Session::playing_demo(opened));
+        let mut now = std::time::Duration::ZERO;
+        win.press("Fetch the forks");
+        now += win.session.tick_at(now);
+        win.frame(Vec::new());
+        assert!(win.session.playing() && fetch_open(&win), "Fetch the forks played nothing");
+        still_playing(win.repos(), "Fetch the forks", &labels, before);
+        let presses: [WinPress; 6] = [
+            ("Esc on the dialog", |win| win.key(Key::Escape, None)),
+            ("u on the forks", |win| win.key(Key::U, Some("u"))),
+            ("Esc on the forks", |win| win.key(Key::Escape, None)),
+            ("f on the table", |win| win.key(Key::F, Some("f"))),
+            ("l", |win| win.key(Key::L, Some("l"))),
+            ("Esc", |win| win.key(Key::Escape, None)),
+        ];
+        for (what, press) in presses {
+            press(&mut win);
+            still_playing(win.repos(), what, &labels, before);
+            now += win.session.tick_at(now);
+            win.frame(Vec::new());
+            still_playing(win.repos(), &format!("a step after {what}"), &labels, before);
+        }
+        for steps in 1..1000 {
+            if !win.session.playing() {
+                break;
+            }
+            now += win.session.tick_at(now);
+            win.frame(Vec::new());
+            still_playing(win.repos(), &format!("the forks played out, step {steps}"), &labels, before);
+        }
+        // The fetch and the one asked on the forks while it played, each to its end; the forks fetched today.
+        let repos = win.repos();
+        assert!(!win.session.playing() && repos.job_stamp() == 2, "{}", repos.job_stamp());
+        assert!(repos.job.as_ref().unwrap().result.as_ref().is_some_and(Result::is_ok));
+        let view = repos.forks.as_ref().expect("the forks are not open");
+        assert_ne!(view.fetched(), Some(noon(FORKS_FETCHED)), "the forks were not fetched again");
     }
 
     /// Windows narrower than the app allows, where the top row gives way: its capsule's icons only, then the main
