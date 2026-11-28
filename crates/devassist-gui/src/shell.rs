@@ -12,6 +12,7 @@ use egui::{
 use crate::assets::{self, Icon};
 use crate::baker::{Sheet, Want};
 use crate::frost;
+use crate::motion::{self, Ease};
 use crate::overlay;
 use crate::repos_view::Status;
 use crate::theme::{
@@ -439,8 +440,88 @@ fn draw_status(ui: &Ui, status: Rect, shown: Option<&Status>, palette: Palette) 
         }
         right = drawn.left() - STATUS_ICON_GAP - STATUS_ICON - STATUS_GAP;
     }
-    let text = widgets::ellipsis(&text, &small, right - left, ui);
-    painter.text(pos2(left, y), Align2::LEFT_CENTER, text, small, colour);
+    let said = widgets::ellipsis(&text, &small, right - left, ui);
+    let (gone, shown) = notice_fade(ui.ctx(), (text, colour), (said.clone(), pos2(left, y)));
+    if let Some(gone) = gone {
+        painter.text(gone.at, Align2::LEFT_CENTER, gone.painted, small.clone(), gone.colour.gamma_multiply(gone.opacity));
+    }
+    // At rest the words are in their own colour, untouched.
+    let colour = if shown < 1.0 { colour.gamma_multiply(shown) } else { colour };
+    painter.text(pos2(left, y), Align2::LEFT_CENTER, said, small, colour);
+}
+
+/// The status bar's message as drawn: the words given (`text`, in `colour`), and the words painted (cut to their
+/// room) at `at`.
+#[derive(Clone, Debug, PartialEq)]
+struct Said {
+    /// The message as the screen gave it.
+    text: String,
+    /// Its colour.
+    colour: Color32,
+    /// What of it was painted.
+    painted: String,
+    /// Where (its left end, on the bar's centre line).
+    at: Pos2,
+}
+
+/// What the status bar keeps of its message between passes.
+#[derive(Clone, Debug)]
+struct Notice {
+    /// The message drawn in the last pass.
+    now: Said,
+    /// The pass it was drawn in.
+    pass: u64,
+    /// How many times the message changed or the bar came back: each change fades in (and the one before out) as a
+    /// movement of its own.
+    changes: u64,
+    /// The message came by a change, and fades in; else it was the first one drawn, there at once.
+    fades: bool,
+    /// The message before it, kept to fade out.
+    gone: Option<Said>,
+}
+
+/// A message that fades out, with how far: its opacity, from 1 down to 0.
+struct Fading {
+    /// What was painted.
+    painted: String,
+    /// Where.
+    at: Pos2,
+    /// Its colour.
+    colour: Color32,
+    /// Its opacity now.
+    opacity: f32,
+}
+
+/// The status bar's message fading: a new message (other words or another colour than in the last pass) fades in over
+/// [`theme::MOTION_TINT`], and the one it replaced fades out over the same time from a kept copy of its words where
+/// they were painted (so nothing moves). The new words are there in the very frame they are given, and the old
+/// words go in the frame they are dropped, as without motion; only their opacity moves. The first message drawn, and
+/// one after a pass the bar was not drawn in, are there at once. Gives the message fading out, if any, and the
+/// opacity of the message shown: exactly 1 at rest and with motion off.
+fn notice_fade(ctx: &egui::Context, (text, colour): (String, Color32), (said, at): (String, Pos2)) -> (Option<Fading>, f32) {
+    let id = Id::unique("status-notice");
+    let pass = ctx.cumulative_pass_nr();
+    let now = Said { text, colour, painted: said, at };
+    let kept = ctx.data(|data| data.get_temp::<Notice>(id));
+    let (changes, fades, gone) = match kept {
+        Some(kept) if kept.pass.saturating_add(1) == pass => {
+            if (kept.now.text.as_str(), kept.now.colour) == (now.text.as_str(), now.colour) {
+                (kept.changes, kept.fades, kept.gone)
+            } else {
+                (kept.changes.wrapping_add(1), true, Some(kept.now))
+            }
+        }
+        Some(kept) => (kept.changes.wrapping_add(1), false, None),
+        None => (0, false, None),
+    };
+    let shown = if fades { motion::flag_from(ctx, id.with(("in", changes)), true, false, theme::MOTION_TINT, Ease::Linear) } else { 1.0 };
+    let fading =
+        gone.as_ref().map(|gone| (gone, 1.0 - motion::flag_from(ctx, id.with(("out", changes)), true, false, theme::MOTION_TINT, Ease::Linear)));
+    let fading = fading.filter(|(_, opacity)| *opacity > 0.0);
+    let out = fading.as_ref().map(|(gone, opacity)| Fading { painted: gone.painted.clone(), at: gone.at, colour: gone.colour, opacity: *opacity });
+    let gone = fading.map(|(gone, _)| gone.clone());
+    ctx.data_mut(|data| data.insert_temp(id, Notice { now, pass, changes, fades, gone }));
+    (out, shown)
 }
 
 /// A row of the sidebar.
@@ -506,7 +587,9 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
     let painter = ui.painter().with_clip_rect(sidebar);
     draw_workspace(&painter, row_at(sidebar, sidebar.top() + SIDEBAR_TOP, WORKSPACE_MARK), palette);
     let mut pressed = None;
-    for (row, rect) in placed_rows(sidebar) {
+    let rows = placed_rows(sidebar);
+    let gliding = chosen_mark(ui, &painter, &rows, page, palette);
+    for (row, rect) in rows {
         match *row {
             Row::Label(text) => {
                 let small = font(TEXT_SMALL, FontFamily::Proportional);
@@ -517,6 +600,11 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
                 response.widget_info(|| WidgetInfo::selected(Role::Button, true, target == page, target.name()));
                 let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
                 let fill = widgets::tint(ui.ctx(), response.id.with("chosen"), target == page, hover, palette.selection);
+                let fill = match (gliding, target == page) {
+                    (false, _) => fill,
+                    (true, true) => Color32::TRANSPARENT,
+                    (true, false) => hover,
+                };
                 // Held down, its icon, words and badge sink; its fill stays.
                 let down = widgets::press_sink(&response);
                 draw_nav(&painter, rect, target.icon(), target.name(), (fill, down), palette);
@@ -537,6 +625,26 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
         bottom -= NAV_ROW + ROW_GAP;
     }
     pressed
+}
+
+/// The chosen page's mark among the sidebar's `rows`: while it glides from the page chosen before
+/// ([`widgets::glide`]), paints it with `painter` and says so (the rows then paint no mark of their own); at rest
+/// paints nothing, the chosen row's own fill being the mark.
+fn chosen_mark(ui: &Ui, painter: &Painter, rows: &[(&'static Row, Rect)], page: Page, palette: Palette) -> bool {
+    let place_of = |key: Id| {
+        rows.iter().find_map(|(row, rect)| match row {
+            Row::Nav(target) if Id::unique(target.name()) == key => Some(*rect),
+            _ => None,
+        })
+    };
+    let Some(target) = place_of(Id::unique(page.name())) else { return false };
+    let mark = ui.scope_id().with("sidebar-chosen-mark");
+    let drawn = widgets::glide(ui.ctx(), mark, mark, Id::unique(page.name()), target, place_of);
+    let gliding = drawn != target;
+    if gliding {
+        painter.rect_filled(drawn, RADIUS_ROW, palette.selection);
+    }
+    gliding
 }
 
 /// Draws the workspace row: the wrench on an accent square, the app's name and its version.
@@ -586,6 +694,8 @@ mod tests {
 
     use super::*;
     use crate::overlay;
+    use crate::theme::{MOTION_GLIDE, MOTION_TINT};
+    use crate::widgets::tests::{Moving, filled, moving};
 
     /// What the window was asked to do over frames of the shell at 1440 by 900, under an open dialog when
     /// `dialog`; and whether the sidebar is shown and which page is chosen after them. Each frame is its time in
@@ -909,5 +1019,78 @@ mod tests {
                 }
             }
         }
+    }
+    /// One frame of the shell at 1440 by 900 with motion on, `after` seconds after the last, on `page` and saying
+    /// `status`: the shapes it painted.
+    fn moving_shell(moving: &mut Moving, after: f64, page: Page, status: Option<&Status>) -> Vec<egui::epaint::ClippedShape> {
+        let layout = layout(egui::vec2(1440.0, 900.0), true, false);
+        moving
+            .frame_with(after, Vec::new(), |ui| {
+                let (mut shown, mut page) = (true, page);
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, waiting: 0, status, back: None });
+            })
+            .1
+    }
+
+    /// The sidebar row of `page` at 1440 by 900.
+    fn page_row(page: Page) -> Rect {
+        let sidebar = layout(egui::vec2(1440.0, 900.0), true, false).sidebar;
+        page_rows(sidebar).into_iter().find(|(at, _)| *at == page).unwrap().1
+    }
+
+    /// The colour of the text `words` among `shapes`, when it is painted.
+    fn ink(shapes: &[egui::epaint::ClippedShape], words: &str) -> Option<Color32> {
+        shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == words => Some(text.fallback_color),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_chosen_pages_mark_glides_to_the_page_chosen_next() {
+        let selection = theme::palette(Mode::Light).selection;
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let mut moving = moving();
+        let (from, to) = (page_row(Page::Repositories), page_row(Page::Queue));
+        let mut marks = |after: f64, page: Page| filled(&moving_shell(&mut moving, after, page, None), selection);
+        marks(0.0, Page::Repositories);
+        assert_eq!(marks(0.0, Page::Repositories), [from]);
+        assert_eq!(marks(0.0, Page::Queue), [from], "the mark left at once");
+        let midway = marks(half, Page::Queue);
+        assert_eq!(midway.len(), 1, "{midway:?}");
+        assert!(from.top() < midway[0].top() && midway[0].top() < to.top(), "halfway: {midway:?}");
+        assert_eq!(marks(half, Page::Queue), [to], "not on the page after its time");
+        marks(0.1, Page::Queue);
+        assert!(!moving.repaint, "a mark at rest asks for no frame");
+    }
+
+    #[test]
+    fn a_new_status_fades_in_and_the_one_it_replaced_fades_out_where_it_was() {
+        let quiet = theme::palette(Mode::Light).quiet;
+        let half = f64::from(MOTION_TINT) / 2.0;
+        let said = |text: &str| Status { text: text.to_owned(), ..Status::default() };
+        let (old, new) = (said("Sorted by name."), said("Opened the folder."));
+        let mut moving = moving();
+        let inks = |moving: &mut Moving, after: f64, status: &Status| {
+            let shapes = moving_shell(moving, after, Page::Repositories, Some(status));
+            (ink(&shapes, &old.text), ink(&shapes, &new.text))
+        };
+        // The first message is there at once.
+        assert_eq!(inks(&mut moving, 0.0, &old), (Some(quiet), None));
+        assert_eq!(inks(&mut moving, 0.0, &old), (Some(quiet), None));
+        // Replaced: the new words are painted in the very frame, from clear; the old ones from a kept copy.
+        let (going, coming) = inks(&mut moving, 0.0, &new);
+        assert_eq!(going, Some(quiet), "the old words fade out from where they were");
+        assert!(coming.is_some_and(|coming| coming.a() < quiet.a()), "the new words fade in: {coming:?}");
+        let (going, coming) = inks(&mut moving, half, &new);
+        let (going, coming) = (going.unwrap(), coming.unwrap());
+        assert!(0 < going.a() && going.a() < quiet.a(), "halfway out: {going:?}");
+        assert!(0 < coming.a() && coming.a() < quiet.a(), "halfway in: {coming:?}");
+        assert_eq!(inks(&mut moving, half, &new), (None, Some(quiet)), "after its time the old words are gone and the new ones whole");
+        inks(&mut moving, 0.1, &new);
+        assert!(!moving.repaint, "a message at rest asks for no frame");
+        // With motion off a new message is whole at once and the old one gone.
+        motion::set_on(&moving.ctx, false);
+        assert_eq!(inks(&mut moving, 0.01, &old), (Some(quiet), None));
     }
 }

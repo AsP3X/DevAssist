@@ -18,15 +18,16 @@ use std::sync::Arc;
 use devassist_core::repos::forklines::ForkProgress;
 use devassist_core::repos::state::Repos;
 use devassist_core::task::job::{Item, ItemState, Job};
-use egui::{Color32, CornerRadius, FontFamily, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Context, CornerRadius, FontFamily, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::{Dialogs, Header, Parts, Plan, inset, main_id, rows};
 use crate::assets::{self, Icon};
+use crate::motion::{self, Ease};
 use crate::overlay::{self, Kind};
 use crate::theme::{
     BUTTON_HEIGHT, COUNT_GAP, COUNT_PAD, DIALOG_GAP, DIALOG_PAD, FETCH_WIDTH, HAIRLINE, HEADER_GAP, ICON, INSET_RADIUS, INTO_LINES, LINE_OPACITY,
-    OUTPUT_GAP, OUTPUT_LINE, OUTPUT_PAD, OUTPUT_ROWS, OUTPUT_TEXT, PAUSE_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST, PROGRESS_TRACK_OPACITY,
-    PROGRESS_WIDTH, Palette, TASK_BAR, TASK_HEIGHT, TASK_NAME, TASK_PAD, TASK_ROWS, TEXT,
+    MOTION_GLIDE, OUTPUT_GAP, OUTPUT_LINE, OUTPUT_PAD, OUTPUT_ROWS, OUTPUT_TEXT, PAUSE_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST,
+    PROGRESS_TRACK_OPACITY, PROGRESS_WIDTH, Palette, TASK_BAR, TASK_HEIGHT, TASK_NAME, TASK_PAD, TASK_ROWS, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -314,7 +315,7 @@ pub(super) fn show(ui: &mut Ui, header: &Header, places: Places, repos: &mut Rep
             whole_folder_on_hover(ui, header, places.header, &folder.display().to_string());
         }
         if let Some(rect) = places.count {
-            count(ui, rect, &fetch.progress, palette);
+            count(ui, rect, &fetch.progress, (repos.job_stamp(), running), palette);
         }
     }
     // A fetch of one repository's forks has no task list: its count stands there.
@@ -391,7 +392,7 @@ fn tasks(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dia
             let y = row.bottom() - HAIRLINE / 2.0;
             inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
         }
-        task(ui, &inset.painter, row, item, palette);
+        task(ui, &inset.painter, row, (item, run, index), palette);
     }
     picked
 }
@@ -409,8 +410,9 @@ fn row_corners(visible: Rect, rect: Rect) -> CornerRadius {
     }
 }
 
-/// Draws one task's row at `row`: its name, its bar (none while it waits) and its state in the core's words.
-fn task(ui: &Ui, painter: &Painter, row: Rect, item: &Item, palette: Palette) {
+/// Draws one task's row at `row`: its name, its bar (none while it waits; easing to its fill while it runs, named by
+/// the run `run` and its place `index`) and its state in the core's words.
+fn task(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), palette: Palette) {
     let y = row.center().y;
     let medium = font(TEXT, assets::medium_family());
     let regular = font(TEXT, FontFamily::Proportional);
@@ -418,7 +420,8 @@ fn task(ui: &Ui, painter: &Painter, row: Rect, item: &Item, palette: Palette) {
     painter.text(pos2(left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.name, &medium, TASK_NAME, ui), medium.clone(), palette.on_glass);
     let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
     if item.state != ItemState::Waiting {
-        draw_bar(painter, bar.min, TASK_BAR, item.bar_fill(), palette);
+        let fill = eased(ui.ctx(), Id::unique(("dialog-task-bar", run, index)), item.bar_fill(), item.state == ItemState::Running);
+        draw_bar(painter, bar.min, TASK_BAR, fill, palette);
     }
     let colour = match item.state {
         ItemState::Waiting => palette.quiet,
@@ -430,6 +433,37 @@ fn task(ui: &Ui, painter: &Painter, row: Rect, item: &Item, palette: Palette) {
     let state_left = bar.right() + TASK_PAD;
     let room = row.right() - TASK_PAD - state_left;
     painter.text(pos2(state_left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.short_state(), &words, room, ui), words, colour);
+}
+
+/// What a bar of the dialog kept of its fill between frames ([`eased`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rise {
+    /// The fill it was going to.
+    target: f32,
+    /// How many times its fill fell back: each fall starts a movement of its own, so it drops at once.
+    falls: u64,
+}
+
+/// The fill `share` of a bar named `id` as drawn: while `going` (its task or run goes on), a fill that grows eases
+/// to it over [`MOTION_GLIDE`] (eased out) from where it was; a fill that falls back (the steps start over) is there
+/// at once, so the bar never runs backwards. Once it has ended (not `going`), with motion off, on first sight and at
+/// rest it is `share` exactly: a bar is full in the frame its run ends. `None` (not known) stays `None`. Name each
+/// bar by its run (`Repos::job_stamp`), so a new run starts afresh.
+fn eased(ctx: &Context, id: Id, share: Option<f64>, going: bool) -> Option<f64> {
+    let share = share?;
+    if !going {
+        return Some(share);
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "a share between 0 and 1, which f32 holds")]
+    let target = share.clamp(0.0, 1.0) as f32;
+    let kept = ctx.data(|data| data.get_temp::<Rise>(id));
+    let falls = kept.map_or(0, |kept| if target < kept.target { kept.falls.wrapping_add(1) } else { kept.falls });
+    let now = Rise { target, falls };
+    if kept != Some(now) {
+        ctx.data_mut(|data| data.insert_temp(id, now));
+    }
+    let drawn = motion::value(ctx, id.with(falls), target, MOTION_GLIDE, Ease::Out);
+    Some(if drawn.to_bits() == target.to_bits() { share } else { f64::from(drawn) })
 }
 
 /// Draws one of the dialog's bars from `at`, `width` long: its track and, when it is known, `share` of it filled, at
@@ -450,14 +484,16 @@ fn draw_bar(painter: &Painter, at: Pos2, width: f32, share: Option<f64>, palette
 
 /// Draws the count of a fetch of forks in the box at `rect`: its words, its bar filled as far as the forks are, and,
 /// while the fetch pauses, the pause icon and the core's sentence, wrapped when it does not fit.
-fn count(ui: &Ui, rect: Rect, progress: &ForkProgress, palette: Palette) {
+/// The bar eases while the run `run` goes on (`going`, [`eased`]).
+fn count(ui: &Ui, rect: Rect, progress: &ForkProgress, (run, going): (u64, bool), palette: Palette) {
     let inset = inset(ui, rect, palette);
     let inner = rect.shrink(COUNT_PAD);
     let words = count_galley(&inset.painter, progress, inner.width());
     let bar = pos2(inner.left(), inner.top() + words.size().y + COUNT_GAP);
     inset.painter.galley(inner.min, words, palette.on_glass);
     let share = if progress.total == 0 { 0.0 } else { f64::from(progress.done) / f64::from(progress.total) };
-    draw_bar(&inset.painter, bar, inner.width(), Some(share), palette);
+    let share = eased(ui.ctx(), Id::unique(("dialog-count-bar", run)), Some(share), going);
+    draw_bar(&inset.painter, bar, inner.width(), share, palette);
     if let Some(pause) = &progress.pause {
         let top = bar.y + PROGRESS_HEIGHT + COUNT_GAP;
         let said = pause_galley(&inset.painter, pause, inner.width());
@@ -1227,5 +1263,42 @@ mod tests {
         window.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
         assert!(window.repos().mode == CoreMode::List);
         assert!(window.repaint, "the frame that hid it asks for the next at once");
+    }
+    #[test]
+    fn a_bar_eases_up_as_its_steps_advance_drops_at_once_and_is_its_fill_once_its_run_ends() {
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let mut moving = crate::widgets::tests::moving();
+        let run = |stamp: u64| Id::unique(("test-bar", stamp));
+        let mut fill = |after: f64, id: Id, share: Option<f64>, going: bool| moving.frame(after, |ui| eased(ui.ctx(), id, share, going));
+        // First sight: its fill at once.
+        assert_eq!(fill(0.0, run(1), Some(0.25), true), Some(0.25));
+        // A step on (Steps 1 of 4 to 2 of 4): where it was, halfway on its way, then the new fill exactly.
+        assert_eq!(fill(0.0, run(1), Some(0.5), true), Some(0.25));
+        let midway = fill(half, run(1), Some(0.5), true).unwrap();
+        assert!(0.25 < midway && midway < 0.5, "{midway}");
+        assert_eq!(fill(half, run(1), Some(0.5), true), Some(0.5));
+        // On its way to more, it never goes back below where it is.
+        assert_eq!(fill(0.0, run(1), Some(0.75), true), Some(0.5));
+        let mut last = 0.5;
+        for _ in 0..5 {
+            let now = fill(f64::from(MOTION_GLIDE) / 6.0, run(1), Some(0.75), true).unwrap();
+            assert!(now >= last, "{now} after {last}");
+            last = now;
+        }
+        // Steps that start over (0 of 3): there at once, not running back.
+        assert_eq!(fill(half, run(1), Some(0.0), true), Some(0.0));
+        assert_eq!(fill(0.01, run(1), Some(0.0), true), Some(0.0));
+        // Midway to more, the run ends: the bar is its last fill in that very frame.
+        fill(0.01, run(1), Some(0.5), true);
+        assert_eq!(fill(0.01, run(1), Some(1.0), false), Some(1.0), "full in the frame the run ended");
+        // A new run starts afresh: its first fill at once.
+        assert_eq!(fill(0.01, run(2), Some(0.1), true), Some(0.1));
+        assert_eq!(fill(0.01, run(2), None, true), None, "a fill not known stays not known");
+        fill(0.3, run(2), Some(0.1), true);
+        fill(0.1, run(2), Some(0.1), true);
+        assert!(!moving.repaint, "a bar at rest asks for no frame");
+        // With motion off a new fill is there at once.
+        crate::motion::set_on(&moving.ctx, false);
+        assert_eq!(moving.frame(0.01, |ui| eased(ui.ctx(), run(2), Some(0.9), true)), Some(0.9));
     }
 }

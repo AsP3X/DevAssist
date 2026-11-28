@@ -27,7 +27,7 @@ use crate::columns::{self, ForkColumns, Span};
 use crate::repos_screen::{self, Fit, Top};
 use crate::repos_view::Status;
 use crate::shell::{self, Layout, Wants};
-use crate::table::{self, Fill};
+use crate::table::{self, Fill, Highlight};
 use crate::theme::{
     self, BAR_GAP, CELL_ICON_GAP, FIELD_MIN_WIDTH, FIELD_WIDTH, FORKS_EMPTY_GAP, HOVER_OPACITY, ICON, ICON_SMALL, Mode, PAGE_ROWS, PANEL_TEXT_INSET,
     Palette, RADIUS_PANEL, ROW_BUTTON, ROW_BUTTON_RADIUS, ROW_HEIGHT, RULE_LABEL_GAP, TEXT, TITLE_LEAST, TOOLBAR_GAP,
@@ -852,7 +852,12 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
     draw_head(ui, table::head_rect(panel), plan, palette);
     ui.set_clip_rect(body.intersect(outer_clip));
     let mut on_row = false;
-    for (index, place) in table::placed(body, &heights, screen.scroll) {
+    let placed = table::placed(body, &heights, screen.scroll);
+    let keys: Vec<Id> = plan.rows.iter().map(|row| Id::unique(&row.owner)).collect();
+    // The forks of another repository are another list: the highlight starts afresh there.
+    let bar = Highlight { id: ui.scope_id().with("forks-highlight"), list: Id::unique(&plan.repo), colour: theme::selected_fill(mode) };
+    let gliding = bar.glides(ui.painter(), (panel, body, screen.scroll), (&heights, &placed), &keys, plan.rows.iter().position(|row| row.chosen));
+    for (index, place) in placed {
         let row = &plan.rows[index];
         let shown = place.intersect(body);
         let id = ui.scope_id().with(("fork-row", &row.owner));
@@ -861,6 +866,8 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
         let hovered = !row.chosen && ui.rect_contains_pointer(shown);
         // Named by the fork's owner, so the tints stay with the fork as the rows are filtered or sorted.
         let fill = widgets::tint(ui.ctx(), id.with("chosen"), row.chosen, Color32::TRANSPARENT, theme::selected_fill(mode));
+        // While the highlight glides, its bar is painted by itself.
+        let fill = if gliding { Color32::TRANSPARENT } else { fill };
         let under_line = index + 1 < plan.rows.len();
         let hover = table::hover_tint(ui.ctx(), id, hovered, palette);
         table::draw_fill(ui.painter(), &Fill { row: place, shown, panel, under_line, hover }, &[fill], palette);
@@ -990,7 +997,7 @@ fn draw_row(ui: &Ui, place: Rect, shown: Rect, c: &ForkColumns, row: &Row, palet
         }
     }
     let y = place.center().y;
-    table::draw_forward(ui.painter(), at(c.ahead), y, columns::forward(row.ahead, c.room), c.room, palette);
+    table::draw_forward(ui.painter(), at(c.ahead), y, columns::forward(row.ahead, c.room), c.room, palette, id.with("ahead-bar"));
     let words_left = at(c.ahead) + columns::rule_length(c.room) + RULE_LABEL_GAP;
     draw_cell(ui, place, shown, words_left, &row.ahead_words, place.left() + c.ahead.right() - words_left, palette, id.with("ahead"));
     let mut left = at(c.state);
@@ -1070,7 +1077,8 @@ pub(crate) mod tests {
     use crate::dialogs::{self, Dialogs};
     use crate::session::Session;
     use crate::shell::{self, Page, Shown};
-    use crate::widgets::tests::context;
+    use crate::theme::MOTION_GLIDE;
+    use crate::widgets::tests::{Moving, context, filled, moving};
 
     fn sheet() -> Sheet {
         Sheet { texture: TextureId::User(0), uv: Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), edge: Stroke::NONE }
@@ -2553,5 +2561,49 @@ pub(crate) mod tests {
         assert_eq!(win.repos().list_filter, "");
         win.letter('s');
         assert_eq!(win.repos().list_filter, "", "s on the table sorts, and types nowhere");
+    }
+    /// One frame of the forks screen of `repos` in the design's window with motion on, `after` seconds after the
+    /// last: the highlight's fills it paints.
+    fn highlight_bars(moving: &mut Moving, after: f64, repos: &Repos, screen: &mut Screen) -> Vec<Rect> {
+        let layout = layout_at([1440.0, 900.0]);
+        let shapes = moving
+            .frame_with(after, Vec::new(), |ui| {
+                let plan = plan(view(repos), &layout, ui.painter());
+                show(ui, &layout, &plan, Some(&sheet()), Mode::Light, screen, true);
+            })
+            .1;
+        filled(&shapes, theme::selected_fill(Mode::Light))
+    }
+
+    /// The part in view of the row of `owner` in the forks of `repos`, unscrolled.
+    fn shown_row(repos: &Repos, owner: &str) -> Rect {
+        let plan = plan_at(&context(), repos, [1440.0, 900.0]);
+        row_rect(&plan, 0.0, owner).unwrap().intersect(table::body_rect(plan.panel))
+    }
+
+    #[test]
+    fn the_forks_highlight_glides_two_rows_down_and_a_filter_puts_it_on_its_row_at_once() {
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let mut repos = many(30);
+        let mut screen = Screen::default();
+        let mut moving = moving();
+        highlight_bars(&mut moving, 0.0, &repos, &mut screen);
+        let first = shown_row(&repos, "owner-000");
+        assert_eq!(highlight_bars(&mut moving, 0.0, &repos, &mut screen), [first]);
+        repos.move_fork(2);
+        let third = shown_row(&repos, "owner-002");
+        assert_eq!(highlight_bars(&mut moving, 0.0, &repos, &mut screen), [first], "the bar left at once");
+        let midway = highlight_bars(&mut moving, half, &repos, &mut screen);
+        assert_eq!(midway.len(), 1, "{midway:?}");
+        assert!(first.top() < midway[0].top() && midway[0].top() < third.top(), "halfway: {midway:?}");
+        assert_eq!(highlight_bars(&mut moving, half, &repos, &mut screen), [third], "not on the row after its time");
+        // Filtered, the highlighted fork comes up to the first row: its bar is on its row at once.
+        apply(Command::Filter("2".to_owned()), &mut repos);
+        assert_eq!(view(&repos).chosen().unwrap().owner, "owner-002");
+        let filtered = shown_row(&repos, "owner-002");
+        assert_eq!(filtered, first, "the filter moved the row up");
+        for after in [0.0, half] {
+            assert_eq!(highlight_bars(&mut moving, after, &repos, &mut screen), [filtered], "{after} s after the filter");
+        }
     }
 }

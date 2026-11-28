@@ -307,12 +307,30 @@ pub fn segments(ui: &mut Ui, rect: Rect, segments: &[Segment<'_>], palette: Pale
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let (words_face, count_face) = segment_faces();
     let mut pressed = None;
-    for (index, (segment, place)) in segments.iter().zip(segment_rects(&painter, rect, segments)).enumerate() {
+    let places = segment_rects(&painter, rect, segments);
+    // The chosen segment's pill glides from the segment chosen before; on its way it is painted by itself, under the
+    // segments' words, and no segment paints its own.
+    let pill = ui.scope_id().with(("segments-pill", rect.min.x.to_bits()));
+    let gliding = segments.iter().position(|segment| segment.chosen).is_some_and(|chosen| {
+        let at = |key: Id| (0..places.len()).find(|&index| Id::unique(index) == key).map(|index| places[index]);
+        let drawn = glide(ui.ctx(), pill, pill, Id::unique(chosen), places[chosen], at);
+        let gliding = drawn != places[chosen];
+        if gliding {
+            painter.rect_filled(drawn, ACTION_HEIGHT / 2.0, palette.selection);
+        }
+        gliding
+    });
+    for (index, (segment, place)) in segments.iter().zip(places).enumerate() {
         let response = ui.interact(place, ui.scope_id().with(("segment", rect.min.x.to_bits(), index)), Sense::CLICK);
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, segment.chosen, format!("{} {}", segment.words, segment.count)));
         let hover = hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
         let chosen = response.id.with("chosen");
         let fill = tint(ui.ctx(), chosen, segment.chosen, hover, palette.selection);
+        let fill = match (gliding, segment.chosen) {
+            (false, _) => fill,
+            (true, true) => Color32::TRANSPARENT,
+            (true, false) => hover,
+        };
         painter.rect_filled(place, ACTION_HEIGHT / 2.0, fill);
         // Held down, its words and count sink; its fill stays.
         let down = press_sink(&response);
@@ -900,12 +918,66 @@ pub fn fill_unless_clear(painter: &Painter, rect: Rect, radius: f32, fill: Color
     }
 }
 
+// While a mark glides it is painted by itself and the items' own tints of it are hidden: they must have arrived when
+// it does, or the item it came to would fade in a second time.
+const _: () = assert!(MOTION_TINT <= theme::MOTION_GLIDE, "a tint must settle within a glide");
+
+/// What a gliding mark ([`glide`]) kept from the pass that last drew it.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    /// The list it was drawn in.
+    list: Id,
+    /// The item it marked.
+    key: Id,
+    /// That item's place.
+    target: Rect,
+    /// Where its glide to `target` started (`target` once it has arrived).
+    from: Rect,
+    /// Where it was drawn.
+    drawn: Rect,
+    /// The pass it was drawn in.
+    pass: u64,
+    /// Its glides so far: each one is a movement of its own.
+    glides: u64,
+}
+
+/// Where to paint the mark `id` that marks one item of a list (the highlighted row, the chosen segment or page):
+/// the item `key` of the list `list`, whose place this pass is `target`. The mark glides over [`theme::MOTION_GLIDE`]
+/// (eased out) from where it was to `target` only when it moves to another item of the same list and the item it
+/// was on is still where it was in the last pass (`place_of` gives an item's place this pass, `None` for one not
+/// shown); also when it was drawn in the pass before. In every other case (the list was filtered, sorted, folded,
+/// scrolled or replaced, the mark's item moved, the mark was not drawn) it is at `target` at once. Gives exactly
+/// `target` at rest and with motion off; anything else is a mark on its way, to be painted by itself. Places are in
+/// a frame that is the list's own (a table's rows unscrolled), so a scroll moves no place.
+pub(crate) fn glide(ctx: &Context, id: Id, list: Id, key: Id, target: Rect, place_of: impl FnOnce(Id) -> Option<Rect>) -> Rect {
+    let pass = ctx.cumulative_pass_nr();
+    let kept = ctx.data(|data| data.get_temp::<Mark>(id));
+    let (from, glides) = match kept {
+        Some(mark) if mark.pass.saturating_add(1) == pass && mark.list == list => {
+            if mark.key != key && place_of(mark.key) == Some(mark.target) {
+                (mark.drawn, mark.glides.wrapping_add(1))
+            } else if mark.key == key && mark.target == target {
+                (mark.from, mark.glides)
+            } else {
+                (target, mark.glides.wrapping_add(1))
+            }
+        }
+        Some(mark) => (target, mark.glides.wrapping_add(1)),
+        None => (target, 0),
+    };
+    let share = if from == target { 1.0 } else { motion::flag_from(ctx, id.with(("glide", glides)), true, false, theme::MOTION_GLIDE, Ease::Out) };
+    let (from, drawn) =
+        if share >= 1.0 { (target, target) } else { (from, Rect::from_min_max(from.min.lerp(target.min, share), from.max.lerp(target.max, share))) };
+    ctx.data_mut(|data| data.insert_temp(id, Mark { list, key, target, from, drawn, pass, glides }));
+    drawn
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use egui::{Context, FullOutput, RawInput, Rect, vec2};
 
     use super::*;
-    use crate::theme::{self, Mode, TEXT};
+    use crate::theme::{self, MOTION_GLIDE, Mode, TEXT};
 
     /// A context with the window's faces installed, and motion off: every movement is at its end in its first frame
     /// and asks for no frame, so a test sees what a still window draws.
@@ -1103,6 +1175,78 @@ pub(crate) mod tests {
         let midway = fill(half, Vec::new());
         assert!(strictly_between(Color32::TRANSPARENT, hover, midway), "halfway in: {midway:?}");
         assert_eq!(fill(half, Vec::new()), hover);
+    }
+
+    /// The rectangles of the shapes among `shapes` filled with `fill`.
+    pub(crate) fn filled(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> Vec<Rect> {
+        shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(drawn) if drawn.fill == fill => Some(drawn.rect),
+                egui::Shape::Path(path) if path.fill == fill => Some(Rect::from_points(&path.points)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_chosen_segments_pill_glides_to_the_segment_chosen_next() {
+        let palette = theme::palette(Mode::Light);
+        let rect = Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 36.0));
+        let chose =
+            |second: bool| [Segment { words: "All", count: "13", chosen: !second }, Segment { words: "With changes", count: "6", chosen: second }];
+        let places = with_ui(|ui| segment_rects(ui.painter(), rect, &chose(false)));
+        let mut moving = moving();
+        let pills = |moving: &mut Moving, after: f64, second: bool| {
+            filled(&moving.frame_with(after, Vec::new(), |ui| segments(ui, rect, &chose(second), palette)).1, palette.selection)
+        };
+        assert_eq!(pills(&mut moving, 0.0, false), [places[0]]);
+        assert_eq!(pills(&mut moving, 0.0, false), [places[0]]);
+        // Chosen: the pill starts where it was, is on its way halfway through the glide, and at the segment after it.
+        assert_eq!(pills(&mut moving, 0.0, true), [places[0]], "the pill left at once");
+        let midway = pills(&mut moving, f64::from(MOTION_GLIDE) / 2.0, true);
+        assert_eq!(midway.len(), 1, "{midway:?}");
+        assert!(places[0].left() < midway[0].left() && midway[0].left() < places[1].left(), "{midway:?}");
+        assert!(places[0].width() < midway[0].width() && midway[0].width() < places[1].width(), "{midway:?}");
+        assert_eq!(pills(&mut moving, f64::from(MOTION_GLIDE) / 2.0, true), [places[1]], "the pill is not at the chosen segment after its time");
+        pills(&mut moving, 0.1, true);
+        assert!(!moving.repaint, "a pill at rest asks for no frame");
+        // With motion off it is at the chosen segment at once.
+        motion::set_on(&moving.ctx, false);
+        assert_eq!(pills(&mut moving, 0.01, false), [places[0]]);
+    }
+
+    #[test]
+    fn a_mark_glides_only_between_two_items_in_view_of_one_list_and_is_elsewhere_at_once() {
+        let mut moving = moving();
+        let (mark, list) = (Id::unique("test-mark"), Id::unique("test-list"));
+        let row = |index: u8| Rect::from_min_size(pos2(0.0, 40.0 * f32::from(index)), vec2(200.0, 40.0));
+        let all = |key: Id| (0..10u8).find(|&at| Id::unique(at) == key).map(row);
+        let mut at = |after: f64, list: Id, index: u8| moving.frame(after, |ui| glide(ui.ctx(), mark, list, Id::unique(index), row(index), all));
+        assert_eq!(at(0.0, list, 1), row(1), "on first sight it is at its item");
+        // To another item: on its way, then there.
+        assert_eq!(at(0.0, list, 3), row(1));
+        let midway = at(f64::from(MOTION_GLIDE) / 2.0, list, 3);
+        assert!(row(1).top() < midway.top() && midway.top() < row(3).top(), "{midway:?}");
+        // Turned midway, it glides on from where it is.
+        let turned = at(0.0, list, 0);
+        assert_eq!(turned, midway, "{turned:?}");
+        let back = at(f64::from(MOTION_GLIDE) / 2.0, list, 0);
+        assert!(row(0).top() < back.top() && back.top() < midway.top(), "{back:?}");
+        assert_eq!(at(f64::from(MOTION_GLIDE), list, 0), row(0));
+        // Another list: there at once.
+        assert_eq!(at(0.01, Id::unique("another-list"), 5), row(5));
+        // A pass it was not drawn in: there at once.
+        moving.frame(0.01, |_| ());
+        let mut at = |after: f64, index: u8| moving.frame(after, |ui| glide(ui.ctx(), mark, list, Id::unique(index), row(index), all));
+        assert_eq!(at(0.01, 7), row(7));
+        // The item it was on is not where it was (the list moved): there at once.
+        let shifted = |key: Id| (0..10u8).find(|&at| Id::unique(at) == key).map(|at| row(at).translate(vec2(0.0, 5.0)));
+        assert_eq!(moving.frame(0.01, |ui| glide(ui.ctx(), mark, list, Id::unique(2u8), row(2), shifted)), row(2));
+        // The item it was on is out of view: there at once.
+        assert_eq!(moving.frame(0.01, |ui| glide(ui.ctx(), mark, list, Id::unique(4u8), row(4), |_| None)), row(4));
+        moving.frame(0.01, |ui| glide(ui.ctx(), mark, list, Id::unique(4u8), row(4), |_| None));
+        assert!(!moving.repaint);
     }
 
     #[test]

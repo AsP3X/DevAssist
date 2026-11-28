@@ -14,12 +14,14 @@ use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::columns::{self, Columns, Span};
 use crate::frost;
+use crate::motion::{self, Ease};
 use crate::repos_view::{Changes, GroupLine, Line, Origin, Pulls, RepoLine, Tone};
 use crate::theme::{
     self, CELL_ICON_GAP, DOTS_HEIGHT, DOTS_RADIUS, GROUP_FILL_OPACITY, GROUP_HEIGHT, GROUP_ROW_GAP, HAIRLINE, HEAD_FILL_OPACITY, HEAD_HEIGHT,
-    HOVER_OPACITY, ICON, ICON_SMALL, LINE_OPACITY, Mode, NAME_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST, PROGRESS_TRACK_OPACITY, PULL_GAP,
-    PULL_ICON_GAP, Palette, RADIUS_PANEL, ROW_HEIGHT, ROW_PAD_RIGHT, RULE_BAR, RULE_BAR_TOP, RULE_BREAK_END, RULE_BREAK_GAP, RULE_FIFTH_OPACITY,
-    RULE_HEIGHT, RULE_LABEL_GAP, RULE_LEGEND_GAP, RULE_TICK, RULE_TICK_FIFTH, RULE_TICK_OPACITY, RULE_WIDTH, RULE_ZERO_WIDTH, TEXT, TEXT_SMALL,
+    HOVER_OPACITY, ICON, ICON_SMALL, LINE_OPACITY, MOTION_GLIDE, Mode, NAME_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST, PROGRESS_TRACK_OPACITY,
+    PULL_GAP, PULL_ICON_GAP, Palette, RADIUS_PANEL, ROW_HEIGHT, ROW_PAD_RIGHT, RULE_BAR, RULE_BAR_TOP, RULE_BREAK_END, RULE_BREAK_GAP,
+    RULE_FIFTH_OPACITY, RULE_HEIGHT, RULE_LABEL_GAP, RULE_LEGEND_GAP, RULE_TICK, RULE_TICK_FIFTH, RULE_TICK_OPACITY, RULE_WIDTH, RULE_ZERO_WIDTH,
+    TEXT, TEXT_SMALL,
 };
 use crate::widgets::{self, Tick, draw_icon, font};
 
@@ -140,7 +142,11 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
     // The lines are clipped to the body, and their fills and lines also to the panel's round corners.
     ui.set_clip_rect(body.intersect(outer_clip));
     let ctx = ui.ctx().clone();
-    for (index, row) in placed(body, &heights, *scroll) {
+    let rows = placed(body, &heights, *scroll);
+    let keys: Vec<Id> = lines.iter().map(line_key).collect();
+    let bar = Highlight { id: ui.scope_id().with("table-highlight"), list: Id::unique("table-lines"), colour: palette.selection };
+    let gliding = bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, lines.iter().position(line_chosen));
+    for (index, row) in rows {
         let shown = row.intersect(body);
         let hovered = ui.rect_contains_pointer(shown) && takes_hover(&lines[index]);
         // A line's tints are named by its key, so they stay with it as the lines are filtered, sorted or folded.
@@ -150,6 +156,8 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
                 let response = ui.interact(shown, ui.scope_id().with(("table-group", &group.key)), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.name));
                 let highlight = widgets::tint(ui.ctx(), response.id.with("chosen"), group.chosen, Color32::TRANSPARENT, palette.selection);
+                // While the highlight glides, its bar is painted by itself.
+                let highlight = if gliding { Color32::TRANSPARENT } else { highlight };
                 draw_fill(ui.painter(), &fill(response.id), &[soft(palette, GROUP_FILL_OPACITY), highlight], palette);
                 draw_group(ui, row, &columns, group, palette);
                 if response.clicked() {
@@ -159,8 +167,8 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
             Line::Repo(repo) => {
                 let response = ui.interact(shown, ui.scope_id().with(("table-row", &repo.key)), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::labeled(Role::Row, true, &repo.name));
-                draw_fill(ui.painter(), &fill(response.id), &[repo_fill(&ctx, response.id, repo, palette, mode)], palette);
-                draw_repo(ui, row, &columns, repo, palette);
+                draw_fill(ui.painter(), &fill(response.id), &[repo_fill(&ctx, response.id, repo, (palette, mode), gliding)], palette);
+                draw_repo(ui, row, &columns, repo, palette, response.id);
                 let tick = if repo.ticked { Tick::On } else { Tick::Off };
                 // Placed on the whole row, so the box keeps to the row's centre line; the clip keeps its press to the
                 // part shown.
@@ -271,10 +279,75 @@ fn cell(row: Rect, span: Span) -> Rect {
 
 /// A repository row's fill: the ticked rows filled as the drawing fills them, the highlighted one (the keyboard's
 /// place) in the selection colour; a row that is both shows the ticked fill. Each fades in and out
-/// ([`widgets::tint`]) under the ids of the row's `id`.
-fn repo_fill(ctx: &Context, id: Id, repo: &RepoLine, palette: Palette, mode: Mode) -> Color32 {
+/// ([`widgets::tint`]) under the ids of the row's `id`. While the highlight glides (`gliding`) its bar is painted by
+/// itself ([`Highlight::glides`]), and no row has the selection's fill.
+fn repo_fill(ctx: &Context, id: Id, repo: &RepoLine, (palette, mode): (Palette, Mode), gliding: bool) -> Color32 {
     let chosen = widgets::tint(ctx, id.with("chosen"), repo.chosen, Color32::TRANSPARENT, palette.selection);
+    let chosen = if gliding { Color32::TRANSPARENT } else { chosen };
     widgets::tint(ctx, id.with("ticked"), repo.ticked, chosen, theme::selected_fill(mode))
+}
+
+/// The key a line's tints and the highlight know it by.
+fn line_key(line: &Line) -> Id {
+    match line {
+        Line::Group(group) => Id::unique(("table-group", &group.key)),
+        Line::Repo(repo) => Id::unique(("table-row", &repo.key)),
+    }
+}
+
+/// Whether a line is the highlighted one.
+fn line_chosen(line: &Line) -> bool {
+    match line {
+        Line::Group(group) => group.chosen,
+        Line::Repo(repo) => repo.chosen,
+    }
+}
+
+/// The bar behind a table's highlighted row, as it glides from one row to another: the mark `id` of the rows of the
+/// list `list` (the forks of one repository, say), painted in `colour`.
+pub(crate) struct Highlight {
+    /// The mark's name.
+    pub(crate) id: Id,
+    /// The list whose rows it marks: in another list it starts afresh.
+    pub(crate) list: Id,
+    /// Its fill.
+    pub(crate) colour: Color32,
+}
+
+impl Highlight {
+    /// The bar of the row at `chosen` among the rows of `heights` (`keys` naming them), on the panel at `panel` whose
+    /// rows have the room `body` and are moved up by `scroll`; `placed` are the rows in view ([`placed`]). It glides
+    /// ([`widgets::glide`]) from the row highlighted before when the highlight moved to another row and both are in
+    /// view, the one before where it was; while it does, it is painted here, cut to the body and the panel's round
+    /// corners, and this says so: the rows then paint no highlight of their own. At rest (also when the rows moved
+    /// for another reason: filtered, sorted, folded, scrolled or replaced) nothing is painted here, and the row's own
+    /// fill is the bar, as without motion. The rows' places and presses never move.
+    pub(crate) fn glides(
+        &self,
+        painter: &Painter,
+        (panel, body, scroll): (Rect, Rect, f32),
+        (heights, placed): (&[f32], &[(usize, Rect)]),
+        keys: &[Id],
+        chosen: Option<usize>,
+    ) -> bool {
+        let Some(chosen) = chosen.filter(|chosen| placed.iter().any(|(index, _)| index == chosen)) else { return false };
+        // Each row's place unscrolled: a scroll moves none.
+        let mut tops = Vec::with_capacity(heights.len());
+        let mut top = 0.0;
+        for height in heights {
+            tops.push(top);
+            top += height;
+        }
+        let place = |index: usize| Rect::from_min_max(pos2(body.left(), tops[index]), pos2(body.right(), tops[index] + heights[index]));
+        let in_view = |key: Id| placed.iter().find(|(index, _)| keys[*index] == key).map(|(index, _)| place(*index));
+        let target = place(chosen);
+        let drawn = widgets::glide(painter.ctx(), self.id, self.list, keys[chosen], target, in_view);
+        if drawn == target {
+            return false;
+        }
+        fill_inside(painter, drawn.translate(vec2(0.0, body.top() - scroll)).intersect(body), panel, self.colour);
+        true
+    }
 }
 
 /// The hover's tint over the line of `id`: the hover's fill while `hovered`, fading in and out.
@@ -443,8 +516,8 @@ fn draw_text(painter: &Painter, x: f32, y: f32, text: String, medium: bool, colo
     painter.text(pos2(x, y), Align2::LEFT_CENTER, text, font(TEXT, family), colour).right()
 }
 
-/// Paints a repository's cells (its checkbox is drawn by the caller).
-fn draw_repo(ui: &Ui, row: Rect, columns: &Columns, repo: &RepoLine, palette: Palette) {
+/// Paints a repository's cells (its checkbox is drawn by the caller); `id` is its row's, which names its bars.
+fn draw_repo(ui: &Ui, row: Rect, columns: &Columns, repo: &RepoLine, palette: Palette, id: Id) {
     let painter = ui.painter();
     let y = row.center().y;
     let medium = font(TEXT, assets::medium_family());
@@ -479,7 +552,7 @@ fn draw_repo(ui: &Ui, row: Rect, columns: &Columns, repo: &RepoLine, palette: Pa
         let clipped = painter.with_clip_rect(cell(row, span).intersect(painter.clip_rect()));
         draw_pulls(&clipped, row.left() + span.left, y, repo.pulls, palette);
     }
-    draw_origin(ui, cell(row, columns.origin), &repo.origin, palette);
+    draw_origin(ui, cell(row, columns.origin), &repo.origin, palette, id);
 }
 
 /// What a screen reader says for a row's menu button.
@@ -549,8 +622,8 @@ fn draw_pulls(painter: &Painter, left: f32, y: f32, pulls: Pulls, palette: Palet
     }
 }
 
-/// Paints how the repository stands to its remote in its cell.
-fn draw_origin(ui: &Ui, cell: Rect, origin: &Origin, palette: Palette) {
+/// Paints how the repository stands to its remote in its cell; `id` is its row's.
+fn draw_origin(ui: &Ui, cell: Rect, origin: &Origin, palette: Palette, id: Id) {
     let painter = ui.painter();
     let y = cell.center().y;
     let regular = font(TEXT, FontFamily::Proportional);
@@ -573,7 +646,7 @@ fn draw_origin(ui: &Ui, cell: Rect, origin: &Origin, palette: Palette) {
             draw_text(painter, left, y, widgets::ellipsis(reason, &regular, cell.right() - left, ui), false, palette.danger);
         }
         Origin::Measured { behind, ahead, text, tone } => {
-            draw_rule(painter, cell.left(), y, *behind, *ahead, palette);
+            draw_rule(painter, cell.left(), y, (*behind, *ahead), palette, id);
             let (colour, medium) = match tone {
                 Tone::Quiet => (palette.quiet, false),
                 Tone::Plain => (palette.on_glass, true),
@@ -586,13 +659,17 @@ fn draw_origin(ui: &Ui, cell: Rect, origin: &Origin, palette: Palette) {
 }
 
 /// Paints the rule from `left`, centred on `y`: its ticks, its zero line, and the bars of the commits behind (in
-/// the warning colour) and ahead.
-fn draw_rule(painter: &Painter, left: f32, y: f32, behind: u32, ahead: u32, palette: Palette) {
+/// the warning colour) and ahead, each growing to a new count ([`grown`]) under the ids of the row's `id`.
+fn draw_rule(painter: &Painter, left: f32, y: f32, (behind, ahead): (u32, u32), palette: Palette, id: Id) {
     let top = y - RULE_HEIGHT / 2.0;
     draw_scale(painter, left, top, &columns::ticks(), palette);
     let rule = columns::rule(behind, ahead);
     draw_mark(painter, left + rule.zero, top, palette);
-    let bars = [(rule.behind, rule.behind_over, true, palette.warning), (rule.ahead, rule.ahead_over, false, palette.on_glass)];
+    let ctx = painter.ctx();
+    let bars = [
+        (grown(ctx, id.with("behind"), rule.behind, rule.zero, true), rule.behind_over, true, palette.warning),
+        (grown(ctx, id.with("ahead"), rule.ahead, rule.zero + RULE_ZERO_WIDTH, false), rule.ahead_over, false, palette.on_glass),
+    ];
     for (bar, over, outer_left, colour) in bars {
         if let Some(bar) = bar {
             draw_bar(painter, left, top, bar, over, outer_left, colour);
@@ -601,14 +678,28 @@ fn draw_rule(painter: &Painter, left: f32, y: f32, behind: u32, ahead: u32, pale
 }
 
 /// Paints the forks table's rule from `left`, centred on `y`: the ticks of its `room` commits, the origin mark at its
-/// left edge and the bar of `forward` to the right of it, broken past its room. The same pieces as the table's rule.
-pub(crate) fn draw_forward(painter: &Painter, left: f32, y: f32, forward: columns::Forward, room: u32, palette: Palette) {
+/// left edge and the bar of `forward` to the right of it, broken past its room, growing to a new count ([`grown`])
+/// under the id `id`. The same pieces as the table's rule.
+pub(crate) fn draw_forward(painter: &Painter, left: f32, y: f32, forward: columns::Forward, room: u32, palette: Palette, id: Id) {
     let top = y - RULE_HEIGHT / 2.0;
     draw_scale(painter, left, top, &columns::scale(room), palette);
     draw_mark(painter, left, top, palette);
-    if let Some(bar) = forward.bar {
+    if let Some(bar) = grown(painter.ctx(), id, forward.bar, RULE_ZERO_WIDTH, false) {
         draw_bar(painter, left, top, bar, forward.over, false, palette.on_glass);
     }
+}
+
+/// A rule's bar `bar` (its left edge and width from the rule's left edge; `None` for none) as it grows or shrinks to a
+/// new count, named `id`: over [`MOTION_GLIDE`] (eased out) from the width it had, its fixed end at `anchor` (its
+/// right end when `outer_left`, the behind bar's, which grows to the left; else its left end). On first sight (a row
+/// that comes into view, say) and with motion off it is `bar` at once, and at rest `bar` exactly.
+fn grown(ctx: &Context, id: Id, bar: Option<(f32, f32)>, anchor: f32, outer_left: bool) -> Option<(f32, f32)> {
+    let target = bar.map_or(0.0, |(_, width)| width);
+    let width = motion::value(ctx, id, target, MOTION_GLIDE, Ease::Out);
+    if width.to_bits() == target.to_bits() {
+        return bar;
+    }
+    (width > 0.0).then_some(if outer_left { (anchor - width, width) } else { (anchor, width) })
 }
 
 /// Paints the ticks of a rule whose left edge is `left` and top `top`: each at its place of `ticks`, the fifths
@@ -647,7 +738,7 @@ mod tests {
     use crate::picture;
     use crate::repos_view::{self, RepoLine};
     use crate::theme::Surface;
-    use crate::widgets::tests::context;
+    use crate::widgets::tests::{Moving, context, filled, moving};
 
     /// The window the tests draw in, the design's.
     const WINDOW: [f32; 2] = [1440.0, 900.0];
@@ -1143,19 +1234,19 @@ mod tests {
             let palette = theme::palette(mode);
             let ctx = crate::widgets::tests::context();
             assert_eq!(
-                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: false, ..api.clone() }, palette, mode),
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: false, ..api.clone() }, (palette, mode), false),
                 theme::selected_fill(mode)
             );
             assert_eq!(
-                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: true, ..api.clone() }, palette, mode),
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: true, ..api.clone() }, (palette, mode), false),
                 palette.selection
             );
             assert_eq!(
-                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: true, ..api.clone() }, palette, mode),
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: true, ..api.clone() }, (palette, mode), false),
                 theme::selected_fill(mode)
             );
             assert_eq!(
-                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: false, ..api.clone() }, palette, mode),
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: false, ..api.clone() }, (palette, mode), false),
                 Color32::TRANSPARENT
             );
         }
@@ -1264,5 +1355,161 @@ mod tests {
         }
         // The drawing's last row ends where its table does: 40 + 4 × 36 + 12 × 44 = 712.
         assert_eq!(rows[15].1.bottom() - table_rect().top(), 712.0);
+    }
+    /// `lines` with the line at `chosen` highlighted and none ticked.
+    fn chosen_at(lines: &[Line], chosen: usize) -> Vec<Line> {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| match line.clone() {
+                Line::Group(group) => Line::Group(GroupLine { chosen: index == chosen, ..group }),
+                Line::Repo(repo) => Line::Repo(RepoLine { chosen: index == chosen, ticked: false, ..repo }),
+            })
+            .collect()
+    }
+
+    /// One frame of the table at [`table_rect`] with these lines, `after` seconds after the last; the shapes it paints.
+    fn moving_frame(moving: &mut Moving, after: f64, lines: &[Line], scroll: &mut f32) -> Vec<egui::epaint::ClippedShape> {
+        let palette = theme::palette(Mode::Light);
+        moving
+            .frame_with(after, Vec::new(), |ui| {
+                show(ui, table_rect(), lines, &sheet(), palette, Mode::Light, scroll, None);
+            })
+            .1
+    }
+
+    /// The selection's fills among `shapes`.
+    fn bars(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+        filled(shapes, theme::palette(Mode::Light).selection)
+    }
+
+    /// The part in view of the line at `index`, its lines moved up by `scroll`.
+    fn shown_at(lines: &[Line], index: usize, scroll: f32) -> Rect {
+        row_at(lines, index, scroll).intersect(body_rect(table_rect()))
+    }
+
+    /// The fills among `shapes` as tall as a line (not the lines under the rows) that are not on a line in view: a
+    /// bar on its way.
+    fn off_the_lines(shapes: &[egui::epaint::ClippedShape], lines: &[Line], scroll: f32) -> Vec<Rect> {
+        let heights: Vec<f32> = lines.iter().map(height).collect();
+        let body = body_rect(table_rect());
+        let rows: Vec<Rect> = placed(body, &heights, scroll).into_iter().map(|(_, row)| row.intersect(body)).collect();
+        shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Path(path) => Some(Rect::from_points(&path.points)),
+                _ => None,
+            })
+            .filter(|fill| fill.height() > 2.0 * HAIRLINE && !rows.iter().any(|row| (row.top() - fill.top()).abs() < 1e-3))
+            .collect()
+    }
+
+    /// The key of a line.
+    fn key_of(line: &Line) -> String {
+        match line {
+            Line::Group(group) => group.key.clone(),
+            Line::Repo(repo) => repo.key.clone(),
+        }
+    }
+
+    #[test]
+    fn the_highlight_glides_two_rows_down_and_is_on_the_row_after_its_time() {
+        let base = many(30);
+        let (from, to) = (3, 5);
+        let (before, after) = (chosen_at(&base, from), chosen_at(&base, to));
+        let mut moving = moving();
+        let mut scroll = 0.0;
+        moving_frame(&mut moving, 0.0, &before, &mut scroll);
+        assert_eq!(bars(&moving_frame(&mut moving, 0.0, &before, &mut scroll)), [shown_at(&before, from, 0.0)]);
+        // Moved two rows: the bar starts where it was, is on its way halfway through the glide, and on the row after.
+        assert_eq!(bars(&moving_frame(&mut moving, 0.0, &after, &mut scroll)), [shown_at(&after, from, 0.0)], "the bar left at once");
+        let midway = bars(&moving_frame(&mut moving, f64::from(MOTION_GLIDE) / 2.0, &after, &mut scroll));
+        assert_eq!(midway.len(), 1, "one bar: {midway:?}");
+        let (old, new) = (shown_at(&after, from, 0.0), shown_at(&after, to, 0.0));
+        assert!(old.top() < midway[0].top() && midway[0].top() < new.top(), "halfway: {midway:?} from {old:?} to {new:?}");
+        assert!((midway[0].left() - new.left()).abs() < 1e-3 && (midway[0].right() - new.right()).abs() < 1e-3, "{midway:?}");
+        assert_eq!(bars(&moving_frame(&mut moving, f64::from(MOTION_GLIDE) / 2.0, &after, &mut scroll)), [new], "not on the row after its time");
+        moving_frame(&mut moving, 0.1, &after, &mut scroll);
+        assert!(!moving.repaint, "a bar at rest asks for no frame");
+        // The rows' presses never moved: a click lands on the row under it.
+        let said = click(&after, shown_at(&after, to, 0.0).center());
+        let picked = match &after[to] {
+            Line::Repo(repo) => Did::Picked(repo.key.clone()),
+            Line::Group(group) => Did::Folded(group.key.clone()),
+        };
+        assert_eq!(said_once(&said), picked);
+    }
+
+    #[test]
+    fn a_highlight_moved_by_a_filter_or_a_scroll_is_on_its_row_at_once() {
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let base = chosen_at(&many(30), 8);
+        let mut moving = moving();
+        let mut scroll = 0.0;
+        moving_frame(&mut moving, 0.0, &base, &mut scroll);
+        moving_frame(&mut moving, 0.0, &base, &mut scroll);
+        // Filtered: four lines above it go, and the highlighted line comes up four places, there at once.
+        let filtered: Vec<Line> = base.iter().enumerate().filter(|(index, _)| !(2..6).contains(index)).map(|(_, line)| line.clone()).collect();
+        assert_eq!(key_of(&filtered[4]), key_of(&base[8]));
+        for after in [0.0, half] {
+            let shapes = moving_frame(&mut moving, after, &filtered, &mut scroll);
+            assert_eq!(bars(&shapes), [shown_at(&filtered, 4, 0.0)], "filtered, {after} s on");
+            assert_eq!(off_the_lines(&shapes, &filtered, 0.0), [], "filtered, {after} s on");
+        }
+        // Scrolled: the bar moves with its row.
+        scroll = 2.0 * ROW_HEIGHT;
+        for after in [0.0, half] {
+            let shapes = moving_frame(&mut moving, after, &filtered, &mut scroll);
+            assert_eq!(bars(&shapes), [shown_at(&filtered, 4, scroll)], "scrolled, {after} s on");
+            assert_eq!(off_the_lines(&shapes, &filtered, scroll), [], "scrolled, {after} s on");
+        }
+        // Filtered again, the highlighted line gone and another highlighted: the bar is on that one, not on its way.
+        let other: Vec<Line> = chosen_at(&filtered, 6).into_iter().enumerate().filter(|(index, _)| *index != 4).map(|(_, line)| line).collect();
+        for after in [0.0, half, half] {
+            let shapes = moving_frame(&mut moving, after, &other, &mut scroll);
+            assert_eq!(off_the_lines(&shapes, &other, scroll), [], "another, {after} s on");
+            assert!(bars(&shapes).iter().all(|bar| *bar == shown_at(&other, 5, scroll)), "another, {after} s on: {:?}", bars(&shapes));
+        }
+        assert_eq!(bars(&moving_frame(&mut moving, 0.1, &other, &mut scroll)), [shown_at(&other, 5, scroll)]);
+    }
+
+    #[test]
+    fn a_rules_bar_grows_to_its_new_count_from_where_it_was_and_shows_its_first_count_at_once() {
+        let half = f64::from(MOTION_GLIDE) / 2.0;
+        let zero = columns::rule(0, 0).zero;
+        let start = zero + RULE_ZERO_WIDTH;
+        let ahead = |count: u32| columns::rule(0, count).ahead;
+        let behind = |count: u32| columns::rule(count, 0).behind;
+        let width = |bar: Option<(f32, f32)>| bar.unwrap().1;
+        let mut moving = moving();
+        let id = Id::unique("test-ahead");
+        let mut grow = |after: f64, bar: Option<(f32, f32)>| moving.frame(after, |ui| grown(ui.ctx(), id, bar, start, false));
+        // First sight: at its count at once.
+        assert_eq!(grow(0.0, ahead(3)), ahead(3));
+        // From 3 commits ahead to 9: where it was, on its way halfway with its left end kept, then 9 exactly.
+        assert_eq!(grow(0.0, ahead(9)), ahead(3));
+        let midway = grow(half, ahead(9)).unwrap();
+        assert!((midway.0 - ahead(3).unwrap().0).abs() < 1e-3, "{midway:?}");
+        assert!(width(ahead(3)) < midway.1 && midway.1 < width(ahead(9)), "{midway:?}");
+        assert_eq!(grow(half, ahead(9)), ahead(9));
+        // To none: it shrinks to nothing.
+        grow(0.0, None);
+        let shrinking = grow(half, None).unwrap();
+        assert!(0.0 < shrinking.1 && shrinking.1 < width(ahead(9)), "{shrinking:?}");
+        assert_eq!(grow(half, None), None);
+        // The behind bar keeps its right end on the zero line as it grows to the left.
+        let id = Id::unique("test-behind");
+        let mut grow = |after: f64, bar: Option<(f32, f32)>| moving.frame(after, |ui| grown(ui.ctx(), id, bar, zero, true));
+        grow(0.0, behind(2));
+        grow(0.0, behind(12));
+        let (left, grown_by) = grow(half, behind(12)).unwrap();
+        assert!((left + grown_by - zero).abs() < 1e-3, "{left} {grown_by}");
+        assert!(width(behind(2)) < grown_by && grown_by < width(behind(12)), "{grown_by}");
+        assert_eq!(grow(half, behind(12)), behind(12));
+        grow(0.1, behind(12));
+        assert!(!moving.repaint, "a bar at rest asks for no frame");
+        // With motion off a new count is there at once.
+        motion::set_on(&moving.ctx, false);
+        assert_eq!(moving.frame(0.01, |ui| grown(ui.ctx(), id, behind(4), zero, true)), behind(4));
     }
 }
