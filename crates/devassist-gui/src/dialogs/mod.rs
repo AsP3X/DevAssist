@@ -891,7 +891,12 @@ mod tests {
             let now = scrims(&window);
             assert!(now.len() <= 1, "two scrims at {time}: {now:?}");
             let alpha = now.first().copied().unwrap_or(0);
-            assert!(alpha <= last, "the scrim rose to {alpha} from {last} at {time}");
+            if step == 0 {
+                // The first frame of its ghost: the scrim as the dialog's last frame painted it.
+                assert!(alpha.abs_diff(last) <= 1, "the scrim went from {last} to {alpha} as the dialog left");
+            } else {
+                assert!(alpha < last || last == 0, "the scrim did not fall from {last} at {time}: {alpha}");
+            }
             last = alpha;
             let ghosts = overlay::ghosts(&window.ctx);
             assert!(ghosts.len() <= 1, "{ghosts:?}");

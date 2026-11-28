@@ -106,8 +106,8 @@ pub(crate) struct Window {
     pub(crate) baker: Option<Baker>,
     /// The glass panes the last frame wanted baked for the overlay.
     pub(crate) wanted: Vec<Want>,
-    /// How many shapes the last frame painted for the ghosts of what went from the overlay.
-    pub(crate) ghost_shapes: usize,
+    /// The shapes the last frame painted for the ghosts of what went from the overlay.
+    pub(crate) ghost: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Window {
@@ -129,7 +129,7 @@ impl Window {
             texts: Vec::new(),
             baker: None,
             wanted: Vec::new(),
-            ghost_shapes: 0,
+            ghost: Vec::new(),
         }
     }
 
@@ -168,7 +168,7 @@ impl Window {
         let (session, screen, dialogs) = (&mut self.session, &mut self.screen, &mut self.dialogs);
         let (anchor, mut between) = (self.anchor, self.between.take());
         let (mut plan, mut baked, mut baked_side, mut painted) = (None, false, None, false);
-        let (mut glass, mut wanted, mut ghost_shapes) = (self.baker.take(), Vec::new(), 0);
+        let (mut glass, mut wanted, mut ghost) = (self.baker.take(), Vec::new(), Vec::new());
         let scene = Scene { size: self.size, pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
         let output = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
@@ -188,9 +188,9 @@ impl Window {
             after(&ctx, planned, session.repos_mut(), &drawn, Mode::Light, dialogs);
             plan = super::plan(ui.painter(), window, session.repos(), anchor.or_else(|| repos_screen::menu_anchor(screen)), dialogs);
             painted = ctx.graphics(|layers| layers.get(overlay::layer()).is_some_and(|list| !list.is_empty()));
-            ghost_shapes = ctx.graphics(|layers| layers.get(overlay::ghost_layer()).map_or(0, |list| list.next_idx().0));
+            ghost = ctx.graphics(|layers| layers.get(overlay::ghost_layer()).map_or_else(Vec::new, |list| list.all_entries().cloned().collect()));
         });
-        (self.baker, self.wanted, self.ghost_shapes) = (glass, wanted, ghost_shapes);
+        (self.baker, self.wanted, self.ghost) = (glass, wanted, ghost);
         self.repaint = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
         self.fills = output
             .shapes
@@ -245,7 +245,18 @@ impl Window {
 
     /// Whether the last frame painted a ghost of something that went from the overlay.
     pub(crate) fn ghosted(&self) -> bool {
-        self.ghost_shapes > 0
+        !self.ghost.is_empty()
+    }
+
+    /// The filled rectangles the last frame painted for the ghosts, with their fills.
+    pub(crate) fn ghost_fills(&self) -> Vec<(Rect, egui::Color32)> {
+        self.ghost
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether a dialog is open: the core's mode asks for one and the overlay is shown.

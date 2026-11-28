@@ -586,6 +586,8 @@ pub fn fade_out(ctx: &Context) {
         return;
     }
     let live_scrim = fades.scrim.is_some_and(|(pass, _)| pass == now);
+    // The baker drops its pictures with a new theme or backdrop: a ghost's glass whose texture went is not painted.
+    let textures = ctx.tex_manager();
     let (mut paint, mut left, mut scrim) = (Vec::new(), Vec::new(), None::<(Scrim, f32)>);
     for ghost in &fades.ghosts {
         let opacity = motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), false, true, MOTION_CLOSE, Ease::Out);
@@ -599,7 +601,7 @@ pub fn fade_out(ctx: &Context) {
         {
             scrim = Some((gone, gone.opacity * opacity));
         }
-        paint.extend(ghost.shapes.iter().cloned().map(|mut clipped| {
+        paint.extend(ghost.shapes.iter().filter(|clipped| !gone_picture(&textures, &clipped.shape)).cloned().map(|mut clipped| {
             faded(&mut clipped.shape, opacity);
             clipped
         }));
@@ -616,6 +618,15 @@ pub fn fade_out(ctx: &Context) {
             list.add(clipped.clip_rect, clipped.shape);
         }
     });
+}
+
+/// Whether `shape` is a picture (a pane's glass) whose texture egui no longer has: one the baker dropped since the
+/// ghost that kept it was painted live.
+fn gone_picture(textures: &Arc<egui::epaint::mutex::RwLock<egui::epaint::textures::TextureManager>>, shape: &egui::Shape) -> bool {
+    match shape {
+        egui::Shape::Mesh(mesh) => matches!(mesh.texture_id, egui::TextureId::Managed(_)) && textures.read().meta(mesh.texture_id).is_none(),
+        _ => false,
+    }
 }
 
 /// How the part `id` was shown in this frame or the last, while it is shown.

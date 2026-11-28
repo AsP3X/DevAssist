@@ -2722,6 +2722,10 @@ mod tests {
         let group = rows(&window)[line_of(MenuItem::Group)].center();
         let at = start + 1.0;
         window.frame_at(Vec::new(), Some(at));
+        // The highlighted line's fill, live: the one picked shape the ghost is read by.
+        let update = rows(&window)[line_of(MenuItem::Update)];
+        let lit = |fills: &[(Rect, Color32)]| fills.iter().find(|(rect, _)| *rect == update).map(|(_, fill)| fill.a());
+        let live = lit(&window.fills).expect("the highlighted line has no fill");
         // Esc: the core's mode leaves the menu in this frame, which still draws it.
         window.frame_at(vec![key_down(Key::Escape, false)], Some(at + 0.01));
         assert!(window.repos().mode == CoreMode::List);
@@ -2732,11 +2736,15 @@ mod tests {
         assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [menu_part()]);
         assert!(window.ghosted() && window.repaint);
         assert!(overlay::shown(&window.ctx, menu_part()).is_none(), "the menu is still shown");
+        assert_eq!(lit(&window.ghost_fills()), Some(live), "the ghost's first frame is not the menu's last picture");
         // A click of its own where the ghost's Move to a group stands: no line of the ghost answers, and the screen
         // under it takes the click, as it would with no ghost there.
         let before = screen_state(&window);
-        click_at_time(&mut window, group, gone + 0.03);
+        // Its release comes about midway through the fade: the ghost is fainter than the menu was, and still there.
+        click_at_time(&mut window, group, gone + 0.015);
         assert!(window.ghosted(), "the ghost was gone before its time");
+        let midway = lit(&window.ghost_fills()).expect("the ghost lost its highlighted line");
+        assert!(midway > 0 && midway < live, "the ghost did not fade: {midway} of {live}");
         assert!(!window.open() && window.repos().mode == CoreMode::List, "a line of the ghost answered");
         assert_ne!(screen_state(&window), before, "the screen under the ghost did not take the click");
         let close = f64::from(crate::theme::MOTION_CLOSE);
@@ -2750,6 +2758,34 @@ mod tests {
     }
 
     #[test]
+    fn a_ghost_whose_glass_the_baker_dropped_is_painted_without_it() {
+        let mut window = moving_demo();
+        window.baker = Some(crate::baker::Baker::new());
+        let start = open_moving(&mut window, "homelab", 0.5);
+        window.frame_at(Vec::new(), Some(start + 1.0));
+        window.frame_at(vec![key_down(Key::Escape, false)], Some(start + 1.01));
+        window.frame_at(vec![key_up(Key::Escape)], Some(start + 1.02));
+        let glass = |window: &Window| -> Vec<egui::TextureId> {
+            window
+                .ghost
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.texture_id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let kept = glass(&window);
+        assert_eq!(kept.len(), 1, "the ghost has no glass: {kept:?}");
+        // A new theme or backdrop: the baker's pictures go (here the whole baker, as a new wallpaper clears them).
+        window.baker = Some(crate::baker::Baker::new());
+        assert!(window.ctx.tex_manager().read().meta(kept[0]).is_none(), "the glass's texture is still there");
+        window.frame_at(Vec::new(), Some(start + 1.04));
+        assert!(window.ghosted(), "the ghost went with its glass");
+        assert_eq!(glass(&window), Vec::new(), "the ghost painted a texture that is gone");
+    }
+
+    #[test]
     fn the_second_click_of_a_double_click_that_closed_the_menu_lands_on_nothing_under_its_ghost() {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);
@@ -2757,7 +2793,10 @@ mod tests {
         let before = screen_state(&window);
         click_at_time(&mut window, github, start + 1.0);
         assert!(window.repos().status == HELD && window.repos().mode == CoreMode::List, "the line did not run");
-        // The second click, 0.2 s later on the same place, comes while the ghost fades there.
+        // The second click, 0.2 s later on the same place, comes while the ghost fades there: no frame is drawn between
+        // the two clicks here, so the ghost starts with the second click's first frame (in the app it would start
+        // ~16 ms after the close and be gone by then). What it proves does not hang on that: nothing opens, the table
+        // is unchanged.
         click_at_time(&mut window, github, start + 1.2);
         assert!(window.ghosted(), "no ghost under the second click");
         window.frame_at(Vec::new(), Some(start + 1.3));

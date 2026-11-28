@@ -1350,8 +1350,11 @@ mod tests {
             bars[0].width()
         };
         // The dialog's first frame: it fades in from nothing (its bar is drawn, at opacity 0), so its fill is read
-        // once it has opened.
+        // the moment it has opened, before a glide could have ended: a bar seen first is at its fill at once.
         window.frame_at(Vec::new(), Some(0.0));
+        let first = width(&mut window, f64::from(crate::theme::MOTION_OPEN) + 0.001);
+        assert!(f64::from(crate::theme::MOTION_OPEN) + 0.001 < f64::from(MOTION_GLIDE));
+        assert!((first - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{first}");
         let quarter = width(&mut window, 0.5);
         assert!((quarter - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{quarter}");
         window.session.repos_mut().unwrap().job.as_mut().unwrap().on(JobEvent::Steps(3, 4));
