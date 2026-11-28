@@ -514,7 +514,7 @@ fn count(ui: &Ui, rect: Rect, progress: &ForkProgress, (run, going): (u64, bool)
         _ => widgets::Arrival::WHOLE,
     };
     if let Some(pause) = &progress.pause {
-        widgets::arriving(&ctx, ui.layer_id(), arrival, || {
+        widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || {
             let top = bar.y + PROGRESS_HEIGHT + COUNT_GAP;
             let said = pause_galley(&inset.painter, pause, inner.width());
             let line = said.size().y.max(ICON);
@@ -1446,5 +1446,47 @@ mod tests {
         window.click(hide.center());
         assert!(!window.open(), "the click on Hide's new place missed it");
         assert!(window.repos().job.is_some(), "hiding ended the run");
+    }
+
+    #[test]
+    fn a_dialog_shown_again_over_a_pause_that_came_while_it_was_hidden_brings_the_pause_with_it() {
+        let pause = "The fetch timed out. Paused, going on in 0:12.";
+        let words = "24 of 38 forks, 8 at a time";
+        let mut window = Window::new(fetch_session(&fetched(false)));
+        crate::motion::set_on(&window.ctx, true);
+        let mut time = 10.0;
+        for after in [0.0, 0.3, 0.1] {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+        }
+        // Hidden, with no pause shown; the fetch pauses while no frame draws the dialog; shown again.
+        window.session.repos_mut().unwrap().hide_job();
+        for after in [0.1, 0.1] {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+        }
+        assert!(!window.open());
+        let repos = window.session.repos_mut().unwrap();
+        for (line, progress) in &fetched(true)[2..] {
+            repos.on_msg(Msg::Job(JobEvent::Line(line.clone(), *progress)));
+        }
+        repos.show_job();
+        let mut seen = Vec::new();
+        for after in [0.1, 0.01, 0.06, 0.5] {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+            seen.push((window.ink(pause), window.ink(words)));
+        }
+        // The pause stands where the dialog puts it as it opens: its place against the count's words is the resting
+        // one, as large as the dialog is drawn, and it is as opaque as they are.
+        let (rest_pause, rest_words) = (seen[3].0.unwrap().0, seen[3].1.unwrap().0);
+        let rest = rest_pause - rest_words;
+        for (frame, (pause, words)) in seen.iter().enumerate().take(3) {
+            let ((pause, pause_ink), (words, words_ink)) = (pause.unwrap(), words.unwrap());
+            let now = pause - words;
+            let scale = now.x / rest.x;
+            assert!((now.y - rest.y * scale).abs() < 0.5, "frame {frame}: the pause is {now:?} from the count, not {rest:?} at {scale}");
+            assert_eq!(pause_ink.a(), words_ink.a(), "frame {frame}: the pause faded on its own");
+        }
     }
 }

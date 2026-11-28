@@ -1029,7 +1029,7 @@ impl Repos {
         if !self.has_groups() {
             return repos.into_iter().map(Row::Repo).collect();
         }
-        let filtering = !self.list_filter.trim().is_empty();
+        let filtering = self.list_filtering();
         let mut names: Vec<String> = Vec::new();
         for repo in &repos {
             if !repo.group.is_empty() && !names.contains(&repo.group) {
@@ -2549,6 +2549,13 @@ impl Repos {
     pub fn note_list_filter_changed(&mut self) {
         self.list_scroll = 0;
         self.snap_visible_selection();
+    }
+
+    /// Whether the installed list is filtered: its filter has more than
+    /// spaces. While it is, every group shows its rows, folded or not
+    /// ([`Repos::rows`]).
+    pub fn list_filtering(&self) -> bool {
+        !self.list_filter.trim().is_empty()
     }
 
     /// Sets the filter of the installed list to `text` in one step, without
@@ -6463,6 +6470,44 @@ mod tests {
         assert_eq!(app.marked.len(), 2);
         app.clear_marks();
         assert!(app.marked.is_empty());
+    }
+
+    #[test]
+    fn a_filter_of_more_than_spaces_filters_and_unfolds_a_folded_group() {
+        let mut app = grouped_app();
+        for repo in &mut app.installed[..2] {
+            repo.group = "work".into();
+        }
+        assert!(
+            app.rows()
+                .iter()
+                .any(|row| matches!(row, Row::Group { name, .. } if name == "work"))
+        );
+        app.toggle_group("work");
+        let folded = app.rows().len();
+        assert!(!app.list_filtering());
+        app.set_list_filter("  ");
+        assert!(!app.list_filtering(), "spaces are no filter");
+        assert_eq!(app.rows().len(), folded);
+        app.set_list_filter("a");
+        assert!(app.list_filtering());
+        assert!(
+            app.rows().iter().all(|row| !matches!(
+                row,
+                Row::Group {
+                    collapsed: true,
+                    ..
+                }
+            )),
+            "a filter unfolds every group"
+        );
+        app.set_list_filter("");
+        assert!(!app.list_filtering());
+        assert_eq!(
+            app.rows().len(),
+            folded,
+            "the fold is kept under the filter"
+        );
     }
 
     #[test]

@@ -742,7 +742,7 @@ pub fn folder_field(ui: &mut Ui, rect: Rect, text: &mut String, suggestions: &[S
     let (box_arrival, arrivals) = rows.arrivals(&ctx, id, suggestions, (show, fresh));
     if show {
         let layer = ui.layer_id();
-        let clicked = arriving(&ctx, layer, box_arrival, || draw_folder_rows(ui, inset, suggestions, &mut rows, palette, (id, &arrivals)));
+        let clicked = arriving(&ctx, layer, box_arrival, &[], || draw_folder_rows(ui, inset, suggestions, &mut rows, palette, (id, &arrivals)));
         if let (Some(folder), None) = (clicked, &did.took) {
             *text = taken_text(&folder);
             put_cursor_at_end(&ctx, id, text);
@@ -787,7 +787,7 @@ fn draw_folder_rows(
             continue;
         }
         let arrival = arrivals.get(index).copied().unwrap_or(Arrival::WHOLE);
-        let clicked_now = arriving(ui.ctx(), ui.layer_id(), arrival, || {
+        let clicked_now = arriving(ui.ctx(), ui.layer_id(), arrival, &[], || {
             draw_folder_row(ui, (row, visible), folder, (&inset_drawn.painter, &regular), rows, palette, (id, index))
         });
         clicked = clicked.or(clicked_now);
@@ -1124,17 +1124,31 @@ fn pane_part(shape: &egui::Shape, sheet: &mut Option<Rect>) -> bool {
     }
 }
 
+/// Whether a part of the window is arriving now, kept in the context's data while its `contents` are drawn.
+#[derive(Clone, Copy, Debug)]
+struct Within;
+
+/// Where [`Within`] is kept.
+fn within_id() -> Id {
+    Id::unique("widgets-arriving-within")
+}
+
 /// Draws `contents` (which paints on `layer`) and paints what it painted there as `arrival` says: its colours faded
-/// to the arrival's opacity and moved by its offset, each still cut to the room it was cut to. A pane among it (a
+/// to the arrival's opacity and moved by its offset, each still cut to the room it was cut to and, when it lies in one
+/// of `rooms` (the panes it is drawn on), also to that one, so nothing slides out of its glass. A pane among it (a
 /// glass picture, a frosted sheet and its edge) is left as it was painted: no pane moves or fades for an arrival.
 /// Where `contents` placed its controls, and so where they take a press, is unchanged. A whole arrival changes
-/// nothing. Gives back what `contents` returned.
-pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, contents: impl FnOnce() -> R) -> R {
-    let start = shapes_on(ctx, layer);
-    let inner = contents();
-    if arrival.whole() {
-        return inner;
+/// nothing, and two arrivals never stack: a part that arrives inside one that is arriving takes the outer's alone.
+/// Gives back what `contents` returned.
+pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, rooms: &[Rect], contents: impl FnOnce() -> R) -> R {
+    let within = ctx.data(|data| data.get_temp::<Within>(within_id())).is_some();
+    if arrival.whole() || within {
+        return contents();
     }
+    let start = shapes_on(ctx, layer);
+    ctx.data_mut(|data| data.insert_temp(within_id(), Within));
+    let inner = contents();
+    ctx.data_mut(|data| data.remove::<Within>(within_id()));
     let end = shapes_on(ctx, layer);
     ctx.graphics_mut(|layers| {
         let list = layers.entry(layer);
@@ -1142,6 +1156,10 @@ pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival,
         for index in start..end {
             list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
                 if !pane_part(&clipped.shape, &mut sheet) {
+                    let at = clipped.shape.visual_bounding_rect().center();
+                    if let Some(room) = rooms.iter().find(|room| room.contains(at)) {
+                        clipped.clip_rect = clipped.clip_rect.intersect(*room);
+                    }
                     clipped.shape.translate(arrival.offset);
                     crate::overlay::faded(&mut clipped.shape, arrival.opacity);
                 }

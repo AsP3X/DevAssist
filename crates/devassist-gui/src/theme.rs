@@ -587,6 +587,9 @@ pub const MOTION_ARRIVE: f32 = 0.20;
 pub const OPEN_SCALE: f32 = 0.97;
 /// How far a thing that arrives slides into its place, in points.
 pub const ARRIVE_SLIDE: f32 = 8.0;
+/// How far from its new place a row that glides after a fold starts, at most, in points, however far it really
+/// moved: a fold of many rows glides the rows below it this far, not across the table.
+pub const GLIDE_REACH: f32 = 64.0;
 /// How much stronger a pressed control's tint is than its hovered one: the hover tint's opacity times this.
 /// 1.2, the least the plan allows: at 1.6 the quiet keys of a pressed menu line (dusk, dark) and a pressed segment's
 /// quiet count (forest, light, 960 wide) fell under their bar of 6.0; at 1.2 the menu line holds it, the segment still

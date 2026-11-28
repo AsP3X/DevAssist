@@ -276,7 +276,7 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
         _ => widgets::Arrival::WHOLE,
     };
     if layout.sidebar.is_positive()
-        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, || draw_sidebar(ui, layout.sidebar, *page, shown.waiting, palette))
+        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, *page, shown.waiting, palette))
         && !stale
     {
         *page = chosen;

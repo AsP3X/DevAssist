@@ -45,6 +45,8 @@ pub struct GroupLine {
     pub note: String,
     /// Its repositories are not shown.
     pub collapsed: bool,
+    /// The list is filtered, which shows every group's repositories, folded or not ([`Repos::list_filtering`]).
+    pub filtered: bool,
     /// It is the highlighted row.
     pub chosen: bool,
 }
@@ -173,6 +175,7 @@ pub fn lines(repos: &Repos) -> Vec<Line> {
                 note: group_note(&name, members, incoming),
                 name: if name.is_empty() { NO_GROUP.to_owned() } else { name },
                 collapsed,
+                filtered: repos.list_filtering(),
             }),
             Row::Repo(repo) => Line::Repo(repo_line(repos, repo)),
         })

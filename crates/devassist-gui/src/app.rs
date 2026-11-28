@@ -339,7 +339,10 @@ impl Pages {
             _ => widgets::Arrival::WHOLE,
         };
         let layer = ui.layer_id();
-        widgets::arriving(&ctx, layer, arrival, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
+        // What comes stays inside the glass it is drawn on: the top row's and the toolbar's capsules, the panel.
+        let mut rooms: Vec<egui::Rect> = planned.wants().as_slice().iter().map(|want| want.rect).collect();
+        rooms.push(planned.layout.panel);
+        widgets::arriving(&ctx, layer, arrival, &rooms, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
         // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
         // their filter has no keyboard.
         if !session.repos().is_some_and(forks_screen::shown) {
@@ -581,6 +584,8 @@ mod tests {
         wanted: Vec<crate::baker::Want>,
         /// The texts the last frame painted: their words, where, and in what colour (their fade in its alpha).
         inks: Vec<(String, egui::Pos2, Color32)>,
+        /// What each of those texts was cut to, in the same order.
+        clips: Vec<(String, egui::Rect)>,
         /// Where the last frame painted its panes: each shape with a picture of its own (glass, the frosted sheet).
         panes: Vec<egui::Rect>,
     }
@@ -600,6 +605,7 @@ mod tests {
                 repaint: false,
                 wanted: Vec::new(),
                 inks: Vec::new(),
+                clips: Vec::new(),
                 panes: Vec::new(),
             }
         }
@@ -635,6 +641,14 @@ mod tests {
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
                     egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos, text.fallback_color)),
+                    _ => None,
+                })
+                .collect();
+            self.clips = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), clipped.clip_rect)),
                     _ => None,
                 })
                 .collect();
@@ -849,7 +863,8 @@ mod tests {
         };
         assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
         // The fold's rows go at once; the next group's header glides up from where it was, by the rows that went.
-        let by = theme::ROW_HEIGHT * f32::from(u8::try_from(*rows).unwrap());
+        // (at most the glide's reach).
+        let by = (theme::ROW_HEIGHT * f32::from(u8::try_from(*rows).unwrap())).min(theme::GLIDE_REACH);
         a_glide(still_folded, moving_folded, by);
         for (frame, look) in moving_folded.iter().enumerate() {
             assert!(look.0[1..].iter().all(Option::is_none), "frame {frame}: a folded row stayed");
@@ -908,7 +923,6 @@ mod tests {
 
     #[test]
     fn a_filter_a_sort_and_a_scroll_move_no_row_and_bring_none_in() {
-        let words = ["home", "Work", "api", "web", "notes", "sandbox"];
         let changes: [(&str, Change); 4] = [
             ("filtered", Box::new(|window: &mut Running| window.session.repos_mut().unwrap().set_list_filter("e"))),
             ("unfiltered", Box::new(|window: &mut Running| window.session.repos_mut().unwrap().set_list_filter(""))),
@@ -923,11 +937,65 @@ mod tests {
         ];
         let (mut still, _) = at_rest(false, true);
         let (mut moving, _) = at_rest(true, true);
+        // A folded group first: a filter shows its rows, and clearing it hides them again, with no fold of its own.
+        let (group, names, _) = first_group(&still);
+        let mut words: Vec<&str> = vec!["home", "Work", "api", "web", "notes", "sandbox"];
+        words.extend(names.iter().map(String::as_str));
+        for window in [&mut still, &mut moving] {
+            fold(window, &group);
+            window.frame(0.01, Vec::new());
+            window.frame(0.5, Vec::new());
+        }
+        assert!(names.iter().all(|name| moving.ink(name).is_none()), "the group is not folded");
         for (what, change) in &changes {
-            let still_seen = after_change(&mut still, change, &[0.01], &words);
-            let moving_seen = after_change(&mut moving, change, &[0.01], &words);
-            assert_eq!(moving_seen[0].0, still_seen[0].0, "{what}: a row moved or came");
+            let still_seen = after_change(&mut still, change, &[0.01, 0.05], &words);
+            let moving_seen = after_change(&mut moving, change, &[0.01, 0.05], &words);
+            for frame in 0..2 {
+                assert_eq!(moving_seen[frame].0, still_seen[frame].0, "{what}, frame {frame}: a row moved or came");
+            }
             assert!(still_seen[0].0.iter().any(Option::is_some), "{what}: no row to look at");
         }
+    }
+
+    #[test]
+    fn what_comes_with_the_forks_stays_inside_the_glass_it_is_drawn_on() {
+        let (mut window, _) = at_rest(true, true);
+        demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        window.frame(0.01, Vec::new());
+        let first: Vec<_> = window.inks.iter().cloned().zip(window.clips.iter().map(|(_, clip)| *clip)).collect();
+        window.frame(0.5, Vec::new());
+        let glass: Vec<egui::Rect> = window.wanted.iter().map(|want| want.rect).collect();
+        let once = |words: &str| first.iter().filter(|((said, ..), _)| said == words).count() == 1;
+        let mut checked = 0;
+        // Each text that comes and rests on a glass pane is cut to that pane while it comes, so the slide never leaves
+        // it. Texts said once in the frame are matched by their words.
+        for ((words, came, coming), clip) in first.iter().filter(|((words, ..), _)| once(words)) {
+            let Some((at, ink)) = window.ink(words) else { continue };
+            if coming.a() >= ink.a() || at == *came {
+                continue;
+            }
+            if let Some(pane) = glass.iter().find(|pane| pane.contains(at)) {
+                assert!(pane.contains_rect(*clip), "{words:?} at {at:?} on {pane:?} is cut to {clip:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 3, "too few coming texts on glass: {checked}");
+    }
+
+    #[test]
+    fn a_window_that_opens_on_the_forks_shows_them_at_once() {
+        let words = ["Fork", "Repositories"];
+        let open = |motion: bool| {
+            let mut repos = demo::repos();
+            demo::show(&mut repos, "forks").unwrap();
+            let mut window = Running::new(motion, true, Session::demo(repos));
+            [0.0, 0.01, 0.05].map(|after| {
+                window.frame(after, Vec::new());
+                words.map(|words| window.ink(words))
+            })
+        };
+        let (still, moving) = (open(false), open(true));
+        assert!(still.iter().flatten().all(Option::is_some));
+        assert_eq!(moving, still, "the forks came in the window's first frames");
     }
 }

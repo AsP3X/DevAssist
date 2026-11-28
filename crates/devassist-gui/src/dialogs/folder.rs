@@ -1483,4 +1483,48 @@ And 4 more."
         }
         assert!(moving[1][0].0[0].is_none() && moving[1][0].0[2].is_some(), "the rows of w");
     }
+
+    #[test]
+    fn a_suggestion_that_joins_the_box_while_the_box_comes_takes_the_boxs_arrival_alone() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let code = crate::demo::CODE_DIR;
+        let folders = crate::demo::folders_matching(&format!("{code}{sep}"));
+        // The box comes with the two of "w"; 0.05 s on, forks and play join it while it is still on its way.
+        let run = |motion: bool| {
+            let mut repos = crate::demo::repos();
+            crate::demo::show(&mut repos, "import").unwrap();
+            let mut window = Window::new(Session::demo(repos));
+            crate::motion::set_on(&window.ctx, motion);
+            let mut time = 10.0;
+            for after in [0.0, 0.3, 0.1] {
+                time += after;
+                window.frame_at(Vec::new(), Some(time));
+            }
+            let mut seen = Vec::new();
+            for text in [format!("{code}{sep}w"), format!("{code}{sep}")] {
+                time += 0.01;
+                window.frame_at(vec![key(Key::A, true, Modifiers::COMMAND)], Some(time));
+                time += 0.01;
+                window.frame_at(vec![key(Key::A, false, Modifiers::COMMAND), Event::Text(text)], Some(time));
+                time += 0.01;
+                window.frame_at(Vec::new(), Some(time));
+            }
+            for after in [0.0, 0.03] {
+                time += after;
+                window.frame_at(Vec::new(), Some(time));
+                seen.push(folders.iter().map(|folder| window.ink(folder).unwrap()).collect::<Vec<_>>());
+            }
+            seen
+        };
+        let (still, moving) = (run(false), run(true));
+        for (frame, (still, moving)) in still.iter().zip(&moving).enumerate() {
+            // forks, play, work, work-archive: work came with the box; forks joined it.
+            let off = |row: usize| moving[row].0 - still[row].0;
+            assert!(off(2).y < 0.0 && moving[2].1.a() < still[2].1.a(), "frame {frame}: the box is not on its way");
+            for row in [0, 1, 3] {
+                assert!((off(row) - off(2)).length() < 1e-3, "frame {frame}: row {row} is {:?} off, the box {:?}", off(row), off(2));
+                assert_eq!(moving[row].1, moving[2].1, "frame {frame}: row {row} faded on its own");
+            }
+        }
+    }
 }

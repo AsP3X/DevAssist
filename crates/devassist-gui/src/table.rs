@@ -146,13 +146,16 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
     let ctx = ui.ctx().clone();
     let rows = placed(body, &heights, *scroll);
     let keys: Vec<Id> = lines.iter().map(line_key).collect();
-    let bar = Highlight { id: ui.scope_id().with("table-highlight"), list: Id::unique("table-lines"), colour: palette.selection };
-    let gliding = bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, lines.iter().position(line_chosen));
-    let mut widths = Widths::kept(&ctx, ui.scope_id().with("table-bar-widths"));
     let moves = Folds::moves(&ctx, ui.scope_id().with("table-folds"), lines, (&keys, &heights), (body, *scroll), &rows);
+    // While rows are on their way after a fold the highlight does not glide: its bar is its row's own fill, which goes
+    // with the row.
+    let bar = Highlight { id: ui.scope_id().with("table-highlight"), list: Id::unique("table-lines"), colour: palette.selection };
+    let folding = moves.iter().any(|arrival| !arrival.whole());
+    let gliding = !folding && bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, lines.iter().position(line_chosen));
+    let mut widths = Widths::kept(&ctx, ui.scope_id().with("table-bar-widths"));
     let layer = ui.layer_id();
     for ((index, row), arrival) in rows.into_iter().zip(moves) {
-        widgets::arriving(&ctx, layer, arrival, || {
+        widgets::arriving(&ctx, layer, arrival, &[], || {
             if let Some(clicked) = draw_line(ui, (index, row), (lines, body, rect), &columns, (palette, mode), (gliding, menu), &mut widths) {
                 did = clicked;
             }
@@ -229,6 +232,7 @@ struct Folds {
     body_top: f32,
     scroll: f32,
     folded: Arc<HashMap<String, bool>>,
+    filtering: bool,
     moving: HashMap<Id, Moving>,
 }
 
@@ -248,9 +252,11 @@ impl Folds {
     /// moved up by `scroll`; `keys` and `heights` are the lines' keys and heights. Only a fold moves a row: in the
     /// pass after a group was folded or unfolded, the rows of a group unfolded fade in and drop into place from above
     /// ([`widgets::arrive`]), and the rows that were there glide from where they were painted to their new places
-    /// over [`MOTION_GLIDE`]. A row that was not in the list goes, and a filter, a sort, a scroll, the first pass and
-    /// another size move nothing: every row is at its place at once, as with motion off. Their places, and where they
-    /// take a press, are the new ones from the first pass.
+    /// over [`MOTION_GLIDE`], starting at most [`theme::GLIDE_REACH`] from them. A row that was not in the list goes,
+    /// and a filter, a sort, a scroll, the first pass and another size move nothing: every row is at its place at once,
+    /// as with motion off. A fold is a group's own fold changing while the filter stays on or off: a filter shows every
+    /// group unfolded, so the pass a filter starts or ends in is no fold, and it stops what was on its way. Their
+    /// places, and where they take a press, are the new ones from the first pass.
     fn moves(
         ctx: &Context,
         id: Id,
@@ -260,7 +266,8 @@ impl Folds {
         placed: &[(usize, Rect)],
     ) -> Vec<widgets::Arrival> {
         let pass = ctx.cumulative_pass_nr();
-        let kept = ctx.data(|data| data.get_temp::<Folds>(id)).filter(|kept| kept.pass.saturating_add(1) == pass);
+        let filtering = lines.iter().any(|line| matches!(line, Line::Group(group) if group.filtered));
+        let kept = ctx.data(|data| data.get_temp::<Folds>(id)).filter(|kept| kept.pass.saturating_add(1) == pass && kept.filtering == filtering);
         let folded: HashMap<String, bool> = lines
             .iter()
             .filter_map(|line| match line {
@@ -302,7 +309,11 @@ impl Folds {
                 let before = kept.as_ref().and_then(|kept| kept.moving.get(&key)).copied().unwrap_or_default();
                 let now = if came[*index] {
                     Moving { glide: None, came: Some(pass), painted: 0.0 }
-                } else if let Some(was) = was.get(&key).map(|was| was - row.top()).filter(|by| by.abs() > theme::MOTION_SAME) {
+                } else if let Some(was) = was
+                    .get(&key)
+                    .map(|was| (was - row.top()).clamp(-theme::GLIDE_REACH, theme::GLIDE_REACH))
+                    .filter(|by| by.abs() > theme::MOTION_SAME)
+                {
                     Moving { glide: Some((pass, was)), ..before }
                 } else {
                     before
@@ -319,7 +330,7 @@ impl Folds {
                 arrival
             })
             .collect();
-        let folds = Folds { pass, places: Arc::new(tops), body_top: body.top(), scroll, folded: Arc::new(folded), moving };
+        let folds = Folds { pass, places: Arc::new(tops), body_top: body.top(), scroll, folded: Arc::new(folded), filtering, moving };
         ctx.data_mut(|data| data.insert_temp(id, folds));
         arrivals
     }
@@ -1523,6 +1534,7 @@ mod tests {
             name: "a-group-whose-name-goes-on-and-on-".repeat(8),
             note: "a note that says a great deal more than it needs to, ".repeat(8),
             collapsed: false,
+            filtered: false,
             chosen: false,
         };
         let lines = vec![Line::Group(long)];
@@ -1818,5 +1830,87 @@ mod tests {
         let midway = bars(&moving_frame(&mut moving, half, &further, &mut scroll));
         let (old, new) = (shown_at(&further, to, scroll), shown_at(&further, to + 1, scroll));
         assert!(midway.len() == 1 && old.top() < midway[0].top() && midway[0].top() < new.top(), "{midway:?}");
+    }
+
+    /// A table of a group "big" of 30 repositories (`big-0` to `big-29`), folded when `folded`, and a group "after" of
+    /// three (`after-0` to `after-2`), the line `chosen` highlighted.
+    fn big_and_after(folded: bool, chosen: &str) -> Vec<Line> {
+        let all = demo();
+        let group = all.iter().find_map(|line| if let Line::Group(group) = line { Some(group.clone()) } else { None }).unwrap();
+        let repo = all.iter().find_map(|line| if let Line::Repo(repo) = line { Some(repo.clone()) } else { None }).unwrap();
+        let header = |name: &str, collapsed: bool| {
+            let key = format!("group::{name}");
+            Line::Group(GroupLine { chosen: key == chosen, key, name: name.to_owned(), collapsed, filtered: false, ..group.clone() })
+        };
+        let row = |name: String| Line::Repo(RepoLine { chosen: name == chosen, ticked: false, key: name.clone(), name, ..repo.clone() });
+        let mut lines = vec![header("big", folded)];
+        if !folded {
+            lines.extend((0..30).map(|index| row(format!("big-{index}"))));
+        }
+        lines.push(header("after", false));
+        lines.extend((0..3).map(|index| row(format!("after-{index}"))));
+        lines
+    }
+
+    /// Where the words `words` were painted among `shapes`.
+    fn painted_at(shapes: &[egui::epaint::ClippedShape], words: &str) -> Option<Pos2> {
+        shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.text() == words => Some(text.pos),
+            _ => None,
+        })
+    }
+
+    /// A frame of the table with motion on, `after` seconds on: its shapes.
+    fn moving_table(moving: &mut Moving, after: f64, lines: &[Line], scroll: &mut f32) -> Vec<egui::epaint::ClippedShape> {
+        moving.frame_with(after, Vec::new(), |ui| show(ui, table_rect(), lines, &sheet(), theme::palette(Mode::Light), Mode::Light, scroll, None)).1
+    }
+
+    #[test]
+    fn rows_that_glide_after_a_fold_of_thirty_start_at_most_the_glides_reach_from_their_places() {
+        let words = ["after", "after-0", "after-1", "after-2"];
+        let (mut moving, mut scroll) = (moving(), 0.0);
+        let unfolded = big_and_after(false, "group::big");
+        let folded = big_and_after(true, "group::big");
+        for _ in 0..3 {
+            moving_table(&mut moving, 0.1, &unfolded, &mut scroll);
+        }
+        let mut frames = Vec::new();
+        for after in [0.01, 0.02, 0.05, 0.05, 0.05, 0.05, 0.05, 0.1] {
+            frames.push(moving_table(&mut moving, after, &folded, &mut scroll));
+        }
+        let rest = frames.last().unwrap();
+        let mut furthest = 0.0f32;
+        for (frame, shapes) in frames.iter().enumerate() {
+            for words in words {
+                let (now, place) = (painted_at(shapes, words).unwrap(), painted_at(rest, words).unwrap());
+                let away = (now - place).length();
+                assert!(away <= theme::GLIDE_REACH + 1e-3, "frame {frame}: {words} is painted {away} from its place");
+                furthest = furthest.max(away);
+            }
+        }
+        assert!((furthest - theme::GLIDE_REACH).abs() < 1e-3, "the rows below did not glide from the reach: {furthest}");
+    }
+
+    #[test]
+    fn while_rows_glide_after_a_fold_the_highlights_bar_is_its_rows_own_fill() {
+        let selection = theme::palette(Mode::Light).selection;
+        let (mut moving, mut scroll) = (moving(), 0.0);
+        for _ in 0..3 {
+            moving_table(&mut moving, 0.1, &big_and_after(false, "after-0"), &mut scroll);
+        }
+        // The fold; then, while the rows below glide, the highlight moves down a row (a key, a click).
+        moving_table(&mut moving, 0.01, &big_and_after(true, "after-0"), &mut scroll);
+        let mut checked = 0;
+        for after in [0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.3] {
+            let shapes = moving_table(&mut moving, after, &big_and_after(true, "after-1"), &mut scroll);
+            // The highlight leaves after-0 and comes to after-1: a full selection fill is one of theirs, where it is painted.
+            let rows = ["after-0", "after-1"].map(|words| painted_at(&shapes, words).unwrap());
+            for bar in filled(&shapes, selection) {
+                let near = rows.iter().any(|row| (bar.center().y - (row.y + 8.0)).abs() < ROW_HEIGHT / 2.0);
+                assert!(near, "the bar at {bar:?} is apart from the rows at {rows:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no bar was seen");
     }
 }
