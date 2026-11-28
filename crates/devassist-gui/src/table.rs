@@ -149,49 +149,180 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
     let bar = Highlight { id: ui.scope_id().with("table-highlight"), list: Id::unique("table-lines"), colour: palette.selection };
     let gliding = bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, lines.iter().position(line_chosen));
     let mut widths = Widths::kept(&ctx, ui.scope_id().with("table-bar-widths"));
-    for (index, row) in rows {
-        let shown = row.intersect(body);
-        let hovered = ui.rect_contains_pointer(shown) && takes_hover(&lines[index]);
-        // A line's tints are named by its key, so they stay with it as the lines are filtered, sorted or folded.
-        let fill = |id: Id| Fill { row, shown, panel: rect, under_line: index + 1 < lines.len(), hover: hover_tint(&ctx, id, hovered, palette) };
-        match &lines[index] {
-            Line::Group(group) => {
-                let response = ui.interact(shown, ui.scope_id().with(("table-group", &group.key)), Sense::CLICK);
-                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.name));
-                let highlight = widgets::tint(ui.ctx(), response.id.with("chosen"), group.chosen, Color32::TRANSPARENT, palette.selection);
-                // While the highlight glides, its bar is painted by itself.
-                let highlight = if gliding { Color32::TRANSPARENT } else { highlight };
-                draw_fill(ui.painter(), &fill(response.id), &[soft(palette, GROUP_FILL_OPACITY), highlight], palette);
-                draw_group(ui, row, &columns, group, palette);
-                if response.clicked() {
-                    did = Did::Folded(group.key.clone());
-                }
+    let moves = Folds::moves(&ctx, ui.scope_id().with("table-folds"), lines, (&keys, &heights), (body, *scroll), &rows);
+    let layer = ui.layer_id();
+    for ((index, row), arrival) in rows.into_iter().zip(moves) {
+        widgets::arriving(&ctx, layer, arrival, || {
+            if let Some(clicked) = draw_line(ui, (index, row), (lines, body, rect), &columns, (palette, mode), (gliding, menu), &mut widths) {
+                did = clicked;
             }
-            Line::Repo(repo) => {
-                let response = ui.interact(shown, ui.scope_id().with(("table-row", &repo.key)), Sense::CLICK);
-                response.widget_info(|| WidgetInfo::labeled(Role::Row, true, &repo.name));
-                draw_fill(ui.painter(), &fill(response.id), &[repo_fill(&ctx, response.id, repo, (palette, mode), gliding)], palette);
-                draw_repo(ui, row, &columns, repo, palette, (response.id, &mut widths));
-                let tick = if repo.ticked { Tick::On } else { Tick::Off };
-                // Placed on the whole row, so the box keeps to the row's centre line; the clip keeps its press to the
-                // part shown.
-                let ticked = widgets::checkbox(ui, tick_rect(row, &columns), &repo.key, tick, palette, &select(&repo.name)).clicked();
-                let dots = cell(row, columns.action);
-                let open = menu == Some(repo.key.as_str());
-                let asked = draw_dots(ui, dots, shown, &repo.key, &repo.name, open, palette).clicked();
-                if ticked {
-                    did = Did::Ticked(repo.key.clone());
-                } else if asked {
-                    did = Did::Menu { key: repo.key.clone(), anchor: dots };
-                } else if response.clicked() {
-                    did = Did::Picked(repo.key.clone());
-                }
-            }
-        }
+        });
     }
     widths.keep(&ctx);
     ui.set_clip_rect(outer_clip);
     did
+}
+
+/// Draws the line `index` of `lines` in the row at `row` of the table at `rect` whose lines have the room `body`, and
+/// says what was clicked on it. `gliding` is whether the highlight glides (its bar painted by itself), `menu` the key of
+/// the row whose menu is open.
+fn draw_line(
+    ui: &mut Ui,
+    (index, row): (usize, Rect),
+    (lines, body, rect): (&[Line], Rect, Rect),
+    columns: &Columns,
+    (palette, mode): (Palette, Mode),
+    (gliding, menu): (bool, Option<&str>),
+    widths: &mut Widths,
+) -> Option<Did> {
+    let ctx = ui.ctx().clone();
+    let mut did = None;
+    let shown = row.intersect(body);
+    let hovered = ui.rect_contains_pointer(shown) && takes_hover(&lines[index]);
+    // A line's tints are named by its key, so they stay with it as the lines are filtered, sorted or folded.
+    let fill = |id: Id| Fill { row, shown, panel: rect, under_line: index + 1 < lines.len(), hover: hover_tint(&ctx, id, hovered, palette) };
+    match &lines[index] {
+        Line::Group(group) => {
+            let response = ui.interact(shown, ui.scope_id().with(("table-group", &group.key)), Sense::CLICK);
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.name));
+            let highlight = widgets::tint(ui.ctx(), response.id.with("chosen"), group.chosen, Color32::TRANSPARENT, palette.selection);
+            // While the highlight glides, its bar is painted by itself.
+            let highlight = if gliding { Color32::TRANSPARENT } else { highlight };
+            draw_fill(ui.painter(), &fill(response.id), &[soft(palette, GROUP_FILL_OPACITY), highlight], palette);
+            draw_group(ui, row, columns, group, palette);
+            if response.clicked() {
+                did = Some(Did::Folded(group.key.clone()));
+            }
+        }
+        Line::Repo(repo) => {
+            let response = ui.interact(shown, ui.scope_id().with(("table-row", &repo.key)), Sense::CLICK);
+            response.widget_info(|| WidgetInfo::labeled(Role::Row, true, &repo.name));
+            draw_fill(ui.painter(), &fill(response.id), &[repo_fill(&ctx, response.id, repo, (palette, mode), gliding)], palette);
+            draw_repo(ui, row, columns, repo, palette, (response.id, widths));
+            let tick = if repo.ticked { Tick::On } else { Tick::Off };
+            // Placed on the whole row, so the box keeps to the row's centre line; the clip keeps its press to the
+            // part shown.
+            let ticked = widgets::checkbox(ui, tick_rect(row, columns), &repo.key, tick, palette, &select(&repo.name)).clicked();
+            let dots = cell(row, columns.action);
+            let open = menu == Some(repo.key.as_str());
+            let asked = draw_dots(ui, dots, shown, &repo.key, &repo.name, open, palette).clicked();
+            if ticked {
+                did = Some(Did::Ticked(repo.key.clone()));
+            } else if asked {
+                did = Some(Did::Menu { key: repo.key.clone(), anchor: dots });
+            } else if response.clicked() {
+                did = Some(Did::Picked(repo.key.clone()));
+            }
+        }
+    }
+    did
+}
+
+/// What a table keeps from one pass to the next for its folds: every line's place in the last pass (its key, its top
+/// unscrolled), the room's top and the scroll then, which groups were folded, and the rows in view on their way: a row
+/// gliding to its new place after a fold (the pass it started in, and how far from its place it started), and a row
+/// that came as its group unfolded (the pass it came in), with how far from its place each was painted.
+#[derive(Clone, Default)]
+struct Folds {
+    pass: u64,
+    places: Arc<Vec<(Id, f32)>>,
+    body_top: f32,
+    scroll: f32,
+    folded: Arc<HashMap<String, bool>>,
+    moving: HashMap<Id, Moving>,
+}
+
+/// A row in view on its way after a fold.
+#[derive(Clone, Copy, Debug, Default)]
+struct Moving {
+    /// The pass its glide started in, and how far below its place it started (above when less than 0).
+    glide: Option<(u64, f32)>,
+    /// The pass it came in, as its group unfolded.
+    came: Option<u64>,
+    /// How far below its place it was painted in the last pass.
+    painted: f32,
+}
+
+impl Folds {
+    /// How each row in view of `lines` (`placed`, from [`placed`]) is painted in this pass, the table's room at `body`
+    /// moved up by `scroll`; `keys` and `heights` are the lines' keys and heights. Only a fold moves a row: in the
+    /// pass after a group was folded or unfolded, the rows of a group unfolded fade in and drop into place from above
+    /// ([`widgets::arrive`]), and the rows that were there glide from where they were painted to their new places
+    /// over [`MOTION_GLIDE`]. A row that was not in the list goes, and a filter, a sort, a scroll, the first pass and
+    /// another size move nothing: every row is at its place at once, as with motion off. Their places, and where they
+    /// take a press, are the new ones from the first pass.
+    fn moves(
+        ctx: &Context,
+        id: Id,
+        lines: &[Line],
+        (keys, heights): (&[Id], &[f32]),
+        (body, scroll): (Rect, f32),
+        placed: &[(usize, Rect)],
+    ) -> Vec<widgets::Arrival> {
+        let pass = ctx.cumulative_pass_nr();
+        let kept = ctx.data(|data| data.get_temp::<Folds>(id)).filter(|kept| kept.pass.saturating_add(1) == pass);
+        let folded: HashMap<String, bool> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Group(group) => Some((group.key.clone(), group.collapsed)),
+                Line::Repo(_) => None,
+            })
+            .collect();
+        let changed = |key: &str| kept.as_ref().and_then(|kept| kept.folded.get(key).copied()).filter(|was| Some(was) != folded.get(key));
+        let any_fold = folded.keys().any(|key| changed(key).is_some());
+        // The lines of a group that was folded in the last pass and is not now: they came.
+        let mut came = vec![false; lines.len()];
+        let mut unfolding = false;
+        for (line, came) in lines.iter().zip(&mut came) {
+            match line {
+                Line::Group(group) => unfolding = changed(&group.key) == Some(true),
+                Line::Repo(_) => *came = unfolding,
+            }
+        }
+        let mut tops = Vec::with_capacity(lines.len());
+        let mut top = 0.0;
+        for (key, height) in keys.iter().zip(heights) {
+            tops.push((*key, top));
+            top += height;
+        }
+        let was: HashMap<Id, f32> = match kept.as_ref().filter(|_| any_fold) {
+            Some(kept) => kept
+                .places
+                .iter()
+                .map(|(key, top)| (*key, kept.body_top + top - kept.scroll + kept.moving.get(key).map_or(0.0, |moving| moving.painted)))
+                .collect(),
+            None => HashMap::new(),
+        };
+        let mut moving = HashMap::new();
+        let from = vec2(0.0, -theme::ARRIVE_SLIDE);
+        let arrivals = placed
+            .iter()
+            .map(|(index, row)| {
+                let key = keys[*index];
+                let before = kept.as_ref().and_then(|kept| kept.moving.get(&key)).copied().unwrap_or_default();
+                let now = if came[*index] {
+                    Moving { glide: None, came: Some(pass), painted: 0.0 }
+                } else if let Some(was) = was.get(&key).map(|was| was - row.top()).filter(|by| by.abs() > theme::MOTION_SAME) {
+                    Moving { glide: Some((pass, was)), ..before }
+                } else {
+                    before
+                };
+                let glide =
+                    now.glide.map_or(0.0, |(since, by)| motion::value_from(ctx, key.with(("fold-glide", since)), 0.0, by, MOTION_GLIDE, Ease::Out));
+                let arrival = now
+                    .came
+                    .map_or(widgets::Arrival::WHOLE, |since| widgets::arrive(ctx, key.with(("fold-came", since)), from))
+                    .moved(vec2(0.0, glide));
+                if !arrival.whole() {
+                    moving.insert(key, Moving { painted: arrival.offset.y, ..now });
+                }
+                arrival
+            })
+            .collect();
+        let folds = Folds { pass, places: Arc::new(tops), body_top: body.top(), scroll, folded: Arc::new(folded), moving };
+        ctx.data_mut(|data| data.insert_temp(id, folds));
+        arrivals
+    }
 }
 
 /// The widths the bars of a table's rows were drawn at in the last pass, by bar ([`grown`]'s id), and the ones drawn

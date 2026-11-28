@@ -1399,4 +1399,88 @@ And 4 more."
         assert!(root.0.join("devassist.toml").is_file(), "the settings were not saved in the temporary folder");
         window.session.close();
     }
+
+    /// What a frame of the demo's Import showed of its suggestions: each folder's words where they were painted and in
+    /// what colour (`None` when not painted), the glass wanted, and whether a frame was asked for.
+    type Rows = (Vec<Option<(Pos2, egui::Color32)>>, Vec<crate::baker::Want>, bool);
+
+    /// The demo's Import (motion on when `motion`, its glass baked), opened and at rest, with each of `typed` typed over
+    /// the field's text in turn; after each, the frames `afters` seconds apart from the first that shows the rows it
+    /// asks for. Gives those frames, one list for each text, and how many panes were baked from the dialog's first
+    /// frame on.
+    fn typing(motion: bool, typed: &[String], afters: &[f64]) -> (Window, Vec<Vec<Rows>>, u64) {
+        let mut repos = crate::demo::repos();
+        crate::demo::show(&mut repos, "import").unwrap();
+        let mut window = Window::new(Session::demo(repos));
+        crate::motion::set_on(&window.ctx, motion);
+        window.baker = Some(crate::baker::Baker::new());
+        let before = crate::baker::bakes();
+        let mut time = 10.0;
+        for after in [0.0, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+        }
+        let folders = crate::demo::folders_matching(&format!("{}{}", crate::demo::CODE_DIR, std::path::MAIN_SEPARATOR));
+        assert_eq!(folders.len(), 4);
+        let mut seen = Vec::new();
+        for text in typed {
+            time += 0.5;
+            window.frame_at(vec![key(Key::A, true, Modifiers::COMMAND)], Some(time));
+            time += 0.01;
+            window.frame_at(vec![key(Key::A, false, Modifiers::COMMAND), Event::Text(text.clone())], Some(time));
+            let mut frames = Vec::new();
+            for after in afters {
+                time += after;
+                window.frame_at(Vec::new(), Some(time));
+                frames.push((folders.iter().map(|folder| window.ink(folder)).collect(), window.wanted.clone(), window.repaint));
+            }
+            seen.push(frames);
+        }
+        (window, seen, crate::baker::bakes() - before)
+    }
+
+    #[test]
+    fn suggestions_that_come_drop_into_place_while_the_dialog_grows_at_once_and_those_that_stay_are_there_at_once() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let code = crate::demo::CODE_DIR;
+        // All four, then the two of "w" (work and work-archive, which move up), then all four again.
+        let typed = [format!("{code}{sep}"), format!("{code}{sep}w"), format!("{code}{sep}")];
+        let arrive = f64::from(crate::theme::MOTION_ARRIVE);
+        let afters = [0.01, arrive / 2.0, arrive / 2.0 + 0.001, 0.1, 0.1];
+        let (_, still, still_bakes) = typing(false, &typed, &afters);
+        let (window, moving, moving_bakes) = typing(true, &typed, &afters);
+        assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
+        assert!(still_bakes >= 3, "the dialog's glass was baked as it opened and as it grew and shrank: {still_bakes}");
+        assert!(window.shows(Which::Folder));
+        let slide = vec2(0.0, -crate::theme::ARRIVE_SLIDE);
+        for (text, (still, moving)) in still.iter().zip(&moving).enumerate() {
+            let rest = &still[0].0;
+            for (frame, (still, moving)) in still.iter().zip(moving).enumerate() {
+                assert_eq!(moving.1, still.1, "text {text}, frame {frame}: the glass wanted");
+                assert_eq!(&still.0, rest, "text {text}, frame {frame}: without motion the rows are there at once");
+                assert_eq!(moving.0.iter().map(Option::is_some).collect::<Vec<_>>(), rest.iter().map(Option::is_some).collect::<Vec<_>>());
+            }
+            assert_eq!(moving[2].0, *rest, "text {text}: the rows are not whole once their time is over");
+            assert!(!moving[4].2, "text {text}: rows at rest ask for frames");
+        }
+        // Which rows came: all four with the box; none as two stayed and moved up; forks and play as they came back.
+        let came = [[true, true, true, true], [false, false, false, false], [true, true, false, false]];
+        for (text, came) in came.iter().enumerate() {
+            for (row, came) in came.iter().enumerate() {
+                let Some((rest, ink)) = still[text][0].0[row] else {
+                    assert!(moving[text][0].0[row].is_none());
+                    continue;
+                };
+                let (first, colour) = moving[text][0].0[row].unwrap();
+                if *came {
+                    assert_eq!((first, colour.a()), (rest + slide, 0), "text {text}, row {row}: it did not come from above");
+                    let (midway, colour) = moving[text][1].0[row].unwrap();
+                    assert!(rest.y + slide.y < midway.y && midway.y < rest.y && 0 < colour.a() && colour.a() < ink.a(), "text {text}, row {row}");
+                } else {
+                    assert_eq!((first, colour), (rest, ink), "text {text}, row {row}: a row that stayed came again");
+                }
+            }
+        }
+        assert!(moving[1][0].0[0].is_none() && moving[1][0].0[2].is_some(), "the rows of w");
+    }
 }

@@ -458,6 +458,47 @@ struct FolderRows {
     held: Vec<Key>,
     /// The pass the field was last drawn in ([`Context::cumulative_pass_nr`]).
     pass: u64,
+    /// The pass the rows' box came in while the field was drawn before it, while it shows: it fades in and drops into
+    /// place ([`arrive`]). `None` while it is not shown, or came with the field.
+    box_came: Option<u64>,
+    /// The suggestions in the box, each with the pass it came in while the box showed, while it shows: `None` for one
+    /// that came with the box.
+    came: Vec<(String, Option<u64>)>,
+}
+
+impl FolderRows {
+    /// How the box of the rows and each of `suggestions` in it are painted in this pass, the box shown when `show`, for
+    /// the field `id`, which was not drawn in the last pass when `fresh`. The box that comes while the field was drawn,
+    /// and later a suggestion that comes into it, drops into place from above ([`arrive`]); a suggestion that stays and
+    /// moves (the text changed the rows above it) is at its new place at once, and a box that comes with the field (its
+    /// dialog opens) is there at once, with the dialog.
+    fn arrivals(&mut self, ctx: &Context, id: Id, suggestions: &[String], (show, fresh): (bool, bool)) -> (Arrival, Vec<Arrival>) {
+        if !show {
+            self.box_came = None;
+            self.came.clear();
+            return (Arrival::WHOLE, Vec::new());
+        }
+        let pass = ctx.cumulative_pass_nr();
+        if !self.shown {
+            self.box_came = (!fresh).then_some(pass);
+            self.came.clear();
+        }
+        let came: Vec<(String, Option<u64>)> = suggestions
+            .iter()
+            .map(|folder| {
+                let kept = self.came.iter().find(|(had, _)| had == folder).map(|(_, since)| *since);
+                (folder.clone(), if self.shown { kept.unwrap_or(Some(pass)) } else { None })
+            })
+            .collect();
+        self.came = came;
+        let from = vec2(0.0, -theme::ARRIVE_SLIDE);
+        let arrivals = self
+            .came
+            .iter()
+            .map(|(folder, since)| since.map_or(Arrival::WHOLE, |since| arrive(ctx, id.with(("folder-row-came", folder, since)), from)))
+            .collect();
+        (self.box_came.map_or(Arrival::WHOLE, |since| arrive(ctx, id.with(("folder-rows-came", since)), from)), arrivals)
+    }
 }
 
 /// The id a folder field `id` keeps its [`FolderRows`] under.
@@ -607,6 +648,9 @@ const FOLDER_HINT: &str = "Folder";
 /// row lit, its rows open.
 pub fn folder_field(ui: &mut Ui, rect: Rect, text: &mut String, suggestions: &[String], palette: Palette, id: Id) -> FolderDid {
     let ctx = ui.ctx().clone();
+    // A field not drawn in the last pass (its dialog opens) shows its rows at once, with the dialog.
+    let fresh =
+        ctx.data(|data| data.get_temp::<FolderRows>(folder_rows_id(id))).is_none_or(|kept| kept.pass.saturating_add(1) < ctx.cumulative_pass_nr());
     let mut rows = folder_rows(&ctx, id);
     if rows.suggestions != suggestions {
         rows.suggestions = suggestions.to_vec();
@@ -695,8 +739,10 @@ pub fn folder_field(ui: &mut Ui, rect: Rect, text: &mut String, suggestions: &[S
     }
     // Rows only in the room given: none when `rect` is the bare field.
     let show = ui.memory(|memory| memory.has_focus(id)) && !rows.closed && !suggestions.is_empty() && inset.height() > 0.0;
+    let (box_arrival, arrivals) = rows.arrivals(&ctx, id, suggestions, (show, fresh));
     if show {
-        let clicked = draw_folder_rows(ui, inset, suggestions, &mut rows, palette, id);
+        let layer = ui.layer_id();
+        let clicked = arriving(&ctx, layer, box_arrival, || draw_folder_rows(ui, inset, suggestions, &mut rows, palette, (id, &arrivals)));
         if let (Some(folder), None) = (clicked, &did.took) {
             *text = taken_text(&folder);
             put_cursor_at_end(&ctx, id, text);
@@ -722,12 +768,17 @@ pub fn put_cursor_at_end(ctx: &Context, id: Id, text: &str) {
 
 /// Draws the rows of `suggestions` in the box at `inset`, scrolled by the wheel, the lit one on the selection's
 /// fill and the one under the pointer on the hover's; says which one was clicked.
-fn draw_folder_rows(ui: &Ui, inset: Rect, suggestions: &[String], rows: &mut FolderRows, palette: Palette, id: Id) -> Option<String> {
+fn draw_folder_rows(
+    ui: &Ui,
+    inset: Rect,
+    suggestions: &[String],
+    rows: &mut FolderRows,
+    palette: Palette,
+    (id, arrivals): (Id, &[Arrival]),
+) -> Option<String> {
     let inset_drawn = crate::dialogs::inset(ui, inset, palette);
     rows.scroll = (rows.scroll - inset_drawn.wheel).clamp(0.0, folder_most_scroll(suggestions.len(), inset.height()));
     let regular = font(TEXT, FontFamily::Proportional);
-    // The rows' words stand where the field's text does.
-    let indent = FIELD_PAD + ICON + ICON_GAP;
     let mut clicked = None;
     for (index, folder) in suggestions.iter().enumerate() {
         let row = folder_row(inset, index, rows.scroll);
@@ -735,32 +786,46 @@ fn draw_folder_rows(ui: &Ui, inset: Rect, suggestions: &[String], rows: &mut Fol
         if !visible.is_positive() {
             continue;
         }
-        let response = ui.interact(visible, id.with(("folder-row", index)), Sense::CLICK);
-        let fill = row.shrink2(vec2(FOLDER_PICK[0], 0.0));
-        // Named by the folder, not its place: the tint stays with the folder as the typed text changes the rows.
-        let tints = id.with(("folder-row-tint", folder));
-        let hover = tint(
-            ui.ctx(),
-            tints.with("hover"),
-            rows.highlight.is_none() && response.hovered(),
-            Color32::TRANSPARENT,
-            palette.on_glass.gamma_multiply(HOVER_OPACITY),
-        );
-        fill_unless_clear(
-            &inset_drawn.painter,
-            fill,
-            FOLDER_PICK[1],
-            tint(ui.ctx(), tints.with("lit"), rows.highlight == Some(index), hover, palette.selection),
-        );
-        let words = path_tail(folder, &regular, row.width() - indent - FIELD_PAD, ui);
-        inset_drawn.painter.text(pos2(row.left() + indent, row.center().y), Align2::LEFT_CENTER, &words, regular.clone(), palette.on_glass);
-        response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, folder));
-        if crate::overlay::fresh_click(ui, &response) {
-            clicked = Some(folder.clone());
-        }
-        if words != *folder {
-            response.on_hover_text(folder);
-        }
+        let arrival = arrivals.get(index).copied().unwrap_or(Arrival::WHOLE);
+        let clicked_now = arriving(ui.ctx(), ui.layer_id(), arrival, || {
+            draw_folder_row(ui, (row, visible), folder, (&inset_drawn.painter, &regular), rows, palette, (id, index))
+        });
+        clicked = clicked.or(clicked_now);
+    }
+    clicked
+}
+
+/// Draws the suggestion `folder`, the `index`th of the folder field `id`, in the row at `row` of which `visible` shows,
+/// with `painter` (the box's) in the face `regular`; gives the folder back when it was clicked.
+fn draw_folder_row(
+    ui: &Ui,
+    (row, visible): (Rect, Rect),
+    folder: &str,
+    (painter, regular): (&Painter, &FontId),
+    rows: &FolderRows,
+    palette: Palette,
+    (id, index): (Id, usize),
+) -> Option<String> {
+    // The rows' words stand where the field's text does.
+    let indent = FIELD_PAD + ICON + ICON_GAP;
+    let response = ui.interact(visible, id.with(("folder-row", index)), Sense::CLICK);
+    let fill = row.shrink2(vec2(FOLDER_PICK[0], 0.0));
+    // Named by the folder, not its place: the tint stays with the folder as the typed text changes the rows.
+    let tints = id.with(("folder-row-tint", folder));
+    let hover = tint(
+        ui.ctx(),
+        tints.with("hover"),
+        rows.highlight.is_none() && response.hovered(),
+        Color32::TRANSPARENT,
+        palette.on_glass.gamma_multiply(HOVER_OPACITY),
+    );
+    fill_unless_clear(painter, fill, FOLDER_PICK[1], tint(ui.ctx(), tints.with("lit"), rows.highlight == Some(index), hover, palette.selection));
+    let words = path_tail(folder, regular, row.width() - indent - FIELD_PAD, ui);
+    painter.text(pos2(row.left() + indent, row.center().y), Align2::LEFT_CENTER, &words, regular.clone(), palette.on_glass);
+    response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, folder));
+    let clicked = crate::overlay::fresh_click(ui, &response).then(|| folder.to_owned());
+    if words != folder {
+        response.on_hover_text(folder);
     }
     clicked
 }
@@ -971,6 +1036,119 @@ pub(crate) fn glide(ctx: &Context, id: Id, list: Id, key: Id, target: Rect, plac
         if share >= 1.0 { (target, target) } else { (from, Rect::from_min_max(from.min.lerp(target.min, share), from.max.lerp(target.max, share))) };
     ctx.data_mut(|data| data.insert_temp(id, Mark { list, key, target, from, drawn, pass, glides }));
     drawn
+}
+
+/// How a thing that arrives is painted in a frame: how opaque (0 to 1), and how far from its place. Only its paint
+/// moves: where it is placed, and so where it takes a press, is its place from its first frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arrival {
+    /// How opaque it is painted.
+    pub opacity: f32,
+    /// How far from its place it is painted.
+    pub offset: Vec2,
+}
+
+impl Arrival {
+    /// A thing at its place, whole: painted as it was drawn.
+    pub const WHOLE: Arrival = Arrival { opacity: 1.0, offset: Vec2::ZERO };
+
+    /// Whether it is painted as it was drawn.
+    #[must_use]
+    pub fn whole(self) -> bool {
+        self.opacity >= 1.0 && self.offset == Vec2::ZERO
+    }
+
+    /// The same, painted `by` further from its place.
+    #[must_use]
+    pub fn moved(self, by: Vec2) -> Arrival {
+        Arrival { offset: self.offset + by, ..self }
+    }
+}
+
+/// How the arrival `id` is painted now: it fades in from nothing and slides from `from` to its place over
+/// [`theme::MOTION_ARRIVE`], eased out, from the first frame it is asked for; exactly [`Arrival::WHOLE`] after it, and
+/// with motion off at once. `id` names this one arrival (another arrival of the same thing is another id); ask for it
+/// every frame the thing is drawn.
+#[must_use]
+pub fn arrive(ctx: &Context, id: Id, from: Vec2) -> Arrival {
+    let share = motion::flag_from(ctx, id, true, false, theme::MOTION_ARRIVE, Ease::Out);
+    if share >= 1.0 { Arrival::WHOLE } else { Arrival { opacity: share, offset: from * (1.0 - share) } }
+}
+
+/// What a place showed: the thing shown, the one before it and the pass it came in (when it came in another's place),
+/// and the pass the place was last drawn in.
+#[derive(Clone)]
+struct Showing<T> {
+    key: T,
+    came: Option<(u64, T)>,
+    pass: u64,
+}
+
+/// Notes that the place `id` (a screen, a dialog's line) shows `key` in this pass, and gives the pass `key` came in
+/// with what the place showed before it, when it came in another's place while the place was drawn: in the pass
+/// before, the place showed another. `None` while the place shows what it showed when it was first drawn after a
+/// pass it was not drawn in (the window's first frame, a dialog that opens): nothing came, all is there at once.
+/// What a thing is, is its `key`: the same key in a window of another size, scrolled, filtered or sorted, is the
+/// same thing. Asked once a pass for each place, in every pass it is drawn.
+pub(crate) fn came<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &Context, id: Id, key: T) -> Option<(u64, T)> {
+    let pass = ctx.cumulative_pass_nr();
+    let kept = ctx.data(|data| data.get_temp::<Showing<T>>(id));
+    let showing = match kept {
+        Some(kept) if kept.pass == pass => kept,
+        Some(kept) if kept.pass.saturating_add(1) == pass && kept.key == key => Showing { pass, ..kept },
+        Some(kept) if kept.pass.saturating_add(1) == pass => Showing { came: Some((pass, kept.key)), key, pass },
+        _ => Showing { key, came: None, pass },
+    };
+    let came = showing.came.clone();
+    ctx.data_mut(|data| data.insert_temp(id, showing));
+    came
+}
+
+/// How many shapes `layer` has had painted in this pass.
+fn shapes_on(ctx: &Context, layer: egui::LayerId) -> usize {
+    ctx.graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0))
+}
+
+/// Whether `shape` is part of a pane: a glass picture or a frosted sheet (a shape with a texture of its own), or a
+/// frosted pane's edge, the outline painted at once after its sheet (`sheet` is the rectangle of the sheet painted
+/// just before, kept from one shape to the next).
+fn pane_part(shape: &egui::Shape, sheet: &mut Option<Rect>) -> bool {
+    let before = sheet.take();
+    match shape {
+        egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default() => {
+            *sheet = Some(rect.rect);
+            true
+        }
+        egui::Shape::Rect(rect) => before == Some(rect.rect) && rect.fill == Color32::TRANSPARENT,
+        _ => shape.texture_id() != egui::TextureId::default(),
+    }
+}
+
+/// Draws `contents` (which paints on `layer`) and paints what it painted there as `arrival` says: its colours faded
+/// to the arrival's opacity and moved by its offset, each still cut to the room it was cut to. A pane among it (a
+/// glass picture, a frosted sheet and its edge) is left as it was painted: no pane moves or fades for an arrival.
+/// Where `contents` placed its controls, and so where they take a press, is unchanged. A whole arrival changes
+/// nothing. Gives back what `contents` returned.
+pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, contents: impl FnOnce() -> R) -> R {
+    let start = shapes_on(ctx, layer);
+    let inner = contents();
+    if arrival.whole() {
+        return inner;
+    }
+    let end = shapes_on(ctx, layer);
+    ctx.graphics_mut(|layers| {
+        let list = layers.entry(layer);
+        let mut sheet = None;
+        for index in start..end {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                if !pane_part(&clipped.shape, &mut sheet) {
+                    clipped.shape.translate(arrival.offset);
+                    crate::overlay::faded(&mut clipped.shape, arrival.opacity);
+                }
+            });
+        }
+    });
+    inner
 }
 
 #[cfg(test)]

@@ -25,8 +25,8 @@ use crate::assets::{self, Icon};
 use crate::motion::{self, Ease};
 use crate::overlay::{self, Kind};
 use crate::theme::{
-    BUTTON_HEIGHT, COUNT_GAP, COUNT_PAD, DIALOG_GAP, DIALOG_PAD, FETCH_WIDTH, HAIRLINE, HEADER_GAP, ICON, INSET_RADIUS, INTO_LINES, LINE_OPACITY,
-    MOTION_GLIDE, OUTPUT_GAP, OUTPUT_LINE, OUTPUT_PAD, OUTPUT_ROWS, OUTPUT_TEXT, PAUSE_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST,
+    ARRIVE_SLIDE, BUTTON_HEIGHT, COUNT_GAP, COUNT_PAD, DIALOG_GAP, DIALOG_PAD, FETCH_WIDTH, HAIRLINE, HEADER_GAP, ICON, INSET_RADIUS, INTO_LINES,
+    LINE_OPACITY, MOTION_GLIDE, OUTPUT_GAP, OUTPUT_LINE, OUTPUT_PAD, OUTPUT_ROWS, OUTPUT_TEXT, PAUSE_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST,
     PROGRESS_TRACK_OPACITY, PROGRESS_WIDTH, Palette, TASK_BAR, TASK_HEIGHT, TASK_NAME, TASK_PAD, TASK_ROWS, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
@@ -506,14 +506,29 @@ fn count(ui: &Ui, rect: Rect, progress: &ForkProgress, (run, going): (u64, bool)
     let share = if progress.total == 0 { 0.0 } else { f64::from(progress.done) / f64::from(progress.total) };
     let share = eased(ui.ctx(), (Id::unique("dialog-count-bar"), run), Some(share), going);
     draw_bar(&inset.painter, bar, inner.width(), share, palette);
+    // The pause's line that comes while the dialog shows drops into place from above as the dialog grows by it at once;
+    // one there as the dialog opens comes with it.
+    let ctx = ui.ctx().clone();
+    let arrival = match widgets::came(&ctx, pause_arrival(), progress.pause.is_some()) {
+        Some((since, false)) => widgets::arrive(&ctx, pause_arrival().with(since), vec2(0.0, -ARRIVE_SLIDE)),
+        _ => widgets::Arrival::WHOLE,
+    };
     if let Some(pause) = &progress.pause {
-        let top = bar.y + PROGRESS_HEIGHT + COUNT_GAP;
-        let said = pause_galley(&inset.painter, pause, inner.width());
-        let line = said.size().y.max(ICON);
-        draw_icon(&inset.painter, pos2(inner.left() + ICON / 2.0, top + line / 2.0), Icon::Pause, ICON, palette.on_glass);
-        let at = pos2(inner.left() + ICON + PAUSE_ICON_GAP, top + (line - said.size().y) / 2.0);
-        inset.painter.galley(at, said, palette.on_glass);
+        widgets::arriving(&ctx, ui.layer_id(), arrival, || {
+            let top = bar.y + PROGRESS_HEIGHT + COUNT_GAP;
+            let said = pause_galley(&inset.painter, pause, inner.width());
+            let line = said.size().y.max(ICON);
+            draw_icon(&inset.painter, pos2(inner.left() + ICON / 2.0, top + line / 2.0), Icon::Pause, ICON, palette.on_glass);
+            let at = pos2(inner.left() + ICON + PAUSE_ICON_GAP, top + (line - said.size().y) / 2.0);
+            inset.painter.galley(at, said, palette.on_glass);
+        });
     }
+}
+
+/// The place of the count's pause line, as it notes whether the line is shown ([`widgets::came`]) and names its
+/// arrival.
+pub(super) fn pause_arrival() -> Id {
+    Id::unique("dialog-count-pause-arrival")
 }
 
 /// Gives the line under the title of `header` (at `rect`) the whole of `folder` as its hover text, when the line
@@ -1362,5 +1377,74 @@ mod tests {
         let midway = width(&mut window, f64::from(MOTION_GLIDE) / 2.0);
         assert!(quarter < midway && midway < (TASK_BAR * 0.75).round(), "halfway: {midway}");
         assert!((width(&mut window, f64::from(MOTION_GLIDE)) - (TASK_BAR * 0.75).round()).abs() < 1e-3);
+    }
+
+    /// One frame of a run of the dialog `window`, `after` seconds on: where the pause's words were painted and in what
+    /// colour, the glass wanted, and whether a frame was asked for.
+    type Seen = (Option<(Pos2, egui::Color32)>, Vec<crate::baker::Want>, bool);
+
+    /// A fetch's dialog opened and at rest (motion on when `motion`, its glass baked), then the fetch pauses; gives each
+    /// frame from the pause on, `afters` seconds apart, and how many panes were baked from the dialog's first frame on.
+    fn a_fetch_that_pauses(motion: bool, afters: &[f64]) -> (Window, Vec<Seen>, u64) {
+        let pause = "The fetch timed out. Paused, going on in 0:12.";
+        let mut window = Window::new(fetch_session(&fetched(false)));
+        crate::motion::set_on(&window.ctx, motion);
+        window.baker = Some(crate::baker::Baker::new());
+        let before = crate::baker::bakes();
+        let mut time = 10.0;
+        for after in [0.0, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+        }
+        assert!(window.shows(Which::Progress) && window.ink(pause).is_none());
+        let repos = window.session.repos_mut().unwrap();
+        for (line, progress) in &fetched(true)[2..] {
+            repos.on_msg(Msg::Job(JobEvent::Line(line.clone(), *progress)));
+        }
+        let mut seen = Vec::new();
+        for after in afters {
+            time += after;
+            window.frame_at(Vec::new(), Some(time));
+            seen.push((window.ink(pause), window.wanted.clone(), window.repaint));
+        }
+        (window, seen, crate::baker::bakes() - before)
+    }
+
+    #[test]
+    fn a_pause_that_comes_drops_into_place_while_the_dialog_grows_at_once_and_bakes_as_without_motion() {
+        let arrive = f64::from(crate::theme::MOTION_ARRIVE);
+        let afters = [0.01, arrive / 2.0, arrive / 2.0 + 0.001, 0.1, 0.1];
+        let (_, still, still_bakes) = a_fetch_that_pauses(false, &afters);
+        let (_, moving, moving_bakes) = a_fetch_that_pauses(true, &afters);
+        assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
+        assert!(still_bakes >= 2, "the dialog's glass was baked as it opened and as it grew: {still_bakes}");
+        let (rest, ink) = still[0].0.expect("no pause drawn");
+        for (frame, (still, moving)) in still.iter().zip(&moving).enumerate() {
+            // The dialog's glass is its final, taller one from the pause's first frame on, as without motion.
+            assert_eq!(moving.1, still.1, "frame {frame}: the glass wanted");
+            assert_eq!(still.0, Some((rest, ink)), "frame {frame}: without motion the pause is at once");
+            assert!(!still.2 || frame == 0, "frame {frame}: without motion a frame was asked for");
+        }
+        // With motion: from nothing and the slide above its place, on its way, then exactly there; then no frame.
+        let at = |frame: usize| moving[frame].0.unwrap();
+        assert_eq!(at(0).0, rest - vec2(0.0, crate::theme::ARRIVE_SLIDE));
+        assert_eq!(at(0).1.a(), 0, "{:?}", at(0).1);
+        assert!(moving[0].2, "an arrival asks for frames");
+        let (midway, colour) = at(1);
+        assert!((midway.x - rest.x).abs() < 1e-3 && rest.y - crate::theme::ARRIVE_SLIDE < midway.y && midway.y < rest.y, "{midway:?} for {rest:?}");
+        assert!(0 < colour.a() && colour.a() < ink.a(), "{colour:?} for {ink:?}");
+        assert_eq!(at(2), (rest, ink), "not whole once its time is over");
+        assert!(!moving[4].2, "a pause at rest asks for frames");
+    }
+
+    #[test]
+    fn a_click_on_hide_while_the_pause_comes_hides_the_run() {
+        let (mut window, seen, _) = a_fetch_that_pauses(true, &[0.01]);
+        assert_eq!(seen[0].0.unwrap().1.a(), 0, "the pause has only begun to come");
+        // Hide stands lower now: the dialog grew by the pause's line at once.
+        let (hide, _) = window.buttons().into_iter().find(|(_, words)| words == "Hide").unwrap();
+        window.click(hide.center());
+        assert!(!window.open(), "the click on Hide's new place missed it");
+        assert!(window.repos().job.is_some(), "hiding ended the run");
     }
 }

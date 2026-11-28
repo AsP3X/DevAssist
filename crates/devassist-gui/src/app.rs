@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use devassist_core::config::{self, Settings};
 use devassist_glass::gpu;
-use egui::{Color32, LayerId, Mesh};
+use egui::{Color32, LayerId, Mesh, vec2};
 
 use crate::assets;
 use crate::baker::{Baker, Scene, Sheet};
@@ -19,7 +19,8 @@ use crate::repos_view::Status;
 use crate::screenshot;
 use crate::session::Session;
 use crate::shell::{self, Page, Shown};
-use crate::theme::{self, Mode, NOTICE_TIME, RESIZE_SETTLE, Surface};
+use crate::theme::{self, ARRIVE_SLIDE, Mode, NOTICE_TIME, RESIZE_SETTLE, Surface};
+use crate::widgets;
 
 /// The window's title, and the app's name to the system.
 const TITLE: &str = "DevAssist";
@@ -325,6 +326,40 @@ impl Pages {
         let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
+        // The screen that comes in another's place fades in and slides from the side it comes from: the forks from the
+        // right, the table back from the left. Its glass is whole at once; what was there goes.
+        let key = match &planned.forks {
+            Some(_) => On::Forks(session.repos().and_then(|repos| repos.forks.as_ref()).map_or_default(|view| view.repo.clone())),
+            None if planned.on_repositories => On::Table,
+            None => On::Elsewhere,
+        };
+        let arrival = match (widgets::came(&ctx, screen_arrival(), key.clone()), &key) {
+            (Some((since, _)), On::Forks(_)) => widgets::arrive(&ctx, screen_arrival().with(since), vec2(ARRIVE_SLIDE, 0.0)),
+            (Some((since, On::Forks(_))), On::Table) => widgets::arrive(&ctx, screen_arrival().with(since), vec2(-ARRIVE_SLIDE, 0.0)),
+            _ => widgets::Arrival::WHOLE,
+        };
+        let layer = ui.layer_id();
+        widgets::arriving(&ctx, layer, arrival, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
+        // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
+        // their filter has no keyboard.
+        if !session.repos().is_some_and(forks_screen::shown) {
+            self.forks = forks_screen::Screen::default();
+            forks_screen::leave(&ctx);
+        }
+    }
+
+    /// Draws the screen of `planned` under the shell and does what its presses ask of `session`; `back` is whether the
+    /// shell's button back was pressed, `keys` whether the screen has the keyboard and takes presses.
+    fn draw_screen(
+        &mut self,
+        ui: &mut egui::Ui,
+        planned: &Planned,
+        session: &mut Session,
+        sheet: Option<&Sheet>,
+        mode: Mode,
+        (back, keys): (bool, bool),
+    ) {
+        let ctx = ui.ctx().clone();
         if let Some(forks_plan) = &planned.forks {
             // The table's filter does not keep the keyboard under the forks, nor get it back after them.
             repos_screen::leave(&ctx, &mut self.screen);
@@ -340,13 +375,21 @@ impl Pages {
         } else {
             shell::placeholder(ui, planned.layout.panel, sheet, theme::palette(mode));
         }
-        // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
-        // their filter has no keyboard.
-        if !session.repos().is_some_and(forks_screen::shown) {
-            self.forks = forks_screen::Screen::default();
-            forks_screen::leave(&ctx);
-        }
     }
+}
+
+/// Which screen the window shows, as its arrival knows it: the forks of a repository (by its row's name), the
+/// Repositories table, or another page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum On {
+    Forks(String),
+    Table,
+    Elsewhere,
+}
+
+/// The place of the window's screen, as it notes which screen it shows ([`widgets::came`]) and names its arrival.
+fn screen_arrival() -> egui::Id {
+    egui::Id::unique("app-screen-arrival")
 }
 
 // Copied from Quill (pencraft) app/src/app.rs at 6c6a0cc: `edge_at` and `resize_edges`.
@@ -522,5 +565,369 @@ mod tests {
         assert_eq!(edge_at(window, pos2(2.0, 898.0)), Some(To::SouthWest));
         assert_eq!(edge_at(window, pos2(10.0, 2.0)), Some(To::NorthWest));
         assert_eq!(edge_at(window, pos2(-5.0, 400.0)), None);
+    }
+
+    /// The window's pages as the app runs them, their glass baked by a baker of their own, on a clock the test moves.
+    struct Running {
+        ctx: egui::Context,
+        pages: Pages,
+        session: Session,
+        baker: Baker,
+        time: f64,
+        size: egui::Vec2,
+        /// The last frame asked for the next one at once.
+        repaint: bool,
+        /// The glass the last frame wanted baked.
+        wanted: Vec<crate::baker::Want>,
+        /// The texts the last frame painted: their words, where, and in what colour (their fade in its alpha).
+        inks: Vec<(String, egui::Pos2, Color32)>,
+        /// Where the last frame painted its panes: each shape with a picture of its own (glass, the frosted sheet).
+        panes: Vec<egui::Rect>,
+    }
+
+    impl Running {
+        /// The demo's pages in a window of 1440 by 900, motion on when `motion`, the sidebar shown when `sidebar`.
+        fn new(motion: bool, sidebar: bool, session: Session) -> Running {
+            let ctx = crate::widgets::tests::context();
+            motion::set_on(&ctx, motion);
+            Running {
+                ctx,
+                pages: Pages { sidebar_shown: sidebar, ..Pages::default() },
+                session,
+                baker: Baker::new(),
+                time: 10.0,
+                size: egui::vec2(1440.0, 900.0),
+                repaint: false,
+                wanted: Vec::new(),
+                inks: Vec::new(),
+                panes: Vec::new(),
+            }
+        }
+
+        /// One frame, `after` seconds after the last, with `events`.
+        fn frame(&mut self, after: f64, events: Vec<egui::Event>) {
+            self.time += after;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let (pages, session, baker, size, time) = (&mut self.pages, &mut self.session, &mut self.baker, self.size, self.time);
+            let mut wanted = Vec::new();
+            let output = self.ctx.clone().run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let painter = ctx.layer_painter(LayerId::background());
+                let planned = pages.plan(&painter, size, session);
+                let wants = planned.wants();
+                let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
+                for drawn in baker.frame(&ctx, &scene, wants.as_slice(), std::time::Duration::from_secs_f64(time)) {
+                    let mut mesh = Mesh::with_texture(drawn.texture);
+                    mesh.add_rect_with_uv(drawn.rect, drawn.uv, Color32::WHITE);
+                    painter.add(mesh);
+                }
+                let sheet = baker.sheet(Surface::Panel);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), Mode::Light, None));
+                wanted = wants.as_slice().to_vec();
+            });
+            self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
+            self.wanted = wanted;
+            self.inks = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos, text.fallback_color)),
+                    _ => None,
+                })
+                .collect();
+            self.panes = output
+                .shapes
+                .iter()
+                .filter(|clipped| clipped.shape.texture_id() != egui::TextureId::default())
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+
+        /// A click at `at`, its frames `step` seconds apart.
+        fn click(&mut self, at: egui::Pos2, step: f64) {
+            for events in clicked(at) {
+                self.frame(step, events);
+            }
+        }
+
+        /// Where the text `words` was painted last in the last frame and in what colour: the screen's over the
+        /// sidebar's (a group can share its name with a label there).
+        fn ink(&self, words: &str) -> Option<(egui::Pos2, Color32)> {
+            self.inks.iter().rev().find(|(said, ..)| said == words).map(|(_, at, colour)| (*at, *colour))
+        }
+
+        /// The window's layout in the next frame, as its pages plan it.
+        fn layout(&self) -> shell::Layout {
+            let toolbar = self.session.repos().is_some_and(|repos| repos.forks.is_some()) || repos_screen::has_toolbar(&self.session);
+            shell::layout(self.size, self.pages.sidebar_shown, toolbar)
+        }
+    }
+
+    /// What one frame of a [`Running`] window showed of some words: each one's place and colour, the glass wanted, the
+    /// panes painted, and whether a frame was asked for.
+    type Look = (Vec<Option<(egui::Pos2, Color32)>>, Vec<crate::baker::Want>, Vec<egui::Rect>, bool);
+
+    /// The frames `afters` seconds apart of `window` after `change`, each as it showed `words`.
+    fn after_change(window: &mut Running, change: impl FnOnce(&mut Running), afters: &[f64], words: &[&str]) -> Vec<Look> {
+        change(window);
+        afters
+            .iter()
+            .map(|after| {
+                window.frame(*after, Vec::new());
+                (words.iter().map(|words| window.ink(words)).collect(), window.wanted.clone(), window.panes.clone(), window.repaint)
+            })
+            .collect()
+    }
+
+    /// The frames of a change seen with motion off (`still`) and on (`moving`): the glass wanted and the panes painted are
+    /// the same in every frame, and without motion every one of the words is at once where it rests; with motion each
+    /// that `came` is painted from nothing at `from` off its place in the first frame, on its way in the second and whole
+    /// in the third, and the rest are whole at their places throughout; the fifth asks for no frame.
+    fn an_arrival(still: &[Look], moving: &[Look], came: &[bool], from: egui::Vec2) {
+        let rest = &still[0].0;
+        for (frame, (still, moving)) in still.iter().zip(moving).enumerate() {
+            assert_eq!(moving.1, still.1, "frame {frame}: the glass wanted");
+            assert_eq!(moving.2, still.2, "frame {frame}: the panes painted");
+            assert_eq!(&still.0, rest, "frame {frame}: without motion all is at once where it rests");
+        }
+        for (index, came) in came.iter().enumerate() {
+            let (place, ink) = rest[index].unwrap_or_else(|| panic!("text {index} is not painted"));
+            let first = moving[0].0[index].unwrap();
+            if *came {
+                assert_eq!((first.0, first.1.a()), (place + from, 0), "text {index}: it did not come from {from:?}");
+                let (midway, colour) = moving[1].0[index].unwrap();
+                let between = |a: f32, b: f32, x: f32| a.min(b) < x && x < a.max(b);
+                let moved = if from.x == 0.0 { between(place.y, place.y + from.y, midway.y) } else { between(place.x, place.x + from.x, midway.x) };
+                assert!(moved && 0 < colour.a() && colour.a() < ink.a(), "text {index}: {midway:?} {colour:?} for {place:?} {ink:?}");
+            } else {
+                assert_eq!(first, (place, ink), "text {index}: what was there came again");
+            }
+            assert_eq!(moving[2].0[index], Some((place, ink)), "text {index}: not whole once its time is over");
+        }
+        assert!(moving[0].3, "an arrival asks for frames");
+        assert!(!moving[4].3, "at rest a frame was asked for");
+    }
+
+    /// The frames after an arrival's change: its first, midway, just past its time, and two more.
+    fn arrival_frames() -> [f64; 5] {
+        let arrive = f64::from(theme::MOTION_ARRIVE);
+        [0.01, arrive / 2.0, arrive / 2.0 + 0.001, 0.1, 0.1]
+    }
+
+    /// A window at rest on the demo, motion on when `motion`, the sidebar shown when `sidebar`; and the bakes before it.
+    fn at_rest(motion: bool, sidebar: bool) -> (Running, u64) {
+        let before = crate::baker::bakes();
+        let mut window = Running::new(motion, sidebar, Session::demo(demo::repos()));
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        (window, before)
+    }
+
+    #[test]
+    fn the_sidebars_rows_come_from_the_left_as_it_shows_and_nothing_else_moves_or_bakes_more() {
+        // A sidebar row, the top row's main button, the table's head and a repository's name: only the row comes.
+        let words = ["Docker", "Add repository", "Repository", "api"];
+        let show = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
+        let (mut still, before) = at_rest(false, false);
+        let seen_still = after_change(&mut still, show, &arrival_frames(), &words);
+        let still_bakes = crate::baker::bakes() - before;
+        let (mut moving, before) = at_rest(true, false);
+        assert!(moving.ink("Docker").is_none());
+        let seen_moving = after_change(&mut moving, show, &arrival_frames(), &words);
+        assert_eq!(crate::baker::bakes() - before, still_bakes, "motion baked more glass");
+        assert!(still.pages.sidebar_shown && moving.pages.sidebar_shown);
+        an_arrival(&seen_still, &seen_moving, &[true, false, false, false], egui::vec2(-theme::ARRIVE_SLIDE, 0.0));
+        // Hidden again, its rows go at once.
+        moving.click(moving.layout().toggle.center(), 0.01);
+        moving.frame(0.01, Vec::new());
+        assert!(moving.ink("Docker").is_none(), "the rows stayed as the sidebar went");
+    }
+
+    #[test]
+    fn a_click_on_a_sidebar_row_while_the_rows_come_chooses_that_page() {
+        let (mut window, _) = at_rest(true, false);
+        window.click(window.layout().toggle.center(), 0.01);
+        window.frame(0.01, Vec::new());
+        let (_, colour) = window.ink("Docker").unwrap();
+        assert!(colour.a() < 64, "the rows have only begun to come: {colour:?}");
+        let docker = shell::page_rows(window.layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
+        window.click(docker.center(), 0.01);
+        assert_eq!(window.pages.page, Page::Docker, "the click on Docker's place missed it");
+    }
+
+    #[test]
+    fn the_forks_come_from_the_right_and_the_table_back_from_the_left_and_no_glass_moves_or_bakes_more() {
+        let words = ["Fork", "Repository", "Repositories"];
+        let open = |window: &mut Running| demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        let back = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
+        let mut seen = Vec::new();
+        for motion in [false, true] {
+            let (mut window, before) = at_rest(motion, true);
+            let forks = after_change(&mut window, open, &arrival_frames(), &words[..1]);
+            let table = after_change(&mut window, back, &arrival_frames(), &words[1..]);
+            assert!(window.session.repos().unwrap().forks.is_none());
+            seen.push((forks, table, crate::baker::bakes() - before));
+        }
+        let [(still_forks, still_table, still_bakes), (moving_forks, moving_table, moving_bakes)] = &seen[..] else { unreachable!() };
+        assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
+        an_arrival(still_forks, moving_forks, &[true], egui::vec2(theme::ARRIVE_SLIDE, 0.0));
+        // The sidebar's rows are the shell's: there at once.
+        an_arrival(still_table, moving_table, &[true, false], egui::vec2(-theme::ARRIVE_SLIDE, 0.0));
+    }
+
+    #[test]
+    fn nothing_comes_in_the_first_frame_nor_as_the_window_is_resized() {
+        let words = ["Docker", "Repository", "api"];
+        let looks = |window: &Running| words.map(|words| window.ink(words));
+        let mut still = Running::new(false, true, Session::demo(demo::repos()));
+        let mut moving = Running::new(true, true, Session::demo(demo::repos()));
+        for (after, size) in [(0.0, egui::vec2(1440.0, 900.0)), (0.1, egui::vec2(1440.0, 900.0)), (0.01, egui::vec2(1200.0, 800.0))] {
+            for window in [&mut still, &mut moving] {
+                window.size = size;
+                window.frame(after, Vec::new());
+            }
+            assert!(looks(&still).iter().all(Option::is_some));
+            assert_eq!(looks(&moving), looks(&still), "at {size:?} something came");
+        }
+    }
+
+    /// The demo's first group: its name in the core, its header's words and its repositories' names; and the line after
+    /// its rows: the next group's header.
+    fn first_group(window: &Running) -> (String, Vec<String>, String) {
+        let lines = crate::repos_view::lines(window.session.repos().unwrap());
+        let mut groups = lines.iter().filter_map(|line| match line {
+            crate::repos_view::Line::Group(group) => Some(group),
+            crate::repos_view::Line::Repo(_) => None,
+        });
+        let (first, next) = (groups.next().unwrap(), groups.next().unwrap());
+        let start = lines.iter().position(|line| matches!(line, crate::repos_view::Line::Group(group) if group.key == first.key)).unwrap();
+        let names = lines[start + 1..]
+            .iter()
+            .map_while(|line| match line {
+                crate::repos_view::Line::Repo(repo) => Some(repo.name.clone()),
+                crate::repos_view::Line::Group(_) => None,
+            })
+            .collect();
+        let group = first.key.strip_prefix(devassist_core::repos::state::GROUP_KEY).unwrap().to_owned();
+        (group, names, next.name.clone())
+    }
+
+    /// Folds or unfolds the group `group`, as a press on its header does.
+    fn fold(window: &mut Running, group: &str) {
+        window.session.repos_mut().unwrap().toggle_group(group);
+    }
+
+    #[test]
+    fn a_fold_moves_no_glass_so_the_rows_below_glide_and_the_rows_unfolded_come_from_above() {
+        let mut seen = Vec::new();
+        for motion in [false, true] {
+            let (mut window, before) = at_rest(motion, true);
+            let (group, names, next) = first_group(&window);
+            assert!(names.len() >= 2, "{names:?}");
+            let wanted = window.wanted.clone();
+            let mut words: Vec<&str> = vec![next.as_str()];
+            words.extend(names.iter().map(String::as_str));
+            // The frames of a glide, which is longer than an arrival: its first, midway, just past its time, two more.
+            let glide = f64::from(theme::MOTION_GLIDE);
+            assert!(glide >= f64::from(theme::MOTION_ARRIVE));
+            let frames = [0.01, glide / 2.0, glide / 2.0 + 0.001, 0.1, 0.1];
+            let folded = after_change(&mut window, |window| fold(window, &group), &frames, &words);
+            // The finding: a fold changes no glass. The table is drawn on the one frosted panel, which is no picture;
+            // the glass panes (the sidebar, the top row's, the toolbar's capsules, the status bar) stay as they were.
+            assert_eq!(window.wanted, wanted, "a fold moved a glass pane");
+            let unfolded = after_change(&mut window, |window| fold(window, &group), &frames, &words);
+            assert_eq!(window.wanted, wanted, "an unfold moved a glass pane");
+            seen.push((folded, unfolded, crate::baker::bakes() - before, names.len()));
+        }
+        let [(still_folded, still_unfolded, still_bakes, rows), (moving_folded, moving_unfolded, moving_bakes, _)] = &seen[..] else {
+            unreachable!()
+        };
+        assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
+        // The fold's rows go at once; the next group's header glides up from where it was, by the rows that went.
+        let by = theme::ROW_HEIGHT * f32::from(u8::try_from(*rows).unwrap());
+        a_glide(still_folded, moving_folded, by);
+        for (frame, look) in moving_folded.iter().enumerate() {
+            assert!(look.0[1..].iter().all(Option::is_none), "frame {frame}: a folded row stayed");
+        }
+        // Unfolded: the next header glides down from where it was, and the group's rows come from above.
+        a_glide(still_unfolded, moving_unfolded, -by);
+        let came: Vec<bool> = std::iter::once(false).chain(std::iter::repeat_n(true, *rows)).collect();
+        let only_rows = |looks: &[Look]| -> Vec<Look> {
+            looks.iter().map(|(inks, wanted, panes, repaint)| (inks[1..].to_vec(), wanted.clone(), panes.clone(), *repaint)).collect()
+        };
+        an_arrival(&only_rows(still_unfolded), &only_rows(moving_unfolded), &came[1..], egui::vec2(0.0, -theme::ARRIVE_SLIDE));
+    }
+
+    /// The frames of a fold seen with motion off (`still`) and on (`moving`), the first word's line `by` points below its
+    /// new place before it (above for less than 0): without motion it is there at once; with motion it is painted where
+    /// it was in the first frame, on its way in the second, whole at its place in the third, as opaque throughout; the
+    /// glass wanted and the panes painted are the same in every frame; the fifth asks for no frame.
+    fn a_glide(still: &[Look], moving: &[Look], by: f32) {
+        let (place, ink) = still[0].0[0].unwrap();
+        for (frame, (still, moving)) in still.iter().zip(moving).enumerate() {
+            assert_eq!(moving.1, still.1, "frame {frame}: the glass wanted");
+            assert_eq!(moving.2, still.2, "frame {frame}: the panes painted");
+            assert_eq!(still.0[0], Some((place, ink)), "frame {frame}: without motion the line is at once where it rests");
+        }
+        let at = |frame: usize| moving[frame].0[0].unwrap();
+        assert!(
+            (at(0).0.y - (place.y + by)).abs() < 1e-3 && (at(0).0.x - place.x).abs() < 1e-3 && at(0).1 == ink,
+            "{:?}, not {by} from {place:?}",
+            at(0)
+        );
+        let midway = at(1).0.y;
+        assert!(place.y.min(place.y + by) < midway && midway < place.y.max(place.y + by) && at(1).1 == ink, "{midway} on the way from {by}");
+        assert_eq!(at(2), (place, ink), "not at its place once the glide is over");
+        assert!(moving[0].3 && !moving[4].3, "a glide asks for frames while it runs, and only then");
+    }
+
+    #[test]
+    fn a_click_on_a_row_while_it_glides_after_a_fold_picks_that_row_at_its_new_place() {
+        let (mut still, _) = at_rest(false, true);
+        let (group, _, next) = first_group(&still);
+        fold(&mut still, &group);
+        still.frame(0.01, Vec::new());
+        let (place, _) = still.ink(&next).unwrap();
+        let (mut window, _) = at_rest(true, true);
+        fold(&mut window, &group);
+        window.frame(0.01, Vec::new());
+        let (painted, _) = window.ink(&next).unwrap();
+        assert!(painted.y > place.y + theme::ROW_HEIGHT, "the header has only begun to glide: {painted:?} for {place:?}");
+        window.click(place + egui::vec2(4.0, 6.0), 0.01);
+        let chosen = window.session.repos().unwrap().selected.clone();
+        assert!(chosen.as_deref().is_some_and(|key| key.ends_with(&next)), "the click on {next}'s new place picked {chosen:?}");
+    }
+
+    /// A change a test makes to a [`Running`] window.
+    type Change = Box<dyn Fn(&mut Running)>;
+
+    #[test]
+    fn a_filter_a_sort_and_a_scroll_move_no_row_and_bring_none_in() {
+        let words = ["home", "Work", "api", "web", "notes", "sandbox"];
+        let changes: [(&str, Change); 4] = [
+            ("filtered", Box::new(|window: &mut Running| window.session.repos_mut().unwrap().set_list_filter("e"))),
+            ("unfiltered", Box::new(|window: &mut Running| window.session.repos_mut().unwrap().set_list_filter(""))),
+            ("sorted", Box::new(|window: &mut Running| window.session.repos_mut().unwrap().toggle_sort())),
+            (
+                "scrolled",
+                Box::new(|window: &mut Running| {
+                    let at = window.layout().panel.center();
+                    window.frame(0.01, vec![egui::Event::PointerMoved(at), crate::dialogs::testing::wheel(-60.0)]);
+                }),
+            ),
+        ];
+        let (mut still, _) = at_rest(false, true);
+        let (mut moving, _) = at_rest(true, true);
+        for (what, change) in &changes {
+            let still_seen = after_change(&mut still, change, &[0.01], &words);
+            let moving_seen = after_change(&mut moving, change, &[0.01], &words);
+            assert_eq!(moving_seen[0].0, still_seen[0].0, "{what}: a row moved or came");
+            assert!(still_seen[0].0.iter().any(Option::is_some), "{what}: no row to look at");
+        }
     }
 }

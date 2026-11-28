@@ -108,6 +108,9 @@ pub(crate) struct Window {
     pub(crate) wanted: Vec<Want>,
     /// The shapes the last frame painted for the ghosts of what went from the overlay.
     pub(crate) ghost: Vec<egui::epaint::ClippedShape>,
+    /// The texts the last frame painted, in their order: each one's words, where it was painted, and its colour as
+    /// painted (its fade's opacity in its alpha).
+    pub(crate) inks: Vec<(String, Pos2, egui::Color32)>,
 }
 
 impl Window {
@@ -130,6 +133,7 @@ impl Window {
             baker: None,
             wanted: Vec::new(),
             ghost: Vec::new(),
+            inks: Vec::new(),
         }
     }
 
@@ -208,6 +212,14 @@ impl Window {
                 _ => None,
             })
             .collect();
+        self.inks = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos, text.fallback_color)),
+                _ => None,
+            })
+            .collect();
         output.drop_without_applying_deltas();
         (self.plan, self.baked, self.baked_side, self.painted) = (plan, baked, baked_side, painted);
     }
@@ -241,6 +253,11 @@ impl Window {
 
     pub(crate) fn job(&self) -> &Job {
         self.repos().job.as_ref().unwrap()
+    }
+
+    /// Where the text `words` was painted in the last frame, and its colour as painted.
+    pub(crate) fn ink(&self, words: &str) -> Option<(Pos2, egui::Color32)> {
+        self.inks.iter().find(|(said, ..)| said == words).map(|(_, at, colour)| (*at, *colour))
     }
 
     /// Whether the last frame painted a ghost of something that went from the overlay.

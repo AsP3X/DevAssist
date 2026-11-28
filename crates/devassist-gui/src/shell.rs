@@ -7,6 +7,7 @@
 use devassist_core::update::VERSION;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Painter, PointerButton, Pos2, Rect, Response, Role, Sense, Ui, Vec2, ViewportCommand, WidgetInfo, pos2,
+    vec2,
 };
 
 use crate::assets::{self, Icon};
@@ -16,10 +17,10 @@ use crate::motion::{self, Ease};
 use crate::overlay;
 use crate::repos_view::Status;
 use crate::theme::{
-    self, BADGE_HEIGHT, BADGE_INSET, BADGE_PAD, BAR_GAP, BAR_HEIGHT, CAPTION_BUTTON, GROUP_GAP, HOVER_OPACITY, ICON, ICON_GAP, INSET, LABEL_GAP,
-    LABEL_ROW, Mode, NAV_ROW, Palette, RADIUS_PANE, RADIUS_PANEL, RADIUS_ROW, RADIUS_SMALL, ROW_GAP, ROW_PADDING, SIDEBAR_PADDING, SIDEBAR_TOP,
-    SIDEBAR_WIDTH, STATUS_GAP, STATUS_HEIGHT, STATUS_ICON, STATUS_ICON_GAP, STATUS_PADDING, STATUS_PATH_LEAST, Surface, TEXT, TEXT_SMALL, TEXT_TITLE,
-    TITLE_ROOM, WORKSPACE_MARK,
+    self, ARRIVE_SLIDE, BADGE_HEIGHT, BADGE_INSET, BADGE_PAD, BAR_GAP, BAR_HEIGHT, CAPTION_BUTTON, GROUP_GAP, HOVER_OPACITY, ICON, ICON_GAP, INSET,
+    LABEL_GAP, LABEL_ROW, Mode, NAV_ROW, Palette, RADIUS_PANE, RADIUS_PANEL, RADIUS_ROW, RADIUS_SMALL, ROW_GAP, ROW_PADDING, SIDEBAR_PADDING,
+    SIDEBAR_TOP, SIDEBAR_WIDTH, STATUS_GAP, STATUS_HEIGHT, STATUS_ICON, STATUS_ICON_GAP, STATUS_PADDING, STATUS_PATH_LEAST, Surface, TEXT,
+    TEXT_SMALL, TEXT_TITLE, TITLE_ROOM, WORKSPACE_MARK,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -268,8 +269,14 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
 
     // The rest of a double click whose first click closed an overlay chooses nothing here.
     let stale = overlay::stale_click(ui.ctx());
+    // Shown again, the sidebar's rows come in from the left over its glass, which is whole at once; hidden, they go.
+    let ctx = ui.ctx().clone();
+    let arrival = match widgets::came(&ctx, sidebar_arrival(), layout.sidebar.is_positive()) {
+        Some((since, false)) if layout.sidebar.is_positive() => widgets::arrive(&ctx, sidebar_arrival().with(since), vec2(-ARRIVE_SLIDE, 0.0)),
+        _ => widgets::Arrival::WHOLE,
+    };
     if layout.sidebar.is_positive()
-        && let Some(chosen) = draw_sidebar(ui, layout.sidebar, *page, shown.waiting, palette)
+        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, || draw_sidebar(ui, layout.sidebar, *page, shown.waiting, palette))
         && !stale
     {
         *page = chosen;
@@ -335,6 +342,11 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
 
     draw_status(ui, layout.status, shown.status, palette);
     back
+}
+
+/// The place of the sidebar's rows, as it notes whether they are shown ([`widgets::came`]) and names their arrival.
+pub(crate) fn sidebar_arrival() -> Id {
+    Id::unique("shell-sidebar-arrival")
 }
 
 /// One of the window's own buttons: its icon, what it asks of the window, where it is and what it heard.

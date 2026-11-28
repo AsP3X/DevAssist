@@ -454,7 +454,7 @@ fn shapes_on(ctx: &Context, layer: LayerId) -> usize {
 }
 
 /// `shape` drawn `opacity` as opaque, as egui's painter fades what it paints.
-fn faded(shape: &mut egui::Shape, opacity: f32) {
+pub(crate) fn faded(shape: &mut egui::Shape, opacity: f32) {
     if opacity < 1.0 {
         egui::epaint::shape_transform::adjust_colors(shape, move |colour| {
             if *colour != Color32::PLACEHOLDER {
