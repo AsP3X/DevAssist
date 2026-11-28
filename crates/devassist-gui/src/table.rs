@@ -8,7 +8,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use egui::epaint::CornerRadiusF32;
-use egui::{Align2, Color32, FontFamily, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, Context, FontFamily, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
@@ -139,16 +139,18 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
 
     // The lines are clipped to the body, and their fills and lines also to the panel's round corners.
     ui.set_clip_rect(body.intersect(outer_clip));
+    let ctx = ui.ctx().clone();
     for (index, row) in placed(body, &heights, *scroll) {
         let shown = row.intersect(body);
         let hovered = ui.rect_contains_pointer(shown) && takes_hover(&lines[index]);
-        let fill = Fill { row, shown, panel: rect, under_line: index + 1 < lines.len(), hovered };
+        // A line's tints are named by its key, so they stay with it as the lines are filtered, sorted or folded.
+        let fill = |id: Id| Fill { row, shown, panel: rect, under_line: index + 1 < lines.len(), hover: hover_tint(&ctx, id, hovered, palette) };
         match &lines[index] {
             Line::Group(group) => {
                 let response = ui.interact(shown, ui.scope_id().with(("table-group", &group.key)), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.name));
-                let highlight = if group.chosen { palette.selection } else { Color32::TRANSPARENT };
-                draw_fill(ui.painter(), &fill, &[soft(palette, GROUP_FILL_OPACITY), highlight], palette);
+                let highlight = widgets::tint(ui.ctx(), response.id.with("chosen"), group.chosen, Color32::TRANSPARENT, palette.selection);
+                draw_fill(ui.painter(), &fill(response.id), &[soft(palette, GROUP_FILL_OPACITY), highlight], palette);
                 draw_group(ui, row, &columns, group, palette);
                 if response.clicked() {
                     did = Did::Folded(group.key.clone());
@@ -157,7 +159,7 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
             Line::Repo(repo) => {
                 let response = ui.interact(shown, ui.scope_id().with(("table-row", &repo.key)), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::labeled(Role::Row, true, &repo.name));
-                draw_fill(ui.painter(), &fill, &[repo_fill(repo, palette, mode)], palette);
+                draw_fill(ui.painter(), &fill(response.id), &[repo_fill(&ctx, response.id, repo, palette, mode)], palette);
                 draw_repo(ui, row, &columns, repo, palette);
                 let tick = if repo.ticked { Tick::On } else { Tick::Off };
                 // Placed on the whole row, so the box keeps to the row's centre line; the clip keeps its press to the
@@ -268,15 +270,16 @@ fn cell(row: Rect, span: Span) -> Rect {
 }
 
 /// A repository row's fill: the ticked rows filled as the drawing fills them, the highlighted one (the keyboard's
-/// place) in the selection colour; a row that is both shows the ticked fill.
-fn repo_fill(repo: &RepoLine, palette: Palette, mode: Mode) -> Color32 {
-    if repo.ticked {
-        theme::selected_fill(mode)
-    } else if repo.chosen {
-        palette.selection
-    } else {
-        Color32::TRANSPARENT
-    }
+/// place) in the selection colour; a row that is both shows the ticked fill. Each fades in and out
+/// ([`widgets::tint`]) under the ids of the row's `id`.
+fn repo_fill(ctx: &Context, id: Id, repo: &RepoLine, palette: Palette, mode: Mode) -> Color32 {
+    let chosen = widgets::tint(ctx, id.with("chosen"), repo.chosen, Color32::TRANSPARENT, palette.selection);
+    widgets::tint(ctx, id.with("ticked"), repo.ticked, chosen, theme::selected_fill(mode))
+}
+
+/// The hover's tint over the line of `id`: the hover's fill while `hovered`, fading in and out.
+pub(crate) fn hover_tint(ctx: &Context, id: Id, hovered: bool, palette: Palette) -> Color32 {
+    widgets::tint(ctx, id.with("hover"), hovered, Color32::TRANSPARENT, soft(palette, HOVER_OPACITY))
 }
 
 /// Whether the hover is painted over a line under the pointer: not over a ticked or highlighted row, nor over a
@@ -299,15 +302,14 @@ pub(crate) struct Fill {
     pub(crate) panel: Rect,
     /// A line is drawn along the row's bottom.
     pub(crate) under_line: bool,
-    /// The pointer is over it.
-    pub(crate) hovered: bool,
+    /// The hover's tint over it ([`hover_tint`]): clear while the pointer is elsewhere.
+    pub(crate) hover: Color32,
 }
 
-/// Paints a line's fills, one over the other, the hover's over them, and the line under it; each cut to the
+/// Paints a line's fills, one over the other, the hover's tint over them, and the line under it; each cut to the
 /// panel's round corners.
 pub(crate) fn draw_fill(painter: &Painter, fill: &Fill, fills: &[Color32], palette: Palette) {
-    let hover = if fill.hovered { soft(palette, HOVER_OPACITY) } else { Color32::TRANSPARENT };
-    for &colour in fills.iter().chain([&hover]) {
+    for &colour in fills.iter().chain([&fill.hover]) {
         fill_inside(painter, fill.shown, fill.panel, colour);
     }
     if fill.under_line {
@@ -491,16 +493,11 @@ fn actions(name: &str) -> String {
 fn draw_dots(ui: &Ui, dots: Rect, shown: Rect, key: &str, name: &str, open: bool, palette: Palette) -> Response {
     let response = ui.interact(dots.intersect(shown), ui.scope_id().with(("table-dots", key)), Sense::CLICK);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, actions(name)));
-    let (fill, ink) = if open {
-        (palette.selection, palette.on_glass)
-    } else if response.hovered() {
-        (soft(palette, HOVER_OPACITY), palette.quiet)
-    } else {
-        (Color32::TRANSPARENT, palette.quiet)
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(Rect::from_center_size(dots.center(), vec2(dots.width(), DOTS_HEIGHT)), DOTS_RADIUS, fill);
-    }
+    let open_id = response.id.with("open");
+    let fill =
+        widgets::tint(ui.ctx(), open_id, open, widgets::hover_fill(&response, Color32::TRANSPARENT, soft(palette, HOVER_OPACITY)), palette.selection);
+    let ink = widgets::tint(ui.ctx(), open_id, open, palette.quiet, palette.on_glass);
+    widgets::fill_unless_clear(ui.painter(), Rect::from_center_size(dots.center(), vec2(dots.width(), DOTS_HEIGHT)), DOTS_RADIUS, fill);
     draw_icon(ui.painter(), dots.center(), Icon::Ellipsis, ICON, ink);
     response
 }
@@ -1143,10 +1140,23 @@ mod tests {
         let Some(Line::Repo(api)) = demo().into_iter().find(|line| matches!(line, Line::Repo(repo) if repo.name == "api")) else { panic!("no api") };
         for mode in [Mode::Light, Mode::Dark] {
             let palette = theme::palette(mode);
-            assert_eq!(repo_fill(&RepoLine { ticked: true, chosen: false, ..api.clone() }, palette, mode), theme::selected_fill(mode));
-            assert_eq!(repo_fill(&RepoLine { ticked: false, chosen: true, ..api.clone() }, palette, mode), palette.selection);
-            assert_eq!(repo_fill(&RepoLine { ticked: true, chosen: true, ..api.clone() }, palette, mode), theme::selected_fill(mode));
-            assert_eq!(repo_fill(&RepoLine { ticked: false, chosen: false, ..api.clone() }, palette, mode), Color32::TRANSPARENT);
+            let ctx = crate::widgets::tests::context();
+            assert_eq!(
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: false, ..api.clone() }, palette, mode),
+                theme::selected_fill(mode)
+            );
+            assert_eq!(
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: true, ..api.clone() }, palette, mode),
+                palette.selection
+            );
+            assert_eq!(
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: true, chosen: true, ..api.clone() }, palette, mode),
+                theme::selected_fill(mode)
+            );
+            assert_eq!(
+                repo_fill(&ctx, Id::unique("api"), &RepoLine { ticked: false, chosen: false, ..api.clone() }, palette, mode),
+                Color32::TRANSPARENT
+            );
         }
     }
 

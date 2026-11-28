@@ -14,14 +14,15 @@ use egui::{
 
 use crate::assets::{self, Icon};
 use crate::baker::Want;
+use crate::motion::{self, Ease};
 use crate::overlay::Kind;
 use crate::repos_view::shorten_path;
 use crate::shell::Wants;
 use crate::theme::{
-    ACTION_GAP, ACTION_HEIGHT, ACTION_PAD, BUTTON_OFF_OPACITY, BUTTON_PAD, BUTTON_RADIUS, CAPSULE_GAP, CAPSULE_PAD, CHECK_MARK, CHECKBOX,
+    self, ACTION_GAP, ACTION_HEIGHT, ACTION_PAD, BUTTON_OFF_OPACITY, BUTTON_PAD, BUTTON_RADIUS, CAPSULE_GAP, CAPSULE_PAD, CHECK_MARK, CHECKBOX,
     CHECKBOX_STROKE_OPACITY, DIALOG_FIELD_HEIGHT, DIALOG_FIELD_RADIUS, DIVIDER_HEIGHT, DIVIDER_OPACITY, DIVIDER_WIDTH, FIELD_EDGE_OPACITY, FIELD_PAD,
     FOCUS_GAP, FOCUS_RING, FOLDER_GAP, FOLDER_INSET_PAD, FOLDER_PICK, FOLDER_ROW, FOLDER_ROWS, HAIRLINE, HOVER_OPACITY, ICON, ICON_GAP, LABEL_PAD,
-    MAIN_ACTION_PAD, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, Surface, TEXT, TEXT_SMALL,
+    MAIN_ACTION_PAD, MOTION_PRESS, MOTION_TINT, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, Surface, TEXT, TEXT_SMALL,
 };
 
 /// The mark that ends a text cut short.
@@ -47,20 +48,18 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, id_source: impl Hash + std::fmt::Debug,
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, state == Tick::On, label));
     let shape = box_rect(rect);
     let painter = ui.painter();
-    match state {
-        Tick::Off => {
-            painter.rect_stroke(
-                shape,
-                RADIUS_SMALL,
-                Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(CHECKBOX_STROKE_OPACITY)),
-                StrokeKind::Inside,
-            );
-        }
-        Tick::On | Tick::Some => {
-            painter.rect_filled(shape, RADIUS_SMALL, palette.accent);
-            let mark = if state == Tick::On { Icon::Check } else { Icon::Minus };
-            draw_icon(painter, shape.center(), mark, CHECK_MARK, palette.on_dark_glass);
-        }
+    // The empty box's line fades out as its fill and mark fade in, and back; which mark it shows (a tick or a dash)
+    // changes at once.
+    let ticked = motion::flag(ui.ctx(), response.id.with("ticked"), state != Tick::Off, MOTION_TINT, Ease::Linear);
+    let line = motion::mix(palette.on_glass.gamma_multiply(CHECKBOX_STROKE_OPACITY), Color32::TRANSPARENT, ticked);
+    if line != Color32::TRANSPARENT {
+        painter.rect_stroke(shape, RADIUS_SMALL, Stroke::new(HAIRLINE, line), StrokeKind::Inside);
+    }
+    let fill = motion::mix(Color32::TRANSPARENT, palette.accent, ticked);
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(shape, RADIUS_SMALL, fill);
+        let mark = if state == Tick::Some { Icon::Minus } else { Icon::Check };
+        draw_icon(painter, shape.center(), mark, CHECK_MARK, motion::mix(Color32::TRANSPARENT, palette.on_dark_glass, ticked));
     }
     response
 }
@@ -234,13 +233,8 @@ pub fn capsule(ui: &mut Ui, rect: Rect, items: &[Item<'_>], palette: Palette) ->
                     response = response.on_hover_text(words);
                 }
                 let ink = if danger { palette.danger } else { palette.on_glass };
-                let fill = if on {
-                    palette.selection
-                } else if response.hovered() {
-                    palette.on_glass.gamma_multiply(HOVER_OPACITY)
-                } else {
-                    Color32::TRANSPARENT
-                };
+                let hover = hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+                let fill = tint(ui.ctx(), response.id.with("on"), on, hover, palette.selection);
                 painter.rect_filled(place, ACTION_HEIGHT / 2.0, fill);
                 if words.is_empty() {
                     draw_icon(&painter, place.center(), icon, ICON, palette.quiet);
@@ -314,13 +308,9 @@ pub fn segments(ui: &mut Ui, rect: Rect, segments: &[Segment<'_>], palette: Pale
     for (index, (segment, place)) in segments.iter().zip(segment_rects(&painter, rect, segments)).enumerate() {
         let response = ui.interact(place, ui.scope_id().with(("segment", rect.min.x.to_bits(), index)), Sense::CLICK);
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, segment.chosen, format!("{} {}", segment.words, segment.count)));
-        let fill = if segment.chosen {
-            palette.selection
-        } else if response.hovered() {
-            palette.on_glass.gamma_multiply(HOVER_OPACITY)
-        } else {
-            Color32::TRANSPARENT
-        };
+        let hover = hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        let chosen = response.id.with("chosen");
+        let fill = tint(ui.ctx(), chosen, segment.chosen, hover, palette.selection);
         painter.rect_filled(place, ACTION_HEIGHT / 2.0, fill);
         let drawn = painter.text(
             pos2(place.left() + SEGMENT_PAD[0], place.center().y),
@@ -330,7 +320,7 @@ pub fn segments(ui: &mut Ui, rect: Rect, segments: &[Segment<'_>], palette: Pale
             palette.on_glass,
         );
         let x = drawn.right() + SEGMENT_COUNT_GAP;
-        let count_ink = if segment.chosen { palette.chosen_count } else { palette.quiet };
+        let count_ink = tint(ui.ctx(), chosen, segment.chosen, palette.quiet, palette.chosen_count);
         painter.text(pos2(x, place.center().y), Align2::LEFT_CENTER, segment.count, count_face.clone(), count_ink);
         if response.clicked() {
             pressed = Some(index);
@@ -364,9 +354,7 @@ pub fn main_action(ui: &mut Ui, rect: Rect, icon: Icon, words: &str, compact: bo
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let radius = rect.height() / 2.0;
     painter.rect_filled(rect, radius, palette.accent);
-    if response.hovered() {
-        painter.rect_filled(rect, radius, palette.on_glass.gamma_multiply(HOVER_OPACITY));
-    }
+    fill_unless_clear(&painter, rect, radius, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
     let ink = palette.on_dark_glass;
     if compact {
         draw_icon(&painter, rect.center(), icon, ICON, ink);
@@ -724,11 +712,21 @@ fn draw_folder_rows(ui: &Ui, inset: Rect, suggestions: &[String], rows: &mut Fol
         }
         let response = ui.interact(visible, id.with(("folder-row", index)), Sense::CLICK);
         let fill = row.shrink2(vec2(FOLDER_PICK[0], 0.0));
-        if rows.highlight == Some(index) {
-            inset_drawn.painter.rect_filled(fill, FOLDER_PICK[1], palette.selection);
-        } else if rows.highlight.is_none() && response.hovered() {
-            inset_drawn.painter.rect_filled(fill, FOLDER_PICK[1], palette.on_glass.gamma_multiply(HOVER_OPACITY));
-        }
+        // Named by the folder, not its place: the tint stays with the folder as the typed text changes the rows.
+        let tints = id.with(("folder-row-tint", folder));
+        let hover = tint(
+            ui.ctx(),
+            tints.with("hover"),
+            rows.highlight.is_none() && response.hovered(),
+            Color32::TRANSPARENT,
+            palette.on_glass.gamma_multiply(HOVER_OPACITY),
+        );
+        fill_unless_clear(
+            &inset_drawn.painter,
+            fill,
+            FOLDER_PICK[1],
+            tint(ui.ctx(), tints.with("lit"), rows.highlight == Some(index), hover, palette.selection),
+        );
         let words = path_tail(folder, &regular, row.width() - indent - FIELD_PAD, ui);
         inset_drawn.painter.text(pos2(row.left() + indent, row.center().y), Align2::LEFT_CENTER, &words, regular.clone(), palette.on_glass);
         response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, folder));
@@ -767,9 +765,7 @@ pub fn button(ui: &mut Ui, rect: Rect, words: &str, kind: Kind, palette: Palette
     };
     let painter = ui.painter();
     painter.rect_filled(rect, BUTTON_RADIUS, fill);
-    if response.hovered() {
-        painter.rect_filled(rect, BUTTON_RADIUS, palette.on_glass.gamma_multiply(HOVER_OPACITY));
-    }
+    fill_unless_clear(painter, rect, BUTTON_RADIUS, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
     if response.has_focus() {
         painter.rect_stroke(rect.expand(FOCUS_GAP), BUTTON_RADIUS + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
     }
@@ -806,6 +802,61 @@ pub fn font(size: f32, family: FontFamily) -> FontId {
 /// Draws the icon `name` at `size` points centred on `center`.
 pub fn draw_icon(painter: &Painter, center: Pos2, name: Icon, size: f32, colour: Color32) {
     painter.text(center, Align2::CENTER_CENTER, assets::icon(name).to_string(), font(size, assets::icons_family()), colour);
+}
+
+/// The colour of a control's state that fades: `off_colour` while `on` is false and `on_colour` while it holds,
+/// and, for [`MOTION_TINT`] after it changes, the mix of the two that far on its way (linear; a change back midway
+/// returns from where it is). `id` names this one state of this one control, the same in every frame (a row's from
+/// its key). A control drawn already in its state shows it at once, and with motion off it is always one of the two
+/// colours, exactly.
+#[must_use]
+pub fn tint(ctx: &Context, id: Id, on: bool, off_colour: Color32, on_colour: Color32) -> Color32 {
+    motion::mix(off_colour, on_colour, motion::flag(ctx, id, on, MOTION_TINT, Ease::Linear))
+}
+
+/// Whether the primary pointer button is held down on the control of `response`: pressed on it, not yet let go,
+/// and the pointer still over it. Another button held, or the primary pressed elsewhere, is no press of it.
+#[must_use]
+pub fn pressed(response: &Response) -> bool {
+    response.is_pointer_button_down_on() && response.contains_pointer() && response.ctx.input(|input| input.pointer.primary_down())
+}
+
+/// The fill of the button-like control of `response` that the pointer tints: `rest` without the pointer, `hover`
+/// under it, and while it is pressed ([`pressed`]) the pressed fill made from `hover` ([`theme::pressed`]); fading
+/// to the hover in [`MOTION_TINT`] and to the pressed fill and back in [`MOTION_PRESS`]. Its ids are the control's.
+#[must_use]
+pub fn hover_fill(response: &Response, rest: Color32, hover: Color32) -> Color32 {
+    lit_fill(&response.ctx, response.id, lit(response), pressed(response), rest, hover)
+}
+
+/// [`hover_fill`] for a control whose lit state is not its hover (a menu's line, lit by the keys too): `rest`, or
+/// `hover` while `lit`, or the pressed fill made from `hover` while `down`, fading as [`hover_fill`] does, under the
+/// ids of the control's `id`.
+#[must_use]
+pub fn lit_fill(ctx: &Context, id: Id, lit: bool, down: bool, rest: Color32, hover: Color32) -> Color32 {
+    let shown = tint(ctx, id.with("hover"), lit, rest, hover);
+    let pressing = motion::flag(ctx, id.with("pressed"), down, MOTION_PRESS, Ease::Linear);
+    motion::mix(shown, theme::pressed(hover), pressing)
+}
+
+/// Whether the control of `response` is on its hover's tint: under the pointer, or pressed.
+#[must_use]
+pub fn lit(response: &Response) -> bool {
+    response.hovered() || pressed(response)
+}
+
+/// The id of the hover's tint of the control of `response` ([`hover_fill`]): for an ink that follows the same
+/// hover, with [`tint`] and [`lit`].
+#[must_use]
+pub fn hover_id(response: &Response) -> Id {
+    response.id.with("hover")
+}
+
+/// Paints `fill` at `rect` with round corners of `radius`, unless it is clear: a tint at rest paints nothing.
+pub fn fill_unless_clear(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect, radius, fill);
+    }
 }
 
 #[cfg(test)]
@@ -857,6 +908,109 @@ pub(crate) mod tests {
         assert_eq!(found, expected, "a context made outside `widgets::tests::bare` may have motion on");
     }
 
+    /// Where the top row's main button stands in the tests of its fill.
+    const MAIN: Rect = Rect { min: pos2(600.0, 60.0), max: pos2(760.0, 96.0) };
+
+    /// Draws the top row's main button at [`MAIN`] in `ui`, in the light mode; whether it was clicked.
+    fn draw_main(ui: &mut Ui) -> bool {
+        main_action(ui, MAIN, Icon::Plus, "Add repository", false, theme::palette(Mode::Light), Id::unique("test-main"))
+    }
+
+    /// The fill painted over the main button's accent among `shapes` (the hover's, or the pressed one): clear when
+    /// none is.
+    fn over_main(shapes: &[egui::epaint::ClippedShape]) -> Color32 {
+        let accent = theme::palette(Mode::Light).accent;
+        shapes
+            .iter()
+            .rev()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.rect == MAIN && rect.fill != accent => Some(rect.fill),
+                _ => None,
+            })
+            .unwrap_or(Color32::TRANSPARENT)
+    }
+
+    /// Whether `colour` lies between `from` and `to` and is neither: each channel between theirs, its opacity
+    /// strictly between.
+    fn strictly_between(from: Color32, to: Color32, colour: Color32) -> bool {
+        let channels = from.to_array().into_iter().zip(to.to_array()).zip(colour.to_array());
+        channels.clone().all(|((a, b), c)| a.min(b) <= c && c <= a.max(b)) && from.a().min(to.a()) < colour.a() && colour.a() < from.a().max(to.a())
+    }
+
+    /// A press of the primary button (`pressed`) or its release at `at`.
+    fn primary(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn a_buttons_hover_fades_in_over_its_time_and_back_the_same_way() {
+        let hover = theme::palette(Mode::Light).on_glass.gamma_multiply(HOVER_OPACITY);
+        let half = f64::from(MOTION_TINT) / 2.0;
+        let mut moving = moving();
+        let mut fill = |after: f64, events: Vec<Event>| over_main(&moving.frame_with(after, events, draw_main).1);
+        assert_eq!(fill(0.0, vec![Event::PointerMoved(pos2(10.0, 10.0))]), Color32::TRANSPARENT, "a fill with the pointer elsewhere");
+        // The pointer arrives: the fill starts at rest, is on its way halfway through the time, the hover's at its end.
+        assert_eq!(fill(0.0, vec![Event::PointerMoved(MAIN.center())]), Color32::TRANSPARENT, "the hover was there at once");
+        let arriving = fill(half, Vec::new());
+        assert!(strictly_between(Color32::TRANSPARENT, hover, arriving), "halfway in: {arriving:?}");
+        assert_eq!(fill(half, Vec::new()), hover, "not the hover's fill once its time is over");
+        assert_eq!(fill(1.0, Vec::new()), hover);
+        // The pointer leaves: the same way back.
+        assert_eq!(fill(0.0, vec![Event::PointerMoved(pos2(10.0, 10.0))]), hover, "the hover went at once");
+        let leaving = fill(half, Vec::new());
+        assert!(strictly_between(Color32::TRANSPARENT, hover, leaving), "halfway out: {leaving:?}");
+        for (going, coming) in leaving.to_array().into_iter().zip(arriving.to_array()) {
+            assert!(going.abs_diff(coming) <= 1, "halfway out {leaving:?} is not halfway in {arriving:?}");
+        }
+        assert_eq!(fill(half, Vec::new()), Color32::TRANSPARENT, "the hover stayed after its time");
+    }
+
+    #[test]
+    fn a_button_held_down_is_drawn_pressed_and_acts_once_on_release() {
+        let hover = theme::palette(Mode::Light).on_glass.gamma_multiply(HOVER_OPACITY);
+        let ctx = context();
+        let at = MAIN.center();
+        let mut seen = Vec::new();
+        for events in [vec![], vec![Event::PointerMoved(at)], vec![primary(at, true)], vec![], vec![primary(at, false)], vec![]] {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), events, ..Default::default() };
+            let mut clicked = false;
+            let mut output = ctx.run_ui(input, |ui| clicked = draw_main(ui));
+            seen.push((clicked, over_main(&std::mem::take(&mut output.shapes))));
+            output.drop_without_applying_deltas();
+        }
+        let pressed = theme::pressed(hover);
+        let expected = [(false, Color32::TRANSPARENT), (false, hover), (false, pressed), (false, pressed), (true, hover), (false, hover)];
+        assert_eq!(seen, expected, "held down it is pressed, and it acts once, on release");
+    }
+
+    #[test]
+    fn only_the_primary_button_held_on_a_control_presses_it() {
+        let rect = MAIN;
+        let at = rect.center();
+        let button = |button, pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+        let held = |events: Vec<Vec<Event>>| {
+            let ctx = context();
+            let mut said = Vec::new();
+            for events in events {
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), events, ..Default::default() };
+                ctx.run_ui(input, |ui| said.push(pressed(&ui.interact(rect, Id::unique("test-press"), Sense::CLICK)))).drop_without_applying_deltas();
+            }
+            said
+        };
+        let primary_held = held(vec![vec![Event::PointerMoved(at)], vec![button(egui::PointerButton::Primary, true)], vec![]]);
+        assert_eq!(primary_held, [false, true, true]);
+        let secondary_held = held(vec![vec![Event::PointerMoved(at)], vec![button(egui::PointerButton::Secondary, true)], vec![]]);
+        assert_eq!(secondary_held, [false, false, false], "the secondary button presses nothing");
+        // Pressed elsewhere and moved onto it: no press of it.
+        let elsewhere = pos2(10.0, 10.0);
+        let from_elsewhere = held(vec![
+            vec![Event::PointerMoved(elsewhere)],
+            vec![Event::PointerButton { pos: elsewhere, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+            vec![Event::PointerMoved(at)],
+        ]);
+        assert_eq!(from_elsewhere, [false, false, false], "a press that began elsewhere");
+    }
+
     #[test]
     fn the_test_contexts_have_motion_off() {
         assert!(!crate::motion::on(&context()));
@@ -896,19 +1050,34 @@ pub(crate) mod tests {
         /// Runs one frame of `body`, `after` seconds on egui's clock after the last one (0 for the first frame
         /// at 0), and gives back what it returned; [`Moving::repaint`] then says whether the frame asked for another.
         pub(crate) fn frame<R>(&mut self, after: f64, body: impl FnOnce(&mut Ui) -> R) -> R {
+            self.frame_with(after, Vec::new(), body).0
+        }
+
+        /// [`Moving::frame`] with `events` (the pointer's, the keys'), giving also the shapes the frame painted.
+        pub(crate) fn frame_with<R>(
+            &mut self,
+            after: f64,
+            events: Vec<Event>,
+            body: impl FnOnce(&mut Ui) -> R,
+        ) -> (R, Vec<egui::epaint::ClippedShape>) {
             self.time += after;
             let mut body = Some(body);
             let mut out = None;
-            let input =
-                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), ..Default::default() };
-            let output: FullOutput = self.ctx.run_ui(input, |ui| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut output: FullOutput = self.ctx.run_ui(input, |ui| {
                 if let Some(body) = body.take() {
                     out = Some(body(ui));
                 }
             });
             self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
+            let shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
-            out.unwrap()
+            (out.unwrap(), shapes)
         }
     }
 

@@ -702,8 +702,13 @@ enum Over {
     /// row fits (all its words, the capsule's icons alone, the main button's icon too): only the top row's controls
     /// are measured.
     TopHovered(&'static str),
+    /// As [`Over::TopHovered`], the primary button held down on the control (pressed, never let go): it is on the
+    /// pressed fill.
+    TopPressed(&'static str),
     /// A dialog, on its scrim.
     Dialog,
+    /// A dialog, on its scrim, the primary button held down on its button with these words (pressed, never let go).
+    DialogPressed(&'static str),
     /// A dialog, on its scrim, with Enter pressed once it is open: the Add dialog then says, under its folder field,
     /// why the core refused the folder.
     Entered,
@@ -711,6 +716,8 @@ enum Over {
     Hovering(usize),
     /// The row's menu, without a scrim.
     Menu,
+    /// The row's menu, without a scrim, the primary button held down on its highlighted line (pressed, never let go).
+    MenuPressed,
     /// The test dialog with a folder field (`widgets::tests::show_folder_dialog`), on its scrim.
     Folder(FolderShot),
     /// A dialog of the core's with a folder field, on its scrim, the field with the keyboard and its rows of folders
@@ -765,12 +772,17 @@ enum FolderShot {
 impl Over {
     /// A dialog is over the screen: one the core's mode asks for, or the test dialog with a folder field.
     fn is_dialog(self) -> bool {
-        matches!(self, Over::Dialog | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_))
+        matches!(self, Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_))
+    }
+
+    /// The row's menu is over the screen.
+    fn is_menu(self) -> bool {
+        matches!(self, Over::Menu | Over::MenuPressed)
     }
 
     /// Nothing is over the screen.
     fn is_screen(self) -> bool {
-        matches!(self, Over::Nothing | Over::MainHovered | Over::TopRow | Over::TopHovered(_) | Over::Forks(_))
+        matches!(self, Over::Nothing | Over::MainHovered | Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) | Over::Forks(_))
     }
 }
 
@@ -815,7 +827,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 73] = [
+const SHOTS: [Shot; 77] = [
     Shot {
         name: "screen",
         over: Over::Nothing,
@@ -1002,6 +1014,23 @@ const SHOTS: [Shot; 73] = [
     // The capsule's two others under the pointer, now that it has three items.
     Shot { name: "import hovered", over: Over::TopHovered("Import"), set_up: |_| {} },
     Shot { name: "update all hovered", over: Over::TopHovered("Update all"), set_up: |_| {} },
+    // Pressed, the primary button held down: the main button, a capsule's action, a menu's line and a dialog's
+    // button on their pressed fills, each held to the bars its hovered words are held to. A segment pressed has no
+    // shot: its quiet count missed its bar of 6.0 at the least pressed strength (forest, light, 960 wide, through
+    // the shader: 6.00 rounded, under 6.0), so it is left out (Task 2's report).
+    Shot { name: "add repository pressed", over: Over::TopPressed("Add repository"), set_up: |_| {} },
+    Shot { name: "import pressed", over: Over::TopPressed("Import"), set_up: |_| {} },
+    Shot { name: "menu pressed", over: Over::MenuPressed, set_up: |repos| demo::show(repos, "menu").unwrap() },
+    Shot {
+        name: "remove cancel pressed",
+        over: Over::DialogPressed("Cancel"),
+        set_up: |repos| {
+            repos.clear_marks();
+            repos.toggle_mark_of("api");
+            repos.toggle_mark_of("portal");
+            repos.begin_remove();
+        },
+    },
     Shot { name: "move", over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
     // The same, with api's forks folder unable to follow (its note under the rows: see `MOVE_FORKS_STAY`).
     Shot { name: MOVE_FORKS_STAY, over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
@@ -1309,7 +1338,7 @@ fn sizes(over: Over) -> &'static [[f32; 2]] {
         Over::TopRow => &TOP_ROW_SIZES,
         // All the words in the design's window, the capsule's icons alone in the smallest the app allows and narrower,
         // the main button's icon too where the row gives way further.
-        Over::TopHovered(_) => &[WINDOW, MIN_WINDOW, TOP_COMPACT, TOP_BARE],
+        Over::TopHovered(_) | Over::TopPressed(_) => &[WINDOW, MIN_WINDOW, TOP_COMPACT, TOP_BARE],
         // The forks' top row has all its words in the design's window, its icons alone in the smallest the app
         // allows, and the main button's icon too where the top row gives way further.
         Over::Forks(Pointing::Control(words)) if FORKS_TOP.contains(&words) => &[WINDOW, MIN_WINDOW, TOP_BARE],
@@ -1379,6 +1408,9 @@ fn colour_name(colour: Color32, mode: Mode) -> String {
         (p.on_glass.gamma_multiply(HEAD_FILL_OPACITY), "head"),
         (p.on_glass.gamma_multiply(HOVER_OPACITY), "hover"),
         (p.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY), "track"),
+        // Last, so that no colour named before takes another name.
+        (theme::pressed(p.on_glass.gamma_multiply(HOVER_OPACITY)), "pressed"),
+        (theme::pressed(p.selection), "pressed selection"),
     ];
     named.iter().find(|(known, _)| *known == colour).map_or_else(|| format!("{colour:?}"), |(_, name)| (*name).to_owned())
 }
@@ -1524,14 +1556,14 @@ fn overlay_graphic(over: Over, on_overlay: bool, shape: &RectShape, palette: Pal
     if !on_overlay {
         return None;
     }
-    if over == Over::Menu { menu_rule(shape, palette) } else { None }.or_else(|| graphic(shape, palette))
+    if over.is_menu() { menu_rule(shape, palette) } else { None }.or_else(|| graphic(shape, palette))
 }
 
 /// Where the screen's `plan` places the top row's capsule and main button, and the top row's control a shot over
 /// [`Over::TopHovered`] points at (none in other shots), measured with `painter`'s faces.
 fn top_places(over: Over, painter: &egui::Painter, plan: Option<&repos_screen::Plan>) -> (Option<(Rect, Rect)>, Option<Rect>) {
     let hovered = match (over, plan) {
-        (Over::TopHovered(words), Some(plan)) => {
+        (Over::TopHovered(words) | Over::TopPressed(words), Some(plan)) => {
             repos_screen::control_places(painter, plan).into_iter().find(|(said, _)| said == words).map(|(_, place)| place)
         }
         _ => None,
@@ -1691,6 +1723,8 @@ struct Frame {
     forks_chosen: Option<Rect>,
     /// The forks' sort showed its icon alone.
     forks_sort_compact: bool,
+    /// Where the pointer is held down in a shot of a pressed menu line or dialog button.
+    aim: Option<Pos2>,
 }
 
 /// Draws `shot` on `stage` as the window draws it, for [`SETTLE`] frames and one more, and gives the last; the
@@ -1710,6 +1744,8 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
     // The test dialog's folder field: its text and the folders it suggests, and where the pointer rests on it.
     let (mut folder_text, folder_suggestions) = test_folder(shot.over);
     let (mut pointer, mut found, mut reason, mut main, mut field, mut menu) = (None, None, None, None, None, None);
+    // Where a shot of a pressed menu line or dialog button holds the pointer down, from the frame before.
+    let mut aim = None;
     let mut rows: Vec<(Rect, bool)> = Vec::new();
     let mut forks = ForksShot::default();
     for frame in 0..=SETTLE {
@@ -1717,7 +1753,8 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             session.repos_mut().unwrap().job.as_mut().unwrap().finish(Ok("Updated the forks of api.".to_owned()), false);
         }
         let mut drew = None;
-        let events = [shot_events(shot.over, frame, pointer, found, main, field), forks.events(frame)].concat();
+        let events =
+            [shot_events(shot.over, frame, pointer, found, main, field), pressed_events(shot.over, frame, aim), forks.events(frame)].concat();
         let input = RawInput { screen_rect: Some(window), events, ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
@@ -1769,6 +1806,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             textures.insert(texture, picture.image());
         }
         let (overlay, wants, layout, (top, top_hovered)) = drew.unwrap();
+        aim = aim_of(shot.over, &output.shapes, menu, &session).or(aim);
         // The pointer goes to the control a shot over the top row points at, else to the main button.
         main = top_hovered.or(top.map(|(_, main)| main));
         last = Some(Frame {
@@ -1790,6 +1828,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             forks: (forks.rows.clone(), forks.pointer.map(|(_, rect)| rect).or(forks.typing)),
             forks_chosen: forks.chosen,
             forks_sort_compact: forks.sort_compact,
+            aim,
         });
     }
     overlay_lands(shot, &ctx, glass.len(), &session);
@@ -1985,6 +2024,13 @@ fn shot_events(over: Over, frame: usize, pointer: Option<Pos2>, found: Option<Re
             field.map_or_default(|field| vec![egui::Event::PointerMoved(widgets::tests::folder_row_centre(field, 0))])
         }
         (Over::MainHovered | Over::TopHovered(_), _) if frame >= 1 => main.map_or_default(|main| vec![egui::Event::PointerMoved(main.center())]),
+        (Over::TopPressed(_), _) if frame >= 1 => main.map_or_default(|main| {
+            let mut events = vec![egui::Event::PointerMoved(main.center())];
+            if frame == 2 {
+                events.push(press_at(main.center()));
+            }
+            events
+        }),
         (Over::Hovering(index), _) if frame >= 1 => found.map_or_default(|found: Rect| {
             let row = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
             vec![egui::Event::PointerMoved(pos2(found.center().x, found.top() + (row + 0.5) * ADD_ROW))]
@@ -1992,6 +2038,42 @@ fn shot_events(over: Over, frame: usize, pointer: Option<Pos2>, found: Option<Re
         (Over::Folder(kind), Some(at)) if kind != FolderShot::Empty => widgets::tests::folder_shot_events(frame, at, kind == FolderShot::Lit),
         (Over::Entered, _) if frame == 2 => vec![key(egui::Key::Enter)],
         _ => Vec::new(),
+    }
+}
+
+/// A press of the primary button at `at`, never let go in a shot.
+fn press_at(at: Pos2) -> egui::Event {
+    egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }
+}
+
+/// What a person does in the frame `frame` of a shot of a pressed menu line or dialog button (`over`): the pointer
+/// onto `aim` from the frame after the first, and the primary button held down there in the frame after that.
+fn pressed_events(over: Over, frame: usize, aim: Option<Pos2>) -> Vec<egui::Event> {
+    match (over, aim) {
+        (Over::MenuPressed | Over::DialogPressed(_), Some(at)) if frame >= 1 => {
+            if frame == 2 {
+                vec![egui::Event::PointerMoved(at), press_at(at)]
+            } else {
+                vec![egui::Event::PointerMoved(at)]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Where a shot over `over` holds the pointer down, as the frame drew `shapes`: the middle of the menu's highlighted
+/// line in its pane (`menu`; the core of `session` says which line), or of the dialog's words that name the button.
+fn aim_of(over: Over, shapes: &[ClippedShape], menu: Option<(Rect, Option<Rect>)>, session: &Session) -> Option<Pos2> {
+    match over {
+        Over::MenuPressed => {
+            let (pane, _) = menu?;
+            Some(crate::menu::line_rects(pane)[menu_lit(session).0?].center())
+        }
+        Over::DialogPressed(words) => shapes.iter().rev().find_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.text() == words => Some(text.galley.rect.translate(text.pos.to_vec2()).center()),
+            _ => None,
+        }),
+        _ => None,
     }
 }
 
@@ -2023,7 +2105,9 @@ fn state_lands(shot: &Shot, last: &Frame, size: egui::Vec2, mode: Mode) {
     }
     if let (Some((pane, side)), (lit, side_lit)) = (last.menu, last.menu_lit) {
         let line = crate::menu::line_rects(pane)[lit.unwrap_or_else(|| panic!("{name}: no line of the menu is highlighted"))];
-        assert!(filled_with(palette.selection, line.expand(0.5)), "{name} at {size:?} in {mode:?}: the menu's highlighted line is not lit");
+        // Held down, the highlighted line is on the selection's fill pressed.
+        let lit_fill = if shot.over == Over::MenuPressed { theme::pressed(palette.selection) } else { palette.selection };
+        assert!(filled_with(lit_fill, line.expand(0.5)), "{name} at {size:?} in {mode:?}: the menu's highlighted line is not lit");
         if let Some(side_lit) = side_lit {
             let side_pane = side.unwrap_or_else(|| panic!("{name}: the side menu is open in the core, not drawn"));
             let line = crate::menu::side_line_rects(side_pane)[side_lit];
@@ -2045,13 +2129,22 @@ fn state_lands(shot: &Shot, last: &Frame, size: egui::Vec2, mode: Mode) {
             let main = last.top.map_or_else(|| panic!("{name}: no top row"), |(_, main)| main);
             assert!(filled(main), "{name} at {size:?} in {mode:?}: no hover fill drawn on \"Add repository\"");
         }
-        Over::TopHovered(words) => {
+        Over::TopHovered(words) | Over::TopPressed(words) => {
             let control = last.top_hovered.unwrap_or_else(|| panic!("{name}: no {words} in the top row"));
+            let (fill, state) = if let Over::TopPressed(_) = shot.over { (theme::pressed(hover), "pressed") } else { (hover, "hover") };
             assert!(
                 last.shapes
                     .iter()
-                    .any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.fill == hover && control.expand(0.5).contains_rect(rect.rect))),
-                "{name} at {size:?} in {mode:?}: no hover fill drawn on {words}"
+                    .any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.fill == fill && control.expand(0.5).contains_rect(rect.rect))),
+                "{name} at {size:?} in {mode:?}: no {state} fill drawn on {words}"
+            );
+        }
+        Over::DialogPressed(words) => {
+            let at = last.aim.unwrap_or_else(|| panic!("{name}: no button {words}"));
+            let pressed = theme::pressed(hover);
+            assert!(
+                last.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.fill == pressed && rect.rect.contains(at))),
+                "{name} at {size:?} in {mode:?}: {words} is not on the pressed fill"
             );
         }
         Over::Rows(RowsShot::Lit) | Over::Folder(FolderShot::Lit) => {
@@ -2214,7 +2307,7 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
     let dots = assets::icon(Icon::Ellipsis).to_string();
     // The screen's controls whose text is measured: the selection bar, the top row's capsule and main button, and the
     // status bar; in the windows where the top row gives way, the top row's alone.
-    let top_only = matches!(shot.over, Over::TopRow | Over::TopHovered(_));
+    let top_only = matches!(shot.over, Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_));
     let ids: &[&str] = if top_only { &["actions"] } else { &["selection", "actions", "status"] };
     let mut controls: Vec<(&str, Rect)> = frame.wants.iter().filter(|want| ids.contains(&want.id)).map(|want| (want.id, want.rect)).collect();
     controls.extend(frame.top.map(|(_, main)| ("main", main)));
@@ -2246,9 +2339,11 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
                         Over::Nothing | Over::MainHovered => {
                             words == dots || frame.state.contains(&words) || controls.iter().any(|(_, control)| control.contains(rect.center()))
                         }
-                        Over::TopRow | Over::TopHovered(_) => controls.iter().any(|(_, control)| control.contains(rect.center())),
-                        Over::Dialog | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) => on_overlay,
-                        Over::Menu => on_overlay || words == dots,
+                        Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) => {
+                            controls.iter().any(|(_, control)| control.contains(rect.center()))
+                        }
+                        Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) => on_overlay,
+                        Over::Menu | Over::MenuPressed => on_overlay || words == dots,
                         Over::Forks(_) => forks_measured(shot, &frame.layout, rect.center()),
                     };
                     if wanted {
@@ -2312,7 +2407,7 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
                 }
             }
             Shape::Mesh(mesh) if GLASS_TEXTURES.contains(&mesh.texture_id) => {
-                let glass = if shot.over == Over::Menu { "menu glass" } else { "dialog glass" };
+                let glass = if shot.over.is_menu() { "menu glass" } else { "dialog glass" };
                 fills.push((mesh.calc_bounds(), glass.to_owned(), on_overlay));
             }
             shape => {

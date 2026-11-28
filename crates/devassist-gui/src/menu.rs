@@ -421,8 +421,13 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
     let mut done = None;
     let moving = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
     let many = repos.chosen().len() > 1;
+    // Which line the primary button is held on, the menu's and the side menu's: drawn pressed.
+    let (mut down, mut side_down) = (None, None);
     for (index, row) in rows.iter().enumerate() {
         let response = ui.interact(row.intersect(places.pane), row_id(index), Sense::CLICK);
+        if widgets::pressed(&response) {
+            down = Some(index);
+        }
         if moving && response.hovered() {
             at = Some(index);
             leave = open && index != migrate;
@@ -439,6 +444,9 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
     if let Some(pane) = side {
         for (index, row) in side_rows.iter().enumerate() {
             let response = ui.interact(row.intersect(pane), side_row_id(index), Sense::CLICK);
+            if widgets::pressed(&response) {
+                side_down = Some(index);
+            }
             if moving && response.hovered() {
                 (at, side_at, leave) = (Some(migrate), Some(index), false);
             }
@@ -461,11 +469,11 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
         repos.highlight_migrate(MigrateItem::ALL[side_at]);
     }
 
-    draw_menu(ui, places.pane, at, many, repos.menu.as_ref(), palette);
+    draw_menu(ui, places.pane, (at, down), many, repos.menu.as_ref(), palette);
     // Not in a frame that closes it: no pane stands for a side menu that is gone.
     if let Some(side) = side.filter(|_| on_side && done.is_none()) {
         overlay::submenu_glass(ui, drawn);
-        draw_side(ui, side, side_at, palette);
+        draw_side(ui, side, (side_at, side_down), palette);
     }
     match done {
         Some(Done::Run(item)) if opens_side(item) => {
@@ -528,9 +536,10 @@ fn keyed(events: &[Event], on_side: bool, at: &mut Option<usize>, side_at: &mut 
     done
 }
 
-/// Draws the menu's lines in its pane at `pane` on the overlay in `ui`, the line `at` on the selection's fill, in the
-/// words for several repositories when `many`, the forks' line in the words of the core's `menu`.
-fn draw_menu(ui: &Ui, pane: Rect, at: Option<usize>, many: bool, menu: Option<&Menu>, palette: Palette) {
+/// Draws the menu's lines in its pane at `pane` on the overlay in `ui`, the line `at` on the selection's fill and the
+/// line `down` pressed (`(at, down)`), in the words for several repositories when `many`, the forks' line in the words
+/// of the core's `menu`.
+fn draw_menu(ui: &Ui, pane: Rect, (at, down): (Option<usize>, Option<usize>), many: bool, menu: Option<&Menu>, palette: Palette) {
     let (rows, rules) = layout(pane);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
     for rule in rules {
@@ -539,8 +548,17 @@ fn draw_menu(ui: &Ui, pane: Rect, at: Option<usize>, many: bool, menu: Option<&M
     let words_font = font(TEXT, FontFamily::Proportional);
     for (index, (row, (item, icon))) in rows.iter().zip(SHOWN.into_iter().zip(ICONS)).enumerate() {
         let (ink, icon_ink) = if item == MenuItem::Remove { (palette.danger, palette.danger) } else { (palette.on_glass, palette.quiet) };
-        let line =
-            Line { words: words(item, many, menu), key: item.key(), icon, ink, icon_ink, lit: Some(index) == at, key_right: key_right(*row, item) };
+        let line = Line {
+            words: words(item, many, menu),
+            key: item.key(),
+            icon,
+            ink,
+            icon_ink,
+            id: row_id(index),
+            lit: Some(index) == at,
+            down: Some(index) == down,
+            key_right: key_right(*row, item),
+        };
         line.draw(ui, &painter, *row, palette, &words_font);
         if opens_side(item) {
             draw_icon(&painter, chevron_centre(*row), Icon::ChevronRight, MENU_CHEVRON, palette.quiet);
@@ -548,8 +566,9 @@ fn draw_menu(ui: &Ui, pane: Rect, at: Option<usize>, many: bool, menu: Option<&M
     }
 }
 
-/// Draws the side menu's lines in its pane at `side` on the overlay in `ui`, the line `at` on the selection's fill.
-fn draw_side(ui: &Ui, side: Rect, at: Option<usize>, palette: Palette) {
+/// Draws the side menu's lines in its pane at `side` on the overlay in `ui`, the line `at` on the selection's fill and
+/// the line `down` pressed (`(at, down)`).
+fn draw_side(ui: &Ui, side: Rect, (at, down): (Option<usize>, Option<usize>), palette: Palette) {
     let painter = ui.painter().with_clip_rect(side.intersect(ui.clip_rect()));
     let words_font = font(TEXT, FontFamily::Proportional);
     for (index, (row, (item, icon))) in side_layout(side).into_iter().zip(MigrateItem::ALL.into_iter().zip(SIDE_ICONS)).enumerate() {
@@ -559,7 +578,9 @@ fn draw_side(ui: &Ui, side: Rect, at: Option<usize>, palette: Palette) {
             icon,
             ink: palette.on_glass,
             icon_ink: palette.quiet,
+            id: side_row_id(index),
             lit: Some(index) == at,
+            down: Some(index) == down,
             key_right: row.right() - MENU_ROW_PAD,
         };
         line.draw(ui, &painter, row, palette, &words_font);
@@ -578,19 +599,22 @@ struct Line {
     ink: Color32,
     /// The colour of its icon.
     icon_ink: Color32,
+    /// What names it, and its tints.
+    id: Id,
     /// It is highlighted: on the selection's fill.
     lit: bool,
+    /// The primary button is held on it: on the selection's fill pressed ([`crate::theme::pressed`]).
+    down: bool,
     /// Where its key's name ends at the right.
     key_right: f32,
 }
 
 impl Line {
-    /// Draws it at `row` with `painter`: the selection's fill when lit, its icon, its words cut to the room left of
-    /// its key, and its key in the quiet colour.
+    /// Draws it at `row` with `painter`: the selection's fill when lit (stronger when pressed, each fading in and
+    /// out), its icon, its words cut to the room left of its key, and its key in the quiet colour.
     fn draw(&self, ui: &Ui, painter: &Painter, row: Rect, palette: Palette, words_font: &FontId) {
-        if self.lit {
-            painter.rect_filled(row, MENU_ROW_RADIUS, palette.selection);
-        }
+        let fill = widgets::lit_fill(ui.ctx(), self.id, self.lit, self.down, Color32::TRANSPARENT, palette.selection);
+        widgets::fill_unless_clear(painter, row, MENU_ROW_RADIUS, fill);
         let y = row.center().y;
         draw_icon(painter, pos2(row.left() + MENU_ROW_PAD + ICON / 2.0, y), self.icon, ICON, self.icon_ink);
         let left = row.left() + MENU_ROW_PAD + ICON + MENU_ROW_GAP;

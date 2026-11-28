@@ -704,10 +704,13 @@ fn button_rects(place: Rect, columns: &ForkColumns) -> [Rect; 2] {
 fn row_button(ui: &Ui, button: Rect, shown: Rect, icon: Icon, words: &str, palette: Palette, id: Id) -> Response {
     let response = ui.interact(button.intersect(shown), id, Sense::CLICK).on_hover_text(words);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words));
-    if response.hovered() {
-        let round = Rect::from_center_size(button.center(), Vec2::splat(ROW_BUTTON));
-        ui.painter().rect_filled(round, ROW_BUTTON_RADIUS, palette.on_glass.gamma_multiply(HOVER_OPACITY));
-    }
+    let round = Rect::from_center_size(button.center(), Vec2::splat(ROW_BUTTON));
+    widgets::fill_unless_clear(
+        ui.painter(),
+        round,
+        ROW_BUTTON_RADIUS,
+        widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)),
+    );
     draw_icon(ui.painter(), button.center(), icon, ICON, palette.quiet);
     response
 }
@@ -855,9 +858,11 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
         let response = ui.interact(shown, id, Sense::CLICK);
         response.widget_info(|| WidgetInfo::selected(Role::Row, true, row.chosen, &row.fork.text));
         let hovered = !row.chosen && ui.rect_contains_pointer(shown);
-        let fill = if row.chosen { theme::selected_fill(mode) } else { Color32::TRANSPARENT };
+        // Named by the fork's owner, so the tints stay with the fork as the rows are filtered or sorted.
+        let fill = widgets::tint(ui.ctx(), id.with("chosen"), row.chosen, Color32::TRANSPARENT, theme::selected_fill(mode));
         let under_line = index + 1 < plan.rows.len();
-        table::draw_fill(ui.painter(), &Fill { row: place, shown, panel, under_line, hovered }, &[fill], palette);
+        let hover = table::hover_tint(ui.ctx(), id, hovered, palette);
+        table::draw_fill(ui.painter(), &Fill { row: place, shown, panel, under_line, hover }, &[fill], palette);
         draw_row(ui, place, shown, &plan.columns, row, palette, id);
         let [folder, github] = button_rects(place, &plan.columns);
         let folder = row.folder.then(|| row_button(ui, folder, shown, Icon::FolderOpen, OPEN_THE_FOLDER, palette, id.with("folder")).clicked());

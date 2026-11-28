@@ -381,8 +381,10 @@ fn tasks(ui: &mut Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dia
         if overlay::fresh_click(ui, &ui.interact(visible, Id::unique(("dialog-task", index)), Sense::CLICK)) {
             picked = Some(index);
         }
-        if index == shown {
-            inset.painter.rect_filled(visible, row_corners(visible, rect), palette.selection);
+        // A task keeps its place in its run: its index names its tint.
+        let chosen = widgets::tint(ui.ctx(), Id::unique(("dialog-task-chosen", index)), index == shown, Color32::TRANSPARENT, palette.selection);
+        if chosen != Color32::TRANSPARENT {
+            inset.painter.rect_filled(visible, row_corners(visible, rect), chosen);
         }
         if index != last {
             let y = row.bottom() - HAIRLINE / 2.0;

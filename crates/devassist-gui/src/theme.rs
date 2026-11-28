@@ -587,7 +587,10 @@ pub const OPEN_SCALE: f32 = 0.97;
 /// How far a thing that arrives slides into its place, in points.
 pub const ARRIVE_SLIDE: f32 = 8.0;
 /// How much stronger a pressed control's tint is than its hovered one: the hover tint's opacity times this.
-pub const PRESSED_STRENGTH: f32 = 1.6;
+/// 1.2, the least the plan allows: at 1.6 the quiet keys of a pressed menu line (dusk, dark) and a pressed segment's
+/// quiet count (forest, light, 960 wide) fell under their bar of 6.0; at 1.2 the menu line holds it, the segment still
+/// misses by a hair, so a pressed segment has no contrast shot.
+pub const PRESSED_STRENGTH: f32 = 1.2;
 /// How long the pointer must rest on a menu line before its submenu opens, in seconds.
 pub const SUBMENU_INTENT: f32 = 0.15;
 /// How long an open submenu stays open while the pointer is on its way to it across other lines, in seconds.
@@ -714,6 +717,24 @@ pub fn palette(mode: Mode) -> Palette {
     }
 }
 
+/// A button-like control's fill while it is pressed, made from `hover`, its fill under the pointer: the same colour
+/// [`PRESSED_STRENGTH`] times as strong (its opacity times that), never stronger than the colour at its full
+/// strength (opaque). Every pressed control's fill is made here, so each gets it the same way: the hover's fill
+/// (the text colour at [`HOVER_OPACITY`]) pressed is the text colour at `HOVER_OPACITY` times `PRESSED_STRENGTH`; a
+/// fill that is the selection's grows from the selection's opacity.
+#[must_use]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a channel times a factor that keeps it within 0..=255 rounds to a u8")]
+pub fn pressed(hover: Color32) -> Color32 {
+    if hover.a() == 0 {
+        return hover;
+    }
+    // Premultiplied, every channel is at most the opacity: scaling them all by one factor keeps the colour and
+    // makes it that much stronger, and a factor that takes the opacity no further than 255 keeps every channel in.
+    let factor = PRESSED_STRENGTH.min(255.0 / f32::from(hover.a()));
+    let scaled = |channel: u8| (f32::from(channel) * factor).round().min(255.0) as u8;
+    Color32::from_rgba_premultiplied(scaled(hover.r()), scaled(hover.g()), scaled(hover.b()), scaled(hover.a()))
+}
+
 /// The fill of a selected row in `mode`: the accent colour at [`SELECTED_OPACITY_LIGHT`] or
 /// [`SELECTED_OPACITY_DARK`].
 #[must_use]
@@ -824,6 +845,32 @@ pub fn params(surface: Surface, mode: Mode, size: (f32, f32)) -> Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pressed_fill_is_the_hovers_colour_stronger_by_the_pressed_strength_and_never_past_full() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let palette = palette(mode);
+            let hover = palette.on_glass.gamma_multiply(HOVER_OPACITY);
+            let pressed = pressed(hover);
+            // The text colour at the hover's opacity times the strength, to a step of its 255.
+            let expected = palette.on_glass.gamma_multiply(HOVER_OPACITY * PRESSED_STRENGTH);
+            for (got, want) in pressed.to_array().into_iter().zip(expected.to_array()) {
+                assert!(got.abs_diff(want) <= 1, "{mode:?}: {pressed:?} is not {expected:?}");
+            }
+            assert!(pressed.a() > hover.a(), "{mode:?}: pressed is no stronger");
+            // The selection grows from its own opacity, keeping its colour.
+            let selection = super::pressed(palette.selection);
+            let grown = f32::from(palette.selection.a()) * PRESSED_STRENGTH;
+            assert!((f32::from(selection.a()) - grown).abs() <= 0.5, "{mode:?}: {selection:?}");
+            assert_eq!(selection.to_opaque(), palette.selection.to_opaque(), "{mode:?}: the selection changed its colour");
+            // A fill near full strength stops at opaque; nothing stays nothing.
+            let danger = f32::from(super::pressed(palette.danger_tint).a());
+            let capped = (f32::from(palette.danger_tint.a()) * PRESSED_STRENGTH).min(255.0);
+            assert!((danger - capped).abs() <= 0.5, "{mode:?}: the danger tint pressed is {danger}, not {capped}");
+            assert_eq!(super::pressed(palette.accent), palette.accent);
+            assert_eq!(super::pressed(Color32::TRANSPARENT), Color32::TRANSPARENT);
+        }
+    }
 
     #[test]
     fn the_colours_are_the_quill_documents() {

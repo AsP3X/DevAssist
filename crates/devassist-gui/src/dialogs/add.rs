@@ -20,7 +20,7 @@
 use devassist_core::repos::github::RemoteRepo;
 use devassist_core::repos::state::{Action, AddStatus, Repos};
 use egui::text::LayoutJob;
-use egui::{Align2, FontFamily, Id, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontFamily, Id, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::{Dialogs, Header, Parts, Plan, folder_suggestions, inset, main_id, rows, take_press};
 use crate::assets::{self, Icon};
@@ -533,9 +533,14 @@ fn found(
         let room = row.width() - 2.0 * ADD_ROW_PAD;
         if let Some(word) = word {
             let response = ui.interact(row.intersect(ui.clip_rect()), Id::unique("dialog-add-list-account"), Sense::CLICK);
-            if response.hovered() {
-                inset.painter.rect_filled(row.shrink2(vec2(ADD_PICK[0], 0.0)), ADD_PICK[1], palette.on_glass.gamma_multiply(HOVER_OPACITY));
-            }
+            let hover = widgets::tint(
+                ui.ctx(),
+                response.id.with("hover"),
+                response.hovered(),
+                Color32::TRANSPARENT,
+                palette.on_glass.gamma_multiply(HOVER_OPACITY),
+            );
+            widgets::fill_unless_clear(&inset.painter, row.shrink2(vec2(ADD_PICK[0], 0.0)), ADD_PICK[1], hover);
             let words = widgets::ellipsis(&format!("List github.com/{word}"), &regular, room, ui);
             inset.painter.text(at, Align2::LEFT_CENTER, words, regular, palette.quiet);
             clicked = overlay::fresh_click(ui, &response).then_some(Clicked::ListAccount);
@@ -598,13 +603,18 @@ fn found_row(
     let response = ui.interact(row.intersect(ui.clip_rect()), Id::unique(("dialog-add-row", index)), Sense::CLICK);
     let fill = row.shrink2(vec2(ADD_PICK[0], 0.0));
     let installed = repos.is_installed(remote);
-    if highlighted {
-        ui.painter().rect_filled(fill, ADD_PICK[1], palette.selection);
-    } else if response.hovered() && !installed {
-        // An installed row gives no pointer feedback: nothing is done with it by pointing, and a hover over its
-        // set-back words would cost them their contrast (the controller's ruling of 2026-11-26).
-        ui.painter().rect_filled(fill, ADD_PICK[1], palette.on_glass.gamma_multiply(HOVER_OPACITY));
-    }
+    // An installed row gives no pointer feedback: nothing is done with it by pointing, and a hover over its
+    // set-back words would cost them their contrast (the controller's ruling of 2026-11-26). The tints are named by
+    // the repository, not its place, so they stay with it as the list is searched.
+    let tints = Id::unique(("dialog-add-row-tint", remote.id()));
+    let hover = widgets::tint(
+        ui.ctx(),
+        tints.with("hover"),
+        response.hovered() && !installed,
+        Color32::TRANSPARENT,
+        palette.on_glass.gamma_multiply(HOVER_OPACITY),
+    );
+    widgets::fill_unless_clear(ui.painter(), fill, ADD_PICK[1], widgets::tint(ui.ctx(), tints.with("chosen"), highlighted, hover, palette.selection));
     let (ink, quiet) = if installed { (palette.installed, palette.installed_quiet) } else { (palette.on_glass, palette.quiet) };
     let check = Rect::from_min_size(pos2(row.left() + ADD_ROW_PAD, row.top()), vec2(CHECKBOX + ADD_ROW_PAD, row.height()));
     let mut on_box = false;

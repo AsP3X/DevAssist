@@ -292,8 +292,9 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
     if shown.back.is_some() {
         let response = ui.interact(toggle, ui.scope_id().with(BACK_BUTTON), Sense::CLICK).on_hover_text(BACK);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, BACK));
-        if response.hovered() {
-            painter.circle_filled(toggle.center(), toggle.height() / 2.0, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        let fill = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        if fill != Color32::TRANSPARENT {
+            painter.circle_filled(toggle.center(), toggle.height() / 2.0, fill);
         }
         clicked_back = response.clicked();
         back = clicked_back && !stale && !second;
@@ -317,11 +318,9 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
     let words = shown.back.unwrap_or(page.name());
     painter.with_clip_rect(title).text(pos2(title.left(), title.center().y), Align2::LEFT_CENTER, words, title_font(), palette.on_glass);
     for (icon, command, rect, response) in captions {
-        let (fill, mark) = match (response.hovered(), icon == Icon::X) {
-            (true, true) => (palette.danger, palette.on_dark_glass),
-            (true, false) => (palette.selection, palette.on_glass),
-            (false, _) => (Color32::TRANSPARENT, palette.on_glass),
-        };
+        let (hover, hover_mark) = if icon == Icon::X { (palette.danger, palette.on_dark_glass) } else { (palette.selection, palette.on_glass) };
+        let fill = widgets::hover_fill(&response, Color32::TRANSPARENT, hover);
+        let mark = widgets::tint(ui.ctx(), widgets::hover_id(&response), widgets::lit(&response), palette.on_glass, hover_mark);
         ui.painter().rect_filled(rect, RADIUS_ROW, fill);
         draw_icon(ui.painter(), rect.center(), icon, ICON, mark);
         if response.clicked() {
@@ -512,13 +511,8 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
             Row::Nav(target) => {
                 let response = ui.interact(rect.intersect(sidebar), ui.scope_id().with(("page", target.name())), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::selected(Role::Button, true, target == page, target.name()));
-                let fill = if target == page {
-                    palette.selection
-                } else if response.hovered() {
-                    palette.on_glass.gamma_multiply(HOVER_OPACITY)
-                } else {
-                    Color32::TRANSPARENT
-                };
+                let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+                let fill = widgets::tint(ui.ctx(), response.id.with("chosen"), target == page, hover, palette.selection);
                 draw_nav(&painter, rect, target.icon(), target.name(), fill, palette);
                 if let Some(count) = badge(target, waiting) {
                     draw_badge(&painter, rect, count, palette);

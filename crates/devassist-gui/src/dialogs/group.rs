@@ -10,7 +10,7 @@
 //! (`Repos::close_group`). The core checks the name; what it says is wrong is shown where the note stands.
 
 use devassist_core::repos::state::{GroupPrompt, Repos};
-use egui::{Align2, FontFamily, Id, Key, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontFamily, Id, Key, Modifiers, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::{Dialogs, Header, Parts, Plan, inset, list_height, main_id, most_scroll, rows};
 use crate::assets::Icon;
@@ -263,11 +263,16 @@ fn list(ui: &Ui, rect: Rect, groups: &[String], typed: &str, palette: Palette, d
         }
         let response = ui.interact(visible, Id::unique(("dialog-group", index)), Sense::CLICK);
         let fill = row.shrink2(vec2(GROUP_PICK[0], 0.0));
-        if picked == Some(index) {
-            inset.painter.rect_filled(fill, GROUP_PICK[1], palette.selection);
-        } else if response.hovered() {
-            inset.painter.rect_filled(fill, GROUP_PICK[1], palette.on_glass.gamma_multiply(HOVER_OPACITY));
-        }
+        // Named by the group, not its place in the list.
+        let tints = Id::unique(("dialog-group-tint", group));
+        let hover =
+            widgets::tint(ui.ctx(), tints.with("hover"), response.hovered(), Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        widgets::fill_unless_clear(
+            &inset.painter,
+            fill,
+            GROUP_PICK[1],
+            widgets::tint(ui.ctx(), tints.with("chosen"), picked == Some(index), hover, palette.selection),
+        );
         let room = row.width() - 2.0 * LIST_PAD[1];
         let words = widgets::ellipsis(group, &regular, room, ui);
         inset.painter.text(pos2(row.left() + LIST_PAD[1], row.center().y), Align2::LEFT_CENTER, words, regular.clone(), palette.on_glass);
