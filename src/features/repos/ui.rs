@@ -67,6 +67,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         Mode::Settings => draw_settings(frame, app, area),
         Mode::Progress => draw_progress(frame, app, area),
         Mode::List | Mode::Filter => {}
+        // Only the window opens a fork's menu: nothing is drawn for it, and
+        // the next key closes it (`on_key`).
+        Mode::ForkMenu => {}
     }
 }
 

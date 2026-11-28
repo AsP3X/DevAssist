@@ -36,6 +36,9 @@
 //! same overlay. When one of its lines (or of the side menu's) opens a dialog, the core's mode changes and the bridge
 //! hands the overlay over to that dialog in the next frame, opened as every dialog is.
 //!
+//! A fork's menu ([`crate::menu::fork_show`], [`Which::ForkMenu`]) is one more, opened as the row's menu is: by a
+//! right click on a fork's row, its corner at the point `forks_screen` keeps ([`before`] takes it).
+//!
 //! The window never asks the core for its folder question of a clone (`Mode::Path` for `Purpose::Clone`): Add
 //! asks for the folder itself. Should the core stand there all the same, [`which`] says Add, and [`after`] closes
 //! that question (`Repos::close_path`) before drawing, which brings Add back: no empty overlay is drawn.
@@ -82,6 +85,9 @@ pub enum Which {
     Folder,
     /// The address of another Git service one repository is pushed to (`Mode::Service`).
     Push,
+    /// A fork's menu on the forks screen ([`crate::menu::fork_show`], `Mode::ForkMenu`): an overlay on the same bridge
+    /// as the row's menu.
+    ForkMenu,
 }
 
 /// The dialog or the menu `repos`'s mode asks for, if any.
@@ -95,6 +101,7 @@ pub fn which(repos: &Repos) -> Option<Which> {
         CoreMode::Add => Some(Which::Add),
         CoreMode::Path if repos.prompt.as_ref().is_some_and(|prompt| folder::shown(&prompt.purpose)) => Some(Which::Folder),
         CoreMode::Service if repos.service_prompt.is_some() => Some(Which::Push),
+        CoreMode::ForkMenu if repos.fork_menu().is_some() => Some(Which::ForkMenu),
         // The core's own folder question of a clone, which the window never asks for: Add stands for it until
         // `after` closes it, and Add is back.
         CoreMode::Path if repos.prompt.as_ref().is_some_and(|prompt| matches!(prompt.purpose, Purpose::Clone(_))) => Some(Which::Add),
@@ -148,7 +155,7 @@ pub fn sync(ctx: &Context, repos: Option<&Repos>, dialogs: &mut Dialogs) {
     match want {
         Some(Which::Progress) => overlay::open(ctx, Some(main_id())),
         // The remove dialog has no main button; the menu's lines take no focus, the arrows move its highlight.
-        Some(Which::Remove | Which::Menu) => overlay::open(ctx, None),
+        Some(Which::Remove | Which::Menu | Which::ForkMenu) => overlay::open(ctx, None),
         Some(Which::Group) => overlay::open(ctx, Some(group::field_id())),
         Some(Which::Add) => {
             dialogs.add = repos.map(add::State::new);
@@ -294,6 +301,8 @@ enum Planned {
     Dialog(Header, Parts),
     /// The menu, and where it stands.
     Menu(menu::Places),
+    /// A fork's menu, and where it stands (it has no side menu).
+    ForkMenu(menu::Places),
 }
 
 /// A dialog and where its parts are.
@@ -350,6 +359,7 @@ impl Plan {
         match &self.0 {
             Planned::Dialog(_, parts) => parts.which(),
             Planned::Menu(_) => Which::Menu,
+            Planned::ForkMenu(_) => Which::ForkMenu,
         }
     }
 
@@ -357,7 +367,7 @@ impl Plan {
     fn pane(&self) -> Rect {
         match &self.0 {
             Planned::Dialog(_, parts) => parts.pane(),
-            Planned::Menu(places) => places.pane,
+            Planned::Menu(places) | Planned::ForkMenu(places) => places.pane,
         }
     }
 
@@ -365,7 +375,7 @@ impl Plan {
     fn anchor(&self) -> Pos2 {
         match &self.0 {
             Planned::Dialog(_, parts) => parts.pane().center(),
-            Planned::Menu(places) => overlay::menu_origin(places.pane, places.from),
+            Planned::Menu(places) | Planned::ForkMenu(places) => overlay::menu_origin(places.pane, places.from),
         }
     }
 
@@ -373,7 +383,7 @@ impl Plan {
     fn whole(&self) -> Rect {
         match &self.0 {
             Planned::Dialog(_, parts) => parts.pane(),
-            Planned::Menu(places) => places.whole(),
+            Planned::Menu(places) | Planned::ForkMenu(places) => places.whole(),
         }
     }
 
@@ -382,7 +392,9 @@ impl Plan {
     pub fn wants(&self) -> Vec<Want> {
         match &self.0 {
             Planned::Dialog(_, parts) => vec![overlay::want_dialog(parts.pane())],
-            Planned::Menu(places) => std::iter::once(overlay::want_menu(places.pane)).chain(places.side.map(overlay::want_submenu)).collect(),
+            Planned::Menu(places) | Planned::ForkMenu(places) => {
+                std::iter::once(overlay::want_menu(places.pane)).chain(places.side.map(overlay::want_submenu)).collect()
+            }
         }
     }
 }
@@ -391,8 +403,9 @@ impl Plan {
 /// `painter`'s faces, the menu at `anchor` (from `repos_screen::menu_anchor`: the row's button and what the menu
 /// stands at, the button or a right click's point) and its side menu beside it while the core's Migrate menu is open,
 /// with what
-/// `dialogs` keep (the Add and folder dialogs' folder fields and their rows); `None` when the mode asks for none, or for the menu
-/// while the screen has not placed its button yet.
+/// `dialogs` keep (the Add and folder dialogs' folder fields and their rows); a fork's menu at the point `anchor` gives
+/// (`forks_screen::menu_anchor`). `None` when the mode asks for none, or for a menu while the screen has not placed it
+/// yet.
 #[must_use]
 pub fn plan(painter: &Painter, window: Rect, repos: Option<&Repos>, anchor: Option<(Rect, menu::Anchor)>, dialogs: &Dialogs) -> Option<Plan> {
     let repos = repos?;
@@ -404,6 +417,11 @@ pub fn plan(painter: &Painter, window: Rect, repos: Option<&Repos>, anchor: Opti
         Which::Folder => dialogs.folder.as_ref().and_then(|state| folder::plan(painter, window, repos, state)),
         Which::Push => dialogs.push.as_ref().and_then(|state| push::plan(painter, window, repos, state)),
         Which::Menu => anchor.map(|anchor| Plan(Planned::Menu(menu::plan(painter, window, anchor, repos)))),
+        // A fork's menu stands only at the point of the right click that opened it.
+        Which::ForkMenu => match anchor {
+            Some((_, menu::Anchor::Point(point))) => Some(Plan(Planned::ForkMenu(menu::fork_plan(painter, window, point, repos)))),
+            _ => None,
+        },
     }
 }
 
@@ -477,6 +495,7 @@ pub fn show(ctx: &Context, plan: &Plan, repos: &mut Repos, drawn: &[Drawn], mode
                 Planned::Dialog(header, Parts::Folder(places)) => folder::show(ui, header, *places, repos, palette, dialogs, outside),
                 Planned::Dialog(header, Parts::Push(places)) => push::show(ui, header, *places, repos, palette, dialogs, outside),
                 Planned::Menu(places) => menu::show(ui, *places, repos, palette, (outside, right), drawn),
+                Planned::ForkMenu(places) => menu::fork_show(ui, *places, repos, palette, (outside, right)),
             }
         });
     });
@@ -509,7 +528,7 @@ pub(crate) fn folder_field_box(plan: &Plan) -> Option<Rect> {
 #[cfg(test)]
 pub(crate) fn menu_panes(plan: &Plan) -> Option<(Rect, Option<Rect>)> {
     match &plan.0 {
-        Planned::Menu(places) => Some((places.pane, places.side)),
+        Planned::Menu(places) | Planned::ForkMenu(places) => Some((places.pane, places.side)),
         Planned::Dialog(..) => None,
     }
 }

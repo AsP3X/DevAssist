@@ -10,10 +10,16 @@
 //! presses asked ([`Command`]), which [`apply_all`] does through the core's methods. The window keeps its own scroll
 //! and its own filter field; the core's `scroll` and `filtering` are the terminal app's.
 //!
+//! A right click on a fork's row (on its cells or its buttons) opens that fork's small menu with its corner at the
+//! pointer: the core's `Repos::open_fork_menu`, drawn by the dialogs' bridge (`crate::menu::fork_show`). While it is
+//! open, a right click on another fork's row moves it there; anywhere else it only closes it. The head, the empty
+//! room under the rows, the panel that says why there is no fork, the top row and the toolbar open none, and a right
+//! click presses nothing. No key opens it.
+//!
 //! Where the window differs from the terminal app: `q` and Left do not go back (Esc and Backspace do), `/` keeps the
 //! filter's text, and Esc in the filter clears its text first, then leaves it.
 
-use devassist_core::repos::forks::{DayForm, ForkState, day, fork_ahead};
+use devassist_core::repos::forks::{DayForm, ForkMenuLine, ForkState, day, fork_ahead};
 use devassist_core::repos::gitops::ForkInfo;
 use devassist_core::repos::state::{ForkSort, ForksView, Mode as CoreMode, Repos};
 use egui::{
@@ -24,6 +30,7 @@ use egui::{
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::columns::{self, ForkColumns, Span};
+use crate::menu::{self, Anchor};
 use crate::repos_screen::{self, Fit, Top};
 use crate::repos_view::Status;
 use crate::shell::{self, Layout, Wants};
@@ -56,10 +63,11 @@ const NOTHING_AHEAD: &str = "Nothing";
 const AHEAD_NOT_KNOWN: &str = "\u{2014}";
 /// The top row's action: read the forks' folder again.
 const READ_AGAIN: &str = "Read again";
-/// The top row's action and a row's button: open the folder of the fork (the highlighted one, or the row's).
-const OPEN_THE_FOLDER: &str = "Open the folder";
-/// A row's button: open the fork's page on GitHub.
-const OPEN_ON_GITHUB: &str = "Open on GitHub";
+/// The top row's action and a row's button: open the folder of the fork (the highlighted one, or the row's), in the
+/// core's words of the fork menu's line that does the same.
+const OPEN_THE_FOLDER: &str = ForkMenuLine::OpenFolder.words();
+/// A row's button: open the fork's page on GitHub, in the core's words of the fork menu's line that does the same.
+const OPEN_ON_GITHUB: &str = ForkMenuLine::OpenOnGithub.words();
 /// The top row's main button: fetch the forks of the repository.
 const FETCH_THE_FORKS: &str = "Fetch the forks";
 /// What the filter field says while it is empty.
@@ -455,6 +463,8 @@ pub enum Command {
     Github,
     /// Highlight the fork of this owner and open its page on GitHub (its row's button).
     GithubRow(String),
+    /// Highlight the fork of this owner and open its menu (a right click on its row).
+    Menu(String),
     /// Fetch the forks.
     Fetch,
     /// Read the forks' folder again.
@@ -493,6 +503,7 @@ pub fn apply(command: Command, repos: &mut Repos) {
             repos.open_fork_on_github();
         }
         Command::Open | Command::Github => {}
+        Command::Menu(owner) => repos.open_fork_menu(&owner),
         Command::Fetch => repos.update_shown_forks(),
         Command::Read => repos.load_forks(),
         Command::ShowRun => repos.show_job(),
@@ -636,6 +647,46 @@ pub struct Screen {
     /// The owner of the row the last click landed on, when it highlighted that row: a second click on the same row
     /// makes a double click that opens its folder; a click on anything else (a row's button) does not.
     clicked_row: Option<String>,
+    /// While a fork's menu is open: the owner of the fork it was opened on, and the point of the right click that
+    /// opened it, where it stands.
+    menu: Option<(String, Pos2)>,
+}
+
+/// Where the open fork menu stands, as the screen kept it: at the point of the right click that opened it (with no
+/// button: `Rect::NOTHING`). `None` while none is open, and in the frame one opens, before the screen has kept it.
+#[must_use]
+pub fn menu_anchor(screen: &Screen) -> Option<(Rect, Anchor)> {
+    screen.menu.as_ref().map(|(_, at)| (Rect::NOTHING, Anchor::Point(*at)))
+}
+
+/// Keeps what `screen` knows of the fork menu in line with `repos`, after the screen's commands: it forgets the point
+/// of a menu the core did not open or has closed; and a menu the core keeps open with no fork to stand for (the fork
+/// is no longer shown) or no point to stand at closes.
+pub fn keep_menu(screen: &mut Screen, repos: &mut Repos) {
+    let open = repos.fork_menu().map(|view| view.fork);
+    if open.is_none() || screen.menu.as_ref().map(|(owner, _)| owner) != open.as_ref() {
+        screen.menu = None;
+    }
+    if repos.mode == CoreMode::ForkMenu && screen.menu.is_none() {
+        repos.close_menu();
+    }
+}
+
+/// The owner of the fork whose row is at `at` in the table of `plan`, its rows moved up by `scroll`: none on the
+/// head, under the last row, outside the panel, or while the panel says why it shows no fork.
+#[must_use]
+pub(crate) fn row_at(plan: &Plan, scroll: f32, at: Pos2) -> Option<&str> {
+    if plan.empty.is_some() {
+        return None;
+    }
+    let body = table::body_rect(plan.panel);
+    if !body.contains(at) {
+        return None;
+    }
+    table::placed(body, &heights(plan), scroll)
+        .into_iter()
+        .find(|(_, row)| row.intersect(body).contains(at))
+        .map(|(index, _)| plan.rows[index].owner.as_str())
 }
 
 /// The id of the filter field.
@@ -741,6 +792,9 @@ pub fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, sheet: Option<&Sheet>, mo
     }
     // The frame's keys are the filter's when it held the focus at the end of the last frame.
     let typing = screen.filter_focused;
+    // Taken every frame, so a right click that closed the fork menu is heard in the next frame or never: on a fork's
+    // row, as the rows stood when it was let go, that fork's menu opens there.
+    let right_click = menu::take_right_click(ui.ctx()).map(|at| (row_at(plan, screen.scroll, at).map(str::to_owned), at));
     // The rest of a double click whose first click closed an overlay is no press here.
     let presses_count = keys && !overlay::stale_click(ui.ctx());
     let mut asked = Vec::new();
@@ -801,7 +855,15 @@ pub fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, sheet: Option<&Sheet>, mo
         screen.chosen = None;
         return asked;
     }
-    table_rows(ui, plan, mode, screen, presses_count, &mut asked);
+    let context = table_rows(ui, plan, mode, screen, presses_count, &mut asked);
+    let context = match right_click {
+        Some((owner, at)) => owner.map(|owner| (owner, at)),
+        None => context,
+    };
+    if let Some((owner, at)) = context {
+        screen.menu = Some((owner.clone(), at));
+        asked.push(Command::Menu(owner));
+    }
     asked
 }
 
@@ -820,8 +882,9 @@ pub fn status_bar(ui: &Ui, layout: &Layout, repos: &mut Repos, keys: bool) {
 
 /// Draws the table of `plan` on its panel: the head row, each row in view with its buttons, the highlight followed
 /// into view when it moved and the rows from the top when the filter or the segment changed; with `presses`, adds
-/// what a click asked to `asked`.
-fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses: bool, asked: &mut Vec<Command>) {
+/// what a click asked to `asked`, and gives the fork whose row was right-clicked (on its cells or its buttons, which
+/// it does not press) with where the button was let go.
+fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses: bool, asked: &mut Vec<Command>) -> Option<(String, Pos2)> {
     let palette = theme::palette(mode);
     let panel = plan.panel;
     let heights = heights(plan);
@@ -852,6 +915,7 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
     draw_head(ui, table::head_rect(panel), plan, palette);
     ui.set_clip_rect(body.intersect(outer_clip));
     let mut on_row = false;
+    let mut context = None;
     let placed = table::placed(body, &heights, screen.scroll);
     let keys: Vec<Id> = plan.rows.iter().map(|row| Id::unique(&row.owner)).collect();
     // The forks of another repository are another list: the highlight starts afresh there.
@@ -873,8 +937,11 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
         table::draw_fill(ui.painter(), &Fill { row: place, shown, panel, under_line, hover }, &[fill], palette);
         draw_row(ui, place, shown, &plan.columns, row, palette, (id, &plan.repo));
         let [folder, github] = button_rects(place, &plan.columns);
-        let folder = row.folder.then(|| row_button(ui, folder, shown, Icon::FolderOpen, OPEN_THE_FOLDER, palette, id.with("folder")).clicked());
-        let github = row.github.then(|| row_button(ui, github, shown, Icon::ExternalLink, OPEN_ON_GITHUB, palette, id.with("github")).clicked());
+        let folder = row.folder.then(|| row_button(ui, folder, shown, Icon::FolderOpen, OPEN_THE_FOLDER, palette, id.with("folder")));
+        let github = row.github.then(|| row_button(ui, github, shown, Icon::ExternalLink, OPEN_ON_GITHUB, palette, id.with("github")));
+        // A right click anywhere on the row, its buttons too, asks for its menu, and is no press of them.
+        let right = std::iter::once(&response).chain(folder.as_ref()).chain(github.as_ref()).any(Response::secondary_clicked);
+        let (folder, github) = (folder.map(|button| button.clicked()), github.map(|button| button.clicked()));
         if !presses {
             continue;
         }
@@ -891,6 +958,8 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
             asked.push(Command::Pick(row.owner.clone()));
             screen.clicked_row = Some(row.owner.clone());
             on_row = true;
+        } else if right && let Some(at) = ui.input(|input| input.pointer.interact_pos()) {
+            context = Some((row.owner.clone(), at));
         }
     }
     ui.set_clip_rect(outer_clip);
@@ -898,6 +967,7 @@ fn table_rows(ui: &mut Ui, plan: &Plan, mode: Mode, screen: &mut Screen, presses
     if !on_row && ui.input(|input| input.pointer.any_click()) {
         screen.clicked_row = None;
     }
+    context
 }
 
 /// Draws the controls of `plan` (the top row's "Read again", "Open the folder" and "Fetch the forks", the filter, the
@@ -2636,5 +2706,326 @@ pub(crate) mod tests {
         assert!(scrolled.len() == 1 && old.top() < scrolled[0].top() && scrolled[0].top() < new.top(), "{scrolled:?}");
         assert!((scrolled[0].top() - (early[0].top() - ROW_HEIGHT)).abs() < 1e-3, "moved with the rows: {scrolled:?} after {early:?}");
         assert_eq!(highlight_bars(&mut moving, f64::from(MOTION_GLIDE), &repos, &mut screen), [new]);
+    }
+
+    /// A right click at `at` over four frames: the pointer comes, the secondary button goes down, it is let go, and a
+    /// frame more (in which a menu the release opened is drawn).
+    fn right_click(win: &mut Win, at: Pos2) {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], Vec::new()] {
+            win.frame(events);
+        }
+    }
+
+    /// A point on the row of the fork of `owner`, on its name, in view.
+    fn on_fork(win: &Win, owner: &str) -> Pos2 {
+        let row = win.row(owner);
+        assert!(table::body_rect(win.plan().panel).contains_rect(row), "{owner}'s row is not in view");
+        row.left_center() + vec2(40.0, 0.0)
+    }
+
+    /// The fork whose menu is open and shown, if one is.
+    fn fork_menu_of(win: &Win) -> Option<String> {
+        let shown = dialogs::which(win.repos()) == Some(dialogs::Which::ForkMenu) && overlay::is_open(&win.ctx);
+        win.repos().fork_menu().map(|view| view.fork).filter(|_| shown)
+    }
+
+    /// What a press on the forks screen changes: the highlight, the sort, the segment, the filter, what the core said,
+    /// and whether the forks still show.
+    fn screen_state(win: &Win) -> (Option<String>, ForkSort, bool, String, u64, bool) {
+        let view = win.view();
+        (win.chosen(), view.sort, view.changed_only, view.filter.clone(), win.repos().status_stamp(), win.repos().forks.is_some())
+    }
+
+    /// The demo's forks with the menu of the fork of `owner` opened by a right click on its row, and drawn.
+    fn menu_open_on(win: &mut Win, owner: &str) -> Pos2 {
+        let at = on_fork(win, owner);
+        right_click(win, at);
+        assert_eq!(fork_menu_of(win).as_deref(), Some(owner), "no menu for {owner}");
+        assert!(win.menu.is_some(), "the menu was not drawn");
+        at
+    }
+
+    /// The places of the open fork menu's lines in the last frame.
+    fn fork_lines(win: &Win) -> Vec<Rect> {
+        menu::fork_line_rects(win.menu.expect("no menu drawn"), win.repos())
+    }
+
+    /// The words the last frame drew on each line of the open fork menu: what starts where a line's words start (after
+    /// its icon), or ends where a line's key would end (at its right padding), not the screen's under it.
+    fn line_words(win: &Win) -> Vec<Vec<String>> {
+        line_texts(win).into_iter().map(|texts| texts.into_iter().map(|(words, _)| words).collect()).collect()
+    }
+
+    /// [`line_words`], each with where it was drawn.
+    fn line_texts(win: &Win) -> Vec<Vec<(String, Rect)>> {
+        let start = |line: Rect| line.left() + theme::MENU_ROW_PAD + ICON + theme::MENU_ROW_GAP;
+        let end = |line: Rect| line.right() - theme::MENU_ROW_PAD;
+        let on = |line: Rect, rect: Rect| (rect.left() - start(line)).abs() < 0.5 || (rect.right() - end(line)).abs() < 0.5;
+        let drawn = |line: Rect| win.texts_in(line).into_iter().filter(|(_, rect)| on(line, *rect)).collect();
+        fork_lines(win).into_iter().map(drawn).collect()
+    }
+
+    /// Whether `at` is in the window's own top row, which an open overlay leaves to the window (`shell::top_row`): a
+    /// click there moves the window and reaches neither the overlay nor the screen.
+    fn in_top_row(win: &Win, at: Pos2) -> bool {
+        at.y < win.pages_layout().toggle.bottom()
+    }
+
+    #[test]
+    fn a_right_click_on_a_fork_row_opens_its_menu_at_the_pointer() {
+        use devassist_core::repos::forks::ForkMenuLine::{OpenFolder, OpenOnGithub};
+        use devassist_core::repos::state::ForkMenuView;
+        let mut win = Win::demo();
+        crate::motion::set_on(&win.ctx, true);
+        let stamp = win.repos().status_stamp();
+        let at = on_fork(&win, "a-petrov");
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        win.frame(vec![Event::PointerMoved(at)]);
+        win.frame(vec![button(true)]);
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx), "the press alone opened something");
+        assert_ne!(win.chosen().as_deref(), Some("a-petrov"));
+        // The release opens it, through the core: that fork highlighted, the core's lines for it.
+        win.frame(vec![button(false)]);
+        assert_eq!(win.repos().fork_menu(), Some(ForkMenuView { fork: "a-petrov".into(), lines: vec![OpenOnGithub] }));
+        assert_eq!(win.chosen().as_deref(), Some("a-petrov"));
+        // Drawn in the next frame, through the bridge, its corner at the pointer, growing from it.
+        win.frame(Vec::new());
+        assert_eq!(fork_menu_of(&win).as_deref(), Some("a-petrov"));
+        let pane = win.menu.expect("not drawn");
+        assert_eq!(pane.min, at, "its corner is not at the pointer");
+        assert_eq!(pane.height(), 2.0 * theme::MENU_PAD + theme::MENU_ROW, "one line");
+        let first = overlay::shown(&win.ctx, dialogs::part_id(dialogs::Which::ForkMenu)).expect("no part");
+        assert_eq!((first.opacity.to_bits(), first.anchor), (0.0f32.to_bits(), at), "it does not grow from the pointer");
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert_eq!(line_words(&win), [[OpenOnGithub.words()]], "its line, in the core's words, no key");
+        assert_eq!(win.repos().status_stamp(), stamp, "something was said");
+        // On a row with both buttons, both lines; a right click on its folder button presses nothing.
+        win.key(Key::Escape, None);
+        let folder = win.row_buttons_of("mkoenig")[0].expect("no folder button").center();
+        right_click(&mut win, folder);
+        win.frame(Vec::new());
+        assert_eq!(fork_menu_of(&win).as_deref(), Some("mkoenig"));
+        assert_eq!(win.repos().fork_menu().map(|view| view.lines), Some(vec![OpenFolder, OpenOnGithub]));
+        let pane = win.menu.expect("not drawn");
+        // Near the window's right edge: at the left of the pointer, its corner there.
+        assert_eq!(
+            (overlay::menu_origin(pane, folder), pane.right(), pane.height()),
+            (folder, folder.x, 2.0 * theme::MENU_PAD + 2.0 * theme::MENU_ROW)
+        );
+        for _ in 0..4 {
+            win.frame(Vec::new());
+        }
+        assert_eq!(line_words(&win), [[OpenFolder.words()], [OpenOnGithub.words()]]);
+        // As wide as its longest line needs: narrower than the row's menu, its words whole inside it.
+        let drawn: Vec<Rect> = line_texts(&win).into_iter().flatten().map(|(_, rect)| rect).collect();
+        assert!(pane.width() < theme::MENU_WIDTH && drawn.iter().all(|rect| pane.contains_rect(*rect)), "{pane:?}: {drawn:?}");
+        assert_eq!(win.repos().status_stamp(), stamp, "the right click pressed the folder button");
+        // The gone fork with no folder has no button, so no menu; it is highlighted, as a click on its row does.
+        win.key(Key::Escape, None);
+        let gone = on_fork(&win, "old-contrib");
+        right_click(&mut win, gone);
+        win.frame(Vec::new());
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!(win.chosen().as_deref(), Some("old-contrib"));
+        assert_eq!(win.repos().status_stamp(), stamp);
+    }
+
+    #[test]
+    fn a_fork_menus_lines_do_what_the_row_buttons_do_and_reach_nothing() {
+        use devassist_core::sys::{Reach, reached};
+        // The counts are the whole process's: the tests that run git take turns with this one.
+        let _live = crate::session::tests::live_git();
+        let mut win = Win::demo();
+        let reaches = || [Reach::Program, Reach::Network, Reach::Disk].map(reached);
+        let (before, reads) = (reaches(), devassist_core::sys::disk_reads_here());
+        let stamp = win.repos().status_stamp();
+        win.repos_mut().pick_fork("tessera-labs");
+        menu_open_on(&mut win, "mkoenig");
+        let github = fork_lines(&win)[1].center();
+        win.click(github);
+        assert!(win.repos().mode == CoreMode::List);
+        assert!(!overlay::is_open(&win.ctx), "the menu stayed");
+        assert_eq!((win.chosen().as_deref(), win.repos().status_stamp()), (Some("mkoenig"), stamp + 1));
+        assert_eq!(win.status().0, HELD, "not the row button's answer");
+        // Its folder line, on another fork: that fork, the same answer.
+        menu_open_on(&mut win, "tessera-labs");
+        let folder = fork_lines(&win)[0].center();
+        win.click(folder);
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!((win.chosen().as_deref(), win.repos().status_stamp()), (Some("tessera-labs"), stamp + 2));
+        assert_eq!(win.status().0, HELD);
+        assert!(win.repos().job.is_none() && win.repos().queue.is_empty());
+        assert_eq!((reaches(), devassist_core::sys::disk_reads_here()), (before, reads), "the demo's menu reached out");
+    }
+
+    #[test]
+    fn a_double_click_on_a_line_runs_it_once_and_its_second_click_lands_on_nothing() {
+        let mut win = Win::demo();
+        let stamp = win.repos().status_stamp();
+        menu_open_on(&mut win, "mkoenig");
+        let line = fork_lines(&win)[1].center();
+        let under = row_at(win.plan(), win.pages.forks_screen().scroll(), line).map(str::to_owned);
+        assert!(under.is_some() && under.as_deref() != Some("mkoenig"), "no other row under the line: {under:?}");
+        win.step = 0.02;
+        let button = |pressed| Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(line)], vec![button(true)], vec![button(false)], vec![button(true)], vec![button(false)], Vec::new()]
+        {
+            win.frame(events);
+        }
+        win.step = 0.1;
+        win.frame(Vec::new());
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!(win.repos().status_stamp(), stamp + 1, "the line ran more than once");
+        assert_eq!(win.chosen().as_deref(), Some("mkoenig"), "the second click picked the row under the line");
+    }
+
+    #[test]
+    fn esc_and_a_click_outside_close_the_fork_menu_and_act_on_nothing_under_it() {
+        let mut win = Win::demo();
+        // Esc, held: the menu closes, and its repeats do not take the forks away.
+        menu_open_on(&mut win, "mkoenig");
+        let before = screen_state(&win);
+        win.frame(vec![key_event(Key::Escape, true, false, Modifiers::NONE)]);
+        for _ in 0..4 {
+            win.frame(vec![key_event(Key::Escape, true, true, Modifiers::NONE)]);
+        }
+        win.frame(vec![key_event(Key::Escape, false, false, Modifiers::NONE)]);
+        win.frame(Vec::new());
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx), "Esc did not close it");
+        assert_eq!(screen_state(&win), before, "a held Esc acted on the screen");
+        // A click on another fork's row, outside the menu: it closes, the row is not picked.
+        let at = menu_open_on(&mut win, "mkoenig");
+        let other = win.row("a-petrov").left_center() + vec2(12.0, 0.0);
+        assert!(!win.menu.unwrap().contains(other) && other.x < at.x);
+        win.click(other);
+        win.frame(Vec::new());
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!(screen_state(&win), before, "the click outside picked the row under it");
+        // A click on the toolbar's controls: each only closes it. The top row's lie in the window's own top row, which
+        // an overlay leaves to the window: a click there acts on nothing and the menu stays, as under a dialog.
+        let sort = win.view().sort.label();
+        let sort = widgets::capitalised(sort);
+        for words in [WITH_CHANGES, ALL, FILTER_HINT, sort.as_str(), READ_AGAIN, OPEN_THE_FOLDER, FETCH_THE_FORKS] {
+            if fork_menu_of(&win).is_none() {
+                menu_open_on(&mut win, "mkoenig");
+            }
+            let top = in_top_row(&win, win.control(words).center());
+            win.press(words);
+            win.frame(Vec::new());
+            let open = win.repos().fork_menu().is_some() && overlay::is_open(&win.ctx);
+            assert_eq!(open, top, "a click on {words}: the menu open {open}, in the top row {top}");
+            assert_eq!(screen_state(&win), before, "a click on {words} acted");
+            assert!(win.repos().job.is_none() && win.repos().queue.is_empty(), "{words} started a run");
+        }
+        assert!(!win.typing(), "the filter took the keyboard under the menu");
+    }
+
+    #[test]
+    fn keys_move_in_the_fork_menu_and_enter_runs_its_line_once() {
+        use devassist_core::repos::forks::ForkMenuLine::{OpenFolder, OpenOnGithub};
+        let mut win = Win::demo();
+        menu_open_on(&mut win, "mkoenig");
+        let stamp = win.repos().status_stamp();
+        let lit = |win: &Win| win.repos().fork_menu_highlight();
+        assert_eq!(lit(&win), Some(OpenFolder), "the first line is not highlighted");
+        for (key, now) in [(Key::ArrowDown, OpenOnGithub), (Key::ArrowDown, OpenOnGithub), (Key::ArrowUp, OpenFolder), (Key::ArrowUp, OpenFolder)] {
+            win.key(key, None);
+            assert_eq!(lit(&win), Some(now), "after {key:?}");
+        }
+        // Its lines have no letters, and the screen's do not reach under it.
+        for typed in ['o', 'g', 'u', 's'] {
+            win.letter(typed);
+        }
+        assert_eq!(fork_menu_of(&win).as_deref(), Some("mkoenig"), "a letter closed it");
+        assert_eq!(win.repos().status_stamp(), stamp, "a letter acted");
+        assert_eq!(win.view().sort, ForkSort::Changed, "s sorted under the menu");
+        // Enter, held, runs the highlighted line once; its repeats do not open the fork's folder under it.
+        win.key(Key::ArrowDown, None);
+        win.frame(vec![key_event(Key::Enter, true, false, Modifiers::NONE)]);
+        for _ in 0..4 {
+            win.frame(vec![key_event(Key::Enter, true, true, Modifiers::NONE)]);
+        }
+        win.frame(vec![key_event(Key::Enter, false, false, Modifiers::NONE)]);
+        win.frame(Vec::new());
+        assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx));
+        assert_eq!((win.status().0.as_str(), win.repos().status_stamp()), (HELD, stamp + 1), "a held Enter acted more than once");
+        assert!(win.repos().forks.is_some());
+        // With the menu closed, a fresh Enter is the screen's again.
+        win.key(Key::Enter, None);
+        assert_eq!(win.repos().status_stamp(), stamp + 2);
+    }
+
+    #[test]
+    fn a_right_click_on_another_fork_moves_its_menu_there_and_elsewhere_only_closes_it() {
+        let mut win = Win::demo();
+        menu_open_on(&mut win, "mkoenig");
+        let stamp = win.repos().status_stamp();
+        // On another fork's row: the first closes, the other's opens at the new point.
+        let second = win.row("a-petrov").left_center() + vec2(12.0, 0.0);
+        assert!(!win.menu.unwrap().contains(second));
+        right_click(&mut win, second);
+        win.frame(Vec::new());
+        assert_eq!(fork_menu_of(&win).as_deref(), Some("a-petrov"));
+        assert_eq!(win.chosen().as_deref(), Some("a-petrov"));
+        assert_eq!(win.menu.map(|pane| pane.min), Some(second), "not at the new point");
+        assert_eq!(win.repos().status_stamp(), stamp);
+        // Elsewhere: on the head, on the top row's and the toolbar's controls, it only closes.
+        let head = table::head_rect(win.plan().panel).center();
+        let places: Vec<(String, Pos2)> =
+            std::iter::once(("the head".to_owned(), head)).chain(win.controls().iter().map(|(words, rect)| (words.clone(), rect.center()))).collect();
+        let before = screen_state(&win);
+        for (what, at) in places {
+            if fork_menu_of(&win).is_none() {
+                menu_open_on(&mut win, "a-petrov");
+            }
+            assert!(!win.menu.unwrap().contains(at), "{what} is under the menu");
+            right_click(&mut win, at);
+            win.frame(Vec::new());
+            // The window's own top row is the window's under an overlay: the menu stays there, as under a dialog.
+            let open = fork_menu_of(&win).is_some();
+            assert_eq!(open, in_top_row(&win, at), "a right click on {what}: the menu open {open}");
+            assert!(open || !overlay::is_open(&win.ctx), "a right click on {what} opened something");
+            assert_eq!(screen_state(&win), before, "a right click on {what} acted");
+            assert!(win.repos().job.is_none(), "a right click on {what} started a run");
+        }
+    }
+
+    #[test]
+    fn no_menu_opens_from_the_head_the_room_under_the_rows_the_panel_or_the_top_row() {
+        let mut win = Win::demo();
+        let nothing = |win: &Win, what: &str| {
+            assert!(win.repos().fork_menu().is_none() && !overlay::is_open(&win.ctx), "a right click on {what} opened something");
+        };
+        let before = screen_state(&win);
+        let head = table::head_rect(win.plan().panel).center();
+        right_click(&mut win, head);
+        nothing(&win, "the head");
+        assert_eq!(screen_state(&win), before);
+        // A right click presses no control of the top row or the toolbar.
+        let controls: Vec<(String, Rect)> = win.controls().to_vec();
+        for (words, rect) in controls {
+            right_click(&mut win, rect.center());
+            win.frame(Vec::new());
+            nothing(&win, &words);
+            assert_eq!(screen_state(&win), before, "a right click on {words} acted");
+        }
+        // Under the last row.
+        win.repos_mut().set_fork_filter("mkoenig");
+        win.frame(Vec::new());
+        let under = win.row("mkoenig").center_bottom() + vec2(0.0, ROW_HEIGHT);
+        assert!(table::body_rect(win.plan().panel).contains(under) && row_at(win.plan(), 0.0, under).is_none());
+        right_click(&mut win, under);
+        nothing(&win, "the room under the rows");
+        // The panel that says why there is no fork.
+        win.repos_mut().set_fork_filter("no such fork");
+        win.frame(Vec::new());
+        assert!(win.plan().empty.is_some());
+        let centre = win.plan().panel.center();
+        assert_eq!(row_at(win.plan(), 0.0, centre), None);
+        right_click(&mut win, centre);
+        nothing(&win, "the empty panel");
     }
 }

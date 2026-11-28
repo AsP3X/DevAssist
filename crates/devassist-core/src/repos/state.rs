@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::list;
 use crate::prompt::{self as pathprompt, PathPrompt};
 use crate::repos::forklines::{self, ForkProgress, ForkWatch};
-use crate::repos::forks::{self, ForkCounts};
+use crate::repos::forks::{self, ForkCounts, ForkMenuLine};
 use crate::repos::form::Form;
 
 use crate::config::{self, Settings};
@@ -74,8 +74,29 @@ pub enum Mode {
     Service,
     /// The actions for the chosen repositories, opened with Enter.
     Menu,
+    /// The small menu of one fork of the open fork overview
+    /// (`Repos::open_fork_menu`). Only the window opens it.
+    ForkMenu,
     Settings,
     Progress,
+}
+
+/// The open menu of a fork (`Repos::fork_menu`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkMenuView {
+    /// The owner of the fork it is for.
+    pub fork: String,
+    /// Its lines, in order: the buttons the fork's row has.
+    pub lines: Vec<ForkMenuLine>,
+}
+
+/// What the core keeps of the open menu of a fork.
+#[derive(Clone, Debug)]
+struct ForkMenu {
+    /// The owner of the fork it is for.
+    fork: String,
+    /// The highlighted line.
+    selected: ForkMenuLine,
 }
 
 /// One folder the remove dialog asks about.
@@ -699,6 +720,8 @@ pub struct Repos {
     pub service_prompt: Option<ServicePrompt>,
     /// The open actions menu.
     pub menu: Option<Menu>,
+    /// The open menu of a fork.
+    fork_menu: Option<ForkMenu>,
     /// The open fork overview. It stays under the dialogs opened from it.
     pub forks: Option<ForksView>,
     #[doc(hidden)]
@@ -908,6 +931,7 @@ impl Repos {
             group_prompt: None,
             service_prompt: None,
             menu: None,
+            fork_menu: None,
             forks: None,
             forks_generation: 0,
             held_forks: HashMap::new(),
@@ -1577,6 +1601,7 @@ impl Repos {
 
     pub fn close_forks(&mut self) {
         self.forks = None;
+        self.fork_menu = None;
         self.forks_generation += 1;
         self.mode = Mode::List;
     }
@@ -1821,9 +1846,99 @@ impl Repos {
         self.mode = Mode::Menu;
     }
 
+    /// Closes the actions menu or the menu of a fork, whichever is open,
+    /// without doing anything.
     pub fn close_menu(&mut self) {
         self.menu = None;
+        self.fork_menu = None;
         self.mode = Mode::List;
+    }
+
+    /// Opens the small menu of the fork of `owner` in the fork overview:
+    /// the fork is highlighted, as a press on its row's button does, and
+    /// the menu offers what that row's buttons do (`ForkMenuLine::of`),
+    /// the first line highlighted. A fork whose row has no button opens
+    /// no menu; an owner the overview does not show changes nothing. A
+    /// held session opens it too: its lines answer as the buttons do.
+    pub fn open_fork_menu(&mut self, owner: &str) {
+        let Some(lines) = self
+            .forks
+            .as_ref()
+            .and_then(|view| view.rows().into_iter().find(|fork| fork.owner == owner))
+            .map(ForkMenuLine::of)
+        else {
+            return;
+        };
+        self.pick_fork(owner);
+        let Some(first) = lines.first().copied() else {
+            return;
+        };
+        self.menu = None;
+        self.fork_menu = Some(ForkMenu {
+            fork: owner.to_string(),
+            selected: first,
+        });
+        self.mode = Mode::ForkMenu;
+    }
+
+    /// The open menu of a fork: for which fork, and its lines. None while
+    /// it is closed, or while the overview no longer shows its fork.
+    pub fn fork_menu(&self) -> Option<ForkMenuView> {
+        if self.mode != Mode::ForkMenu {
+            return None;
+        }
+        let menu = self.fork_menu.as_ref()?;
+        let view = self.forks.as_ref()?;
+        let fork = view
+            .rows()
+            .into_iter()
+            .find(|fork| fork.owner == menu.fork)?;
+        Some(ForkMenuView {
+            fork: menu.fork.clone(),
+            lines: ForkMenuLine::of(fork),
+        })
+    }
+
+    /// The highlighted line of the open menu of a fork.
+    pub fn fork_menu_highlight(&self) -> Option<ForkMenuLine> {
+        let selected = self.fork_menu.as_ref()?.selected;
+        self.fork_menu()?
+            .lines
+            .contains(&selected)
+            .then_some(selected)
+    }
+
+    /// Highlights the line `line` of the open menu of a fork. Nothing
+    /// while it is closed, or for a line it does not offer.
+    pub fn highlight_fork_menu(&mut self, line: ForkMenuLine) {
+        if self
+            .fork_menu()
+            .is_some_and(|view| view.lines.contains(&line))
+            && let Some(menu) = self.fork_menu.as_mut()
+        {
+            menu.selected = line;
+        }
+    }
+
+    /// Closes the open menu of a fork and does what its line `line` says,
+    /// exactly as the fork's row button does: the fork is highlighted and
+    /// its folder or its page is opened, with the same refusals and, held,
+    /// the same notice. Nothing but the closing for a line it does not
+    /// offer, or while no menu of a fork is open.
+    pub fn run_fork_menu(&mut self, line: ForkMenuLine) {
+        if self.mode != Mode::ForkMenu {
+            return;
+        }
+        let view = self.fork_menu();
+        self.close_menu();
+        let Some(view) = view.filter(|view| view.lines.contains(&line)) else {
+            return;
+        };
+        self.pick_fork(&view.fork);
+        match line {
+            ForkMenuLine::OpenFolder => self.open_fork_folder(),
+            ForkMenuLine::OpenOnGithub => self.open_fork_on_github(),
+        }
     }
 
     /// The menu's line that is highlighted, while the menu is open.
@@ -3040,7 +3155,9 @@ impl Repos {
             Action::Confirm if self.mode == Mode::Path => self.accept_path(),
             Action::Confirm if self.mode == Mode::Group => self.accept_group(),
             Action::Confirm if self.mode == Mode::Service => self.accept_service(),
-            Action::Cancel if self.mode == Mode::Menu => self.close_menu(),
+            Action::Cancel if matches!(self.mode, Mode::Menu | Mode::ForkMenu) => {
+                self.close_menu();
+            }
             Action::Cancel if self.mode == Mode::Group => self.close_group(),
             Action::Cancel if self.mode == Mode::Service => self.close_service(),
             Action::Cancel if matches!(self.mode, Mode::ConfirmRemove { .. }) => {
@@ -8444,6 +8561,140 @@ mod tests {
         let before = app.status_stamp();
         app.notice("Plain news.", false);
         assert_eq!(app.status_stamp(), before + 1, "every saying counts");
+    }
+
+    #[test]
+    fn a_forks_menu_offers_its_rows_buttons_and_closes_without_acting() {
+        use crate::repos::forks::ForkMenuLine::{OpenFolder, OpenOnGithub};
+        let mut app = grouped_app();
+        // Nothing to open while no overview is open.
+        app.open_fork_menu("bob");
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        let mut eve = a_fork("eve", 1, 0, true, true);
+        eve.ahead = Some(1);
+        app.forks = Some(fork_view(vec![
+            a_fork("bob", 1, 0, true, false),
+            a_fork("cy", 1, 0, false, false),
+            a_fork("dee", 1, 0, false, true),
+            eve,
+        ]));
+        let chosen = |app: &Repos| {
+            app.forks
+                .as_ref()
+                .unwrap()
+                .chosen()
+                .map(|fork| fork.owner.clone())
+        };
+        let view = |fork: &str, lines: Vec<ForkMenuLine>| ForkMenuView {
+            fork: fork.into(),
+            lines,
+        };
+        // With a folder on GitHub: both, the first highlighted; the fork is
+        // highlighted, as its row's button does.
+        app.open_fork_menu("bob");
+        assert!(app.mode == Mode::ForkMenu);
+        assert_eq!(
+            app.fork_menu(),
+            Some(view("bob", vec![OpenFolder, OpenOnGithub]))
+        );
+        assert_eq!(app.fork_menu_highlight(), Some(OpenFolder));
+        app.highlight_fork_menu(OpenOnGithub);
+        assert_eq!(app.fork_menu_highlight(), Some(OpenOnGithub));
+        // Esc leaves it, the forks stay, nothing was said.
+        let stamp = app.status_stamp();
+        app.run(Action::Cancel);
+        assert!(app.mode == Mode::List && app.fork_menu().is_none() && app.forks.is_some());
+        assert_eq!(app.fork_menu_highlight(), None);
+        assert_eq!(app.status_stamp(), stamp, "closing it said something");
+        // Without a folder: GitHub only.
+        app.open_fork_menu("cy");
+        assert_eq!(chosen(&app).as_deref(), Some("cy"));
+        assert_eq!(app.fork_menu(), Some(view("cy", vec![OpenOnGithub])));
+        assert_eq!(app.fork_menu_highlight(), Some(OpenOnGithub));
+        app.close_menu();
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        // Gone with a folder: its row has no GitHub button, the menu no such line.
+        app.open_fork_menu("eve");
+        assert_eq!(app.fork_menu(), Some(view("eve", vec![OpenFolder])));
+        app.close_menu();
+        // Gone and no folder: no button, so no menu; the fork is highlighted.
+        app.open_fork_menu("dee");
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        assert_eq!(chosen(&app).as_deref(), Some("dee"));
+        // An owner the list does not show opens nothing and moves nothing.
+        app.open_fork_menu("nobody");
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        assert_eq!(chosen(&app).as_deref(), Some("dee"));
+        app.forks.as_mut().unwrap().filter = "bob".into();
+        app.open_fork_menu("cy");
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        // A fork the list stops showing while its menu is open has no menu.
+        app.open_fork_menu("bob");
+        assert!(app.fork_menu().is_some());
+        app.forks.as_mut().unwrap().filter = "cy".into();
+        assert_eq!(app.fork_menu(), None);
+        // The forks closing take it along.
+        app.forks.as_mut().unwrap().filter.clear();
+        app.open_fork_menu("bob");
+        app.close_forks();
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        // A line that runs with no menu open does nothing.
+        app.forks = Some(fork_view(vec![a_fork("bob", 1, 0, true, false)]));
+        let stamp = app.status_stamp();
+        app.run_fork_menu(OpenOnGithub);
+        assert_eq!(app.status_stamp(), stamp);
+    }
+
+    #[test]
+    fn a_line_of_a_forks_menu_does_what_its_rows_button_does_and_held_reaches_nothing() {
+        use crate::repos::forks::ForkMenuLine::{OpenFolder, OpenOnGithub};
+        let (mut app, root) = held_app("fork-menu-held");
+        let _temp = Temp(root.clone());
+        app.hold_forks(
+            "tool",
+            gitops::ForkList {
+                original: "acme/tool".into(),
+                forks: vec![
+                    a_fork("bob", 3, 1, true, false),
+                    a_fork("cy", 1, 0, false, false),
+                ],
+                ..gitops::ForkList::default()
+            },
+        );
+        app.open_forks_plain();
+        app.pick_fork("bob");
+        let chosen = |app: &Repos| {
+            app.forks
+                .as_ref()
+                .unwrap()
+                .chosen()
+                .map(|fork| fork.owner.clone())
+        };
+        // Held, the menu opens as it does live.
+        app.open_fork_menu("cy");
+        assert!(app.mode == Mode::ForkMenu);
+        assert_eq!(chosen(&app).as_deref(), Some("cy"));
+        // A line answers as the row's button does: the held notice, once,
+        // for that fork; the menu is gone.
+        app.status.clear();
+        let stamp = app.status_stamp();
+        app.run_fork_menu(OpenOnGithub);
+        assert!(app.mode == Mode::List && app.fork_menu().is_none());
+        assert_eq!((app.status.as_str(), app.status_stamp()), (HELD, stamp + 1));
+        assert_eq!(app.fork_notice(), Some((HELD, false)));
+        assert_eq!(chosen(&app).as_deref(), Some("cy"));
+        // The highlight moved elsewhere since: the menu of bob runs for bob.
+        app.pick_fork("cy");
+        app.open_fork_menu("bob");
+        app.status.clear();
+        app.run_fork_menu(OpenFolder);
+        assert_eq!((app.status.as_str(), app.status_stamp()), (HELD, stamp + 2));
+        assert_eq!(chosen(&app).as_deref(), Some("bob"));
+        assert!(app.mode == Mode::List && app.forks.is_some());
+        // Nothing runs. (That nothing reaches out is counted by the window's
+        // test, which takes its turn with the tests that run git: the
+        // counts are the whole process's.)
+        assert!(app.queue.is_empty() && !app.busy && app.job.is_none());
     }
 
     #[test]

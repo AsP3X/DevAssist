@@ -39,6 +39,44 @@ impl ForkState {
     }
 }
 
+/// A line of the small menu a fork's row opens (`Repos::open_fork_menu`):
+/// the row's two buttons, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ForkMenuLine {
+    /// Open the folder with the fork's files, as the row's folder button
+    /// does.
+    OpenFolder,
+    /// Open the fork's page on GitHub, as the row's GitHub button does.
+    OpenOnGithub,
+}
+
+impl ForkMenuLine {
+    /// Every line, in the order the menu shows them.
+    pub const ALL: [ForkMenuLine; 2] = [ForkMenuLine::OpenFolder, ForkMenuLine::OpenOnGithub];
+
+    /// What the line says: also the name of the row's button that does
+    /// the same.
+    pub const fn words(self) -> &'static str {
+        match self {
+            ForkMenuLine::OpenFolder => "Open the folder",
+            ForkMenuLine::OpenOnGithub => "Open on GitHub",
+        }
+    }
+
+    /// The lines the menu of `fork` offers: those whose button its row
+    /// has. The folder only for a fork with one (with commits of its
+    /// own), its page only while GitHub has it.
+    pub fn of(fork: &ForkInfo) -> Vec<ForkMenuLine> {
+        ForkMenuLine::ALL
+            .into_iter()
+            .filter(|line| match line {
+                ForkMenuLine::OpenFolder => fork.folder,
+                ForkMenuLine::OpenOnGithub => !fork.gone,
+            })
+            .collect()
+    }
+}
+
 /// How a day is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DayForm {
@@ -183,6 +221,29 @@ mod tests {
         assert_eq!(fork_ahead(&fork(3, Some(0), true, false)), None);
         assert_eq!(fork_ahead(&fork(3, Some(7), false, false)), None);
         assert_eq!(fork_ahead(&fork(3, None, true, false)), None);
+    }
+
+    #[test]
+    fn a_forks_menu_offers_the_buttons_its_row_has() {
+        use ForkMenuLine::{OpenFolder, OpenOnGithub};
+        assert_eq!(
+            ForkMenuLine::of(&fork(3, Some(2), true, false)),
+            [OpenFolder, OpenOnGithub],
+            "a folder, on GitHub"
+        );
+        assert_eq!(
+            ForkMenuLine::of(&fork(3, Some(0), false, false)),
+            [OpenOnGithub],
+            "no folder"
+        );
+        // A gone fork's row has no GitHub button: the menu no such line.
+        assert_eq!(
+            ForkMenuLine::of(&fork(3, Some(2), true, true)),
+            [OpenFolder]
+        );
+        assert_eq!(ForkMenuLine::of(&fork(0, None, false, true)), []);
+        assert_eq!(OpenFolder.words(), "Open the folder");
+        assert_eq!(OpenOnGithub.words(), "Open on GitHub");
     }
 
     #[test]

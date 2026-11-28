@@ -301,7 +301,7 @@ impl Window {
     pub(super) fn parts(&self) -> Parts {
         match &self.plan.as_ref().unwrap().0 {
             Planned::Dialog(_, parts) => *parts,
-            Planned::Menu(_) => panic!("the menu, not a dialog"),
+            Planned::Menu(_) | Planned::ForkMenu(_) => panic!("a menu, not a dialog"),
         }
     }
 
@@ -323,7 +323,7 @@ impl Window {
     /// The menu's pane in the last frame, when the menu was drawn.
     pub(crate) fn menu_pane(&self) -> Option<Rect> {
         match &self.plan.as_ref()?.0 {
-            Planned::Menu(places) => Some(places.pane),
+            Planned::Menu(places) | Planned::ForkMenu(places) => Some(places.pane),
             Planned::Dialog(..) => None,
         }
     }
@@ -331,7 +331,7 @@ impl Window {
     /// The menu's side menu in the last frame, when the menu was placed with it.
     pub(crate) fn submenu_pane(&self) -> Option<Rect> {
         match &self.plan.as_ref()?.0 {
-            Planned::Menu(places) => places.side,
+            Planned::Menu(places) | Planned::ForkMenu(places) => places.side,
             Planned::Dialog(..) => None,
         }
     }

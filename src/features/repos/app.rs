@@ -100,6 +100,9 @@ impl App {
             Mode::Group => self.on_group_key(key),
             Mode::Service => self.on_service_key(key),
             Mode::Menu => self.on_menu_key(key),
+            // Only the window opens a fork's menu; should one stand here, a key
+            // closes it and does nothing more.
+            Mode::ForkMenu => self.close_menu(),
             Mode::Add => self.on_add_key(key, ctrl),
             Mode::Filter => self.on_filter_key(key),
             Mode::List if self.forks.is_some() => self.on_forks_key(key),

@@ -291,10 +291,11 @@ impl Pages {
         }
     }
 
-    /// Where the menu stands: the "…" of the row the Repositories screen opened it on, in the last frame, and what it
-    /// stands at (that button, or the point of the right click that opened it).
+    /// Where the menu stands: a fork's menu at the point of the right click that opened it on the forks screen; else
+    /// the "…" of the row the Repositories screen opened its menu on, in the last frame, and what it stands at (that
+    /// button, or the point of the right click that opened it).
     pub(crate) fn menu_anchor(&self) -> Option<(egui::Rect, crate::menu::Anchor)> {
-        repos_screen::menu_anchor(&self.screen)
+        forks_screen::menu_anchor(&self.forks).or_else(|| repos_screen::menu_anchor(&self.screen))
     }
 
     /// What the forks screen keeps, for the tests.
@@ -370,6 +371,7 @@ impl Pages {
             let asked = forks_screen::show(ui, &planned.layout, forks_plan, sheet, mode, &mut self.forks, keys);
             if let Some(repos) = session.repos_mut() {
                 forks_screen::apply_all(if back { vec![forks_screen::Command::Back] } else { asked }, repos);
+                forks_screen::keep_menu(&mut self.forks, repos);
                 if repos.forks.is_some() {
                     forks_screen::status_bar(ui, &planned.layout, repos, keys);
                 }

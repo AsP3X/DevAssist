@@ -26,7 +26,16 @@
 //! the menu closes the side menu and highlights that line. It is drawn only in a frame whose bake placed its glass,
 //! and never in a frame that closes it; the key or click that opened it does nothing in it
 //! (`overlay::open_submenu`).
+//!
+//! A fork's menu is the small menu a right click on a fork's row opens on the forks screen (`crate::forks_screen`),
+//! drawn here while the core's mode is `Mode::ForkMenu` ([`fork_show`], `dialogs::Which::ForkMenu`): the core's lines
+//! for that fork (`Repos::fork_menu`), the buttons its row has, in the core's words (`ForkMenuLine::words`) with the
+//! icons of those buttons and no key. Its corner stands at the pointer ([`fork_plan`], `overlay::menu_rect_at`) and it
+//! is as large as its lines need. Its lines are drawn as the row menu's are, and the same keys move in it, run its
+//! highlighted line and close it (it has no letters); a click outside it, or a right click there, closes it as it
+//! closes the row menu.
 
+use devassist_core::repos::forks::ForkMenuLine;
 use devassist_core::repos::state::{Menu, MenuItem, MigrateItem, Repos};
 use egui::{Align2, Color32, Event, FontFamily, FontId, Id, Key, Painter, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 
@@ -264,6 +273,14 @@ pub fn take_right_click(ctx: &egui::Context) -> Option<Pos2> {
     let kept = ctx.data(|data| data.get_temp::<RightClick>(right_click_id()));
     ctx.data_mut(|data| data.remove::<RightClick>(right_click_id()));
     kept.filter(|click| click.pass + 1 >= now).map(|click| click.at)
+}
+
+/// Keeps where a right click outside an open menu, `right`, was let go, for the screen ([`take_right_click`]).
+fn keep_right_click(ctx: &egui::Context, right: Option<Pos2>) {
+    if let Some(at) = right {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(right_click_id(), RightClick { pass, at }));
+    }
 }
 
 /// The lines of the menu in its pane at `pane`, each with its place, and the places of the rules between them.
@@ -541,10 +558,7 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
         Some(Done::Run(item)) => run(repos, item),
         Some(Done::Close) => {
             repos.close_menu();
-            if let Some(at) = right {
-                let pass = ui.ctx().cumulative_pass_nr();
-                ui.ctx().data_mut(|data| data.insert_temp(right_click_id(), RightClick { pass, at }));
-            }
+            keep_right_click(ui.ctx(), right);
         }
         Some(Done::Back) => {
             repos.close_migrate();
@@ -613,7 +627,7 @@ fn draw_menu(ui: &Ui, pane: Rect, (at, down): (Option<usize>, Option<usize>), ma
         let (ink, icon_ink) = if item == MenuItem::Remove { (palette.danger, palette.danger) } else { (palette.on_glass, palette.quiet) };
         let line = Line {
             words: words(item, many, menu),
-            key: item.key(),
+            key: Some(item.key()),
             icon,
             ink,
             icon_ink,
@@ -638,7 +652,7 @@ fn draw_side(ui: &Ui, side: Rect, (at, down): (Option<usize>, Option<usize>), pa
     for (index, (row, (item, icon))) in side_layout(side).into_iter().zip(MigrateItem::ALL.into_iter().zip(SIDE_ICONS)).enumerate() {
         let line = Line {
             words: item.label(),
-            key: item.key(),
+            key: Some(item.key()),
             icon,
             ink: palette.on_glass,
             icon_ink: palette.quiet,
@@ -655,8 +669,8 @@ fn draw_side(ui: &Ui, side: Rect, (at, down): (Option<usize>, Option<usize>), pa
 struct Line {
     /// Its words.
     words: &'static str,
-    /// The core's key that runs it.
-    key: char,
+    /// The core's key that runs it; a fork menu's line has none.
+    key: Option<char>,
     /// Its icon.
     icon: Icon,
     /// The colour of its words.
@@ -675,7 +689,7 @@ struct Line {
 
 impl Line {
     /// Draws it at `row` with `painter`: the selection's fill when lit (stronger when pressed, each fading in and
-    /// out), its icon, its words cut to the room left of its key, and its key in the quiet colour.
+    /// out), its icon, its words cut to the room left of its key, and its key in the quiet colour (for a line with one).
     fn draw(&self, ui: &Ui, painter: &Painter, row: Rect, palette: Palette, words_font: &FontId) {
         let fill = widgets::lit_fill(ui.ctx(), self.id, self.lit, self.down, Color32::TRANSPARENT, palette.selection);
         widgets::fill_unless_clear(painter, row, MENU_ROW_RADIUS, fill);
@@ -685,7 +699,9 @@ impl Line {
         let left = row.left() + MENU_ROW_PAD + ICON + MENU_ROW_GAP;
         let room = self.key_right - MENU_KEY_WIDTH - MENU_ROW_GAP - left;
         painter.text(pos2(left, y), Align2::LEFT_CENTER, widgets::ellipsis(self.words, words_font, room, ui), words_font.clone(), self.ink);
-        painter.text(pos2(self.key_right, y), Align2::RIGHT_CENTER, key_name(self.key), font(KEY_TEXT, FontFamily::Proportional), palette.quiet);
+        if let Some(key) = self.key {
+            painter.text(pos2(self.key_right, y), Align2::RIGHT_CENTER, key_name(key), font(KEY_TEXT, FontFamily::Proportional), palette.quiet);
+        }
     }
 }
 
@@ -704,6 +720,162 @@ fn chevron_centre(row: Rect) -> Pos2 {
 /// The name of a line's key `key` at the end of its line: the core's key, as a capital, as the drawing writes it.
 fn key_name(key: char) -> String {
     key.to_ascii_uppercase().to_string()
+}
+
+/// The lines of `repos`'s open fork menu, in order; none while it is closed.
+fn fork_lines(repos: &Repos) -> Vec<ForkMenuLine> {
+    repos.fork_menu().map_or_else(Vec::new, |view| view.lines)
+}
+
+/// The drawing's icon of a fork menu's line: the icon of the fork row's button that does the same.
+fn fork_icon(line: ForkMenuLine) -> Icon {
+    match line {
+        ForkMenuLine::OpenFolder => Icon::FolderOpen,
+        ForkMenuLine::OpenOnGithub => Icon::ExternalLink,
+    }
+}
+
+/// `count` as points' worth of lines.
+fn line_count(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+/// How tall a fork's menu of `count` lines is: its lines and the room above and below them.
+fn fork_height(count: usize) -> f32 {
+    2.0 * MENU_PAD + line_count(count) * MENU_ROW
+}
+
+/// How wide a fork's menu of `lines` is in `window`, their words measured with `painter`'s faces: as wide as its
+/// longest line needs, laid out as a line of the row's menu is (its padding, icon and gaps, and the room a key takes
+/// there), its pane's padding included; never wider than the window allows ([`widest`]), a line cut there.
+fn fork_pane_width(painter: &Painter, lines: &[ForkMenuLine], window: Rect) -> f32 {
+    let words_font = font(TEXT, FontFamily::Proportional);
+    let beside = 2.0 * MENU_ROW_PAD + ICON + 2.0 * MENU_ROW_GAP + MENU_KEY_WIDTH;
+    lines
+        .iter()
+        .map(|line| 2.0 * MENU_PAD + beside + widgets::width(painter, line.words(), &words_font).ceil())
+        .fold(0.0, f32::max)
+        .min(widest(window))
+}
+
+/// Where `repos`'s open fork menu stands in `window` for a right click let go at `point`: its corner on the point
+/// (`overlay::menu_rect_at`), as large as its lines need ([`fork_pane_width`], [`fork_height`]), measured with
+/// `painter`'s faces. It has no side menu.
+#[must_use]
+pub fn fork_plan(painter: &Painter, window: Rect, point: Pos2, repos: &Repos) -> Places {
+    let lines = fork_lines(repos);
+    let size = vec2(fork_pane_width(painter, &lines, window), fork_height(lines.len()));
+    Places { pane: overlay::menu_rect_at(point, size, window), side: None, from: point }
+}
+
+/// The places of a fork menu's `count` lines in its pane at `pane`, from the top.
+fn fork_layout(pane: Rect, count: usize) -> Vec<Rect> {
+    let inside = pane.shrink(MENU_PAD);
+    (0..count)
+        .map(|index| Rect::from_min_size(pos2(inside.left(), inside.top() + line_count(index) * MENU_ROW), vec2(inside.width(), MENU_ROW)))
+        .collect()
+}
+
+/// The places of the open fork menu's lines in its pane at `pane`, for `repos`, in order: for the tests that press
+/// them.
+#[cfg(test)]
+pub(crate) fn fork_line_rects(pane: Rect, repos: &Repos) -> Vec<Rect> {
+    fork_layout(pane, fork_lines(repos).len())
+}
+
+/// The id of a fork menu's line `index`.
+fn fork_row_id(index: usize) -> Id {
+    Id::unique(("fork-menu-row", index))
+}
+
+/// The room the words of a fork menu's line at `row` have, as [`Line::draw`] gives them: from after its icon to
+/// where a key's room would start.
+fn fork_words_room(row: Rect) -> f32 {
+    let left = row.left() + MENU_ROW_PAD + ICON + MENU_ROW_GAP;
+    row.right() - MENU_ROW_PAD - MENU_KEY_WIDTH - MENU_ROW_GAP - left
+}
+
+/// What a person did in a fork's menu in a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForkDone {
+    /// Closed it.
+    Close,
+    /// Ran this line of it.
+    Run(ForkMenuLine),
+}
+
+/// The open fork menu at `places`, for `repos`, on the overlay in `ui`: its lines, the highlighted one on the
+/// selection's fill. As the row menu ([`show`]): a fresh click on a line runs it (`Repos::run_fork_menu`, which does
+/// what the fork row's button does); Up and Down (`k`, `j`, Home, End) move the highlight and stop at the ends, Enter
+/// runs the highlighted line, Esc or `q` closes it; the pointer, when it moves over a line, highlights it. `outside`
+/// is whether the shield was clicked this frame, `right` where it was right-clicked: either closes it, acting on
+/// nothing, and a right click is kept for the screen ([`take_right_click`]).
+pub fn fork_show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (outside, right): (bool, Option<Pos2>)) {
+    // No Tab here: the lines take no focus; the arrows move the highlight.
+    overlay::walk(ui, &[]);
+    let lines = fork_lines(repos);
+    let events = overlay::menu_events(ui.ctx());
+    let rows = fork_layout(places.pane, lines.len());
+    let mut at = repos.fork_menu_highlight().and_then(|line| lines.iter().position(|shown| *shown == line));
+    let moving = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
+    let words_font = font(TEXT, FontFamily::Proportional);
+    let (mut down, mut done) = (None, None);
+    for (index, (row, line)) in rows.iter().zip(&lines).enumerate() {
+        let response = ui.interact(row.intersect(places.pane), fork_row_id(index), Sense::CLICK);
+        if widgets::pressed(&response) {
+            down = Some(index);
+        }
+        if moving && response.hovered() {
+            at = Some(index);
+        }
+        if overlay::fresh_click(ui, &response) {
+            done = Some(ForkDone::Run(*line));
+        }
+        // A line cut to the window's room has all of its words on hover.
+        if widgets::ellipsis(line.words(), &words_font, fork_words_room(*row), ui) != line.words() {
+            response.on_hover_text(line.words());
+        }
+    }
+    let mut done = done.or((outside || right.is_some()).then_some(ForkDone::Close));
+    // Its lines have no letters.
+    for ask in asks(&events, |_| None::<ForkMenuLine>) {
+        if done.is_some() {
+            break;
+        }
+        match ask {
+            Ask::Close => done = Some(ForkDone::Close),
+            Ask::Run(line) => done = Some(ForkDone::Run(line)),
+            Ask::Highlighted => done = at.map(|index| ForkDone::Run(lines[index])),
+            Ask::Back | Ask::Into => {}
+            Ask::Step(_) | Ask::End(_) => at = moved(at, ask, lines.len()),
+        }
+    }
+    if let Some(at) = at {
+        repos.highlight_fork_menu(lines[at]);
+    }
+    let painter = ui.painter().with_clip_rect(places.pane.intersect(ui.clip_rect()));
+    for (index, (row, line)) in rows.iter().zip(&lines).enumerate() {
+        let drawn = Line {
+            words: line.words(),
+            key: None,
+            icon: fork_icon(*line),
+            ink: palette.on_glass,
+            icon_ink: palette.quiet,
+            id: fork_row_id(index),
+            lit: Some(index) == at,
+            down: Some(index) == down,
+            key_right: row.right() - MENU_ROW_PAD,
+        };
+        drawn.draw(ui, &painter, *row, palette, &words_font);
+    }
+    match done {
+        Some(ForkDone::Run(line)) => repos.run_fork_menu(line),
+        Some(ForkDone::Close) => {
+            repos.close_menu();
+            keep_right_click(ui.ctx(), right);
+        }
+        None => {}
+    }
 }
 
 #[cfg(test)]
