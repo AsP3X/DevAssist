@@ -441,6 +441,19 @@ struct Settled {
     sheets: Vec<KeptSheet>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many pane pictures the bakers of this thread have made.
+    static BAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pane pictures every baker on this thread has made since the thread started: for the tests that count
+/// bakes (a test runs on a thread of its own).
+#[cfg(test)]
+pub(crate) fn bakes() -> u64 {
+    BAKES.with(std::cell::Cell::get)
+}
+
 /// Makes and keeps the window's pictures.
 #[derive(Default)]
 pub struct Baker {
@@ -567,6 +580,8 @@ impl Baker {
                 let uv = uv_of(picture.w, picture.h, pane.rect[2] * picture_scale, pane.rect[3] * picture_scale);
                 self.panes.insert(key, Kept { texture, uv, wanted: self.frame });
                 self.counts.0 += 1;
+                #[cfg(test)]
+                BAKES.with(|bakes| bakes.set(bakes.get() + 1));
                 made += 1;
             }
             self.by_id.insert(want.id, key);

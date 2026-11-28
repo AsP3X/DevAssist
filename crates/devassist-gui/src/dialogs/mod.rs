@@ -12,7 +12,10 @@
 //! never drawn without its glass: one the screen opens in a frame (`l`, a click on the status bar) comes after the
 //! bake, so in that frame only its shield stands (it keeps the overlay open, its focus, and every press from the
 //! screen) and nothing is painted; the next frame, asked for at once, draws all of it. A dialog that goes asks for
-//! a frame at once too, so the screen has its keys back without waiting.
+//! a frame at once too, so the screen has its keys back without waiting. Each dialog and the menu is one part of the
+//! overlay ([`part_id`], `overlay::part`): with motion on it fades and grows in, from its centre or from the menu's
+//! corner nearest the row's button, and once it goes its last picture fades out under what comes next
+//! (`overlay::fade_out`, run at the end of [`after`]).
 //!
 //! A dialog is on the Repositories screen: one that opens while another page is shown brings that page back
 //! ([`page_for`]), so the status bar and `l`, which bring a hidden run back, are always at hand. A dialog's
@@ -48,7 +51,7 @@ use std::sync::Arc;
 
 use devassist_core::repos::state::{Mode as CoreMode, Purpose, Repos};
 use egui::text::LayoutJob;
-use egui::{Color32, Context, Event, FontFamily, Galley, Id, Key, LayerId, Painter, Rect, Ui, pos2};
+use egui::{Color32, Context, Event, FontFamily, Galley, Id, Key, LayerId, Painter, Pos2, Rect, Ui, pos2};
 
 pub use self::remove::remove_title;
 use crate::assets;
@@ -62,7 +65,7 @@ use crate::theme::{
 use crate::widgets::font;
 
 /// A dialog the core's mode asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Which {
     /// The progress of the core's run (`Mode::Progress`).
     Progress,
@@ -358,6 +361,14 @@ impl Plan {
         }
     }
 
+    /// The point it grows from as it opens: a dialog's centre, the menu's corner nearest the row's button.
+    fn anchor(&self) -> Pos2 {
+        match &self.0 {
+            Planned::Dialog(_, parts) => parts.pane().center(),
+            Planned::Menu(places) => overlay::menu_origin(places.pane, places.from),
+        }
+    }
+
     /// Where its controls are: the dialog's pane, or the menu's with its side menu's.
     fn whole(&self) -> Rect {
         match &self.0 {
@@ -417,6 +428,13 @@ pub fn page_for(repos: Option<&Repos>, page: Page) -> Page {
 /// no glass baked yet: this frame has its shield only, painting nothing, and the next frame, asked for now, draws
 /// it whole.
 pub fn after(ctx: &Context, planned: Option<Plan>, repos: Option<&mut Repos>, drawn: &[Drawn], mode: Mode, dialogs: &mut Dialogs) {
+    draw(ctx, planned, repos, drawn, mode, dialogs);
+    // What went from the overlay in this frame fades out, under what is open now.
+    overlay::fade_out(ctx);
+}
+
+/// [`after`] without the fade of what went from the overlay.
+fn draw(ctx: &Context, planned: Option<Plan>, repos: Option<&mut Repos>, drawn: &[Drawn], mode: Mode, dialogs: &mut Dialogs) {
     let Some(repos) = repos else { return };
     if repos.mode == CoreMode::Path && matches!(repos.prompt.as_ref().map(|prompt| &prompt.purpose), Some(Purpose::Clone(_))) {
         // The core's own folder question of a clone, which the window never asks for: Add asks for the folder.
@@ -443,21 +461,22 @@ pub fn show(ctx: &Context, plan: &Plan, repos: &mut Repos, drawn: &[Drawn], mode
     overlay::show(ctx, |ui| {
         // For a dialog a click on its scrim; for the menu, which has none, a click outside it.
         let outside = overlay::shield(ui, window, shield_id());
-        if matches!(plan.0, Planned::Dialog(..)) {
-            overlay::scrim(ui, window, palette);
-        }
-        overlay::glass(ui, drawn);
-        overlay::pane(ui, plan.pane(), Id::unique("dialog-pane"));
-        ui.set_clip_rect(plan.whole());
-        match &plan.0 {
-            Planned::Dialog(header, Parts::Progress(places)) => progress::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Dialog(header, Parts::Remove(places)) => remove::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Dialog(header, Parts::Group(places)) => group::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Dialog(header, Parts::Add(places)) => add::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Dialog(header, Parts::Folder(places)) => folder::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Dialog(header, Parts::Push(places)) => push::show(ui, header, *places, repos, palette, dialogs, outside),
-            Planned::Menu(places) => menu::show(ui, *places, repos, palette, outside, drawn),
-        }
+        let scrim = matches!(plan.0, Planned::Dialog(..)).then_some(palette.scrim);
+        let part = overlay::Part { id: part_id(plan.which()), anchor: plan.anchor(), scrim, side: false };
+        overlay::part(ui, part, |ui| {
+            overlay::glass(ui, drawn);
+            overlay::pane(ui, plan.pane(), Id::unique("dialog-pane"));
+            ui.set_clip_rect(plan.whole());
+            match &plan.0 {
+                Planned::Dialog(header, Parts::Progress(places)) => progress::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Dialog(header, Parts::Remove(places)) => remove::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Dialog(header, Parts::Group(places)) => group::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Dialog(header, Parts::Add(places)) => add::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Dialog(header, Parts::Folder(places)) => folder::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Dialog(header, Parts::Push(places)) => push::show(ui, header, *places, repos, palette, dialogs, outside),
+                Planned::Menu(places) => menu::show(ui, *places, repos, palette, outside, drawn),
+            }
+        });
     });
     if which(repos) != Some(plan.which()) {
         // The dialog went: the screen gets its keys back in the next frame, at once.
@@ -537,6 +556,13 @@ pub(crate) fn add_rows(found: Rect, repos: &Repos, dialogs: &Dialogs) -> Vec<(Re
             (Rect::from_min_size(pos2(found.left(), top), egui::vec2(found.width(), crate::theme::ADD_ROW)), repos.is_installed(remote))
         })
         .collect()
+}
+
+/// The name of the dialog `which` (or the menu) as a part of the overlay (`overlay::Part`): each dialog has its own,
+/// so one that hands over to another fades out under it.
+#[must_use]
+pub fn part_id(which: Which) -> Id {
+    Id::unique(("overlay-part", which))
 }
 
 /// The id of the shield under every dialog.
@@ -817,5 +843,95 @@ mod tests {
     /// The group dialog's name as the core has it.
     fn window_text(window: &Window) -> String {
         window.repos().group_prompt.as_ref().map_or_default(|prompt| prompt.input.clone())
+    }
+
+    /// The alpha of each scrim the last frame painted: a fill over the whole window.
+    fn scrims(window: &Window) -> Vec<u8> {
+        let whole = super::testing::window();
+        window.fills.iter().filter(|(rect, fill)| *rect == whole && fill.a() > 0).map(|(_, fill)| fill.a()).collect()
+    }
+
+    /// The demo with motion on and the group dialog opened by the core at egui's clock 1, in which frame it is first
+    /// drawn.
+    fn group_opening() -> Window {
+        let mut window = Window::new(Session::demo(crate::demo::repos()));
+        crate::motion::set_on(&window.ctx, true);
+        window.frame_at(Vec::new(), Some(0.5));
+        window.session.repos_mut().unwrap().open_group_prompt();
+        window.frame_at(Vec::new(), Some(1.0));
+        assert!(window.shows(Which::Group) && window.painted);
+        window
+    }
+
+    #[test]
+    fn a_dialog_closed_while_its_scrim_fades_in_fades_out_from_where_it_was() {
+        let (open, close) = (f64::from(theme::MOTION_OPEN), f64::from(theme::MOTION_CLOSE));
+        let full = theme::palette(Mode::Light).scrim.a();
+        let mut window = group_opening();
+        let part = part_id(Which::Group);
+        assert_eq!(
+            overlay::shown(&window.ctx, part).map(|shown| shown.anchor),
+            Some(window.parts().pane().center()),
+            "a dialog grows from its centre"
+        );
+        assert!(scrims(&window).is_empty(), "its first frame has no scrim yet");
+        window.frame_at(Vec::new(), Some(1.0 + open / 3.0));
+        let rising = scrims(&window);
+        assert!(rising.len() == 1 && rising[0] < full, "{rising:?}");
+        // Esc a third of the way in: drawn in that frame, then gone; its ghost and its scrim fade from where they were.
+        let esc = 1.0 + open / 3.0 + 0.01;
+        window.frame_at(vec![key_event(Key::Escape, true, false)], Some(esc));
+        assert!(window.repos().mode == CoreMode::List);
+        let mut last = scrims(&window)[0];
+        let mut time = esc;
+        let mut gone = None;
+        for step in 0..10 {
+            time += 0.02;
+            window.frame_at(if step == 0 { vec![key_event(Key::Escape, false, false)] } else { Vec::new() }, Some(time));
+            let now = scrims(&window);
+            assert!(now.len() <= 1, "two scrims at {time}: {now:?}");
+            let alpha = now.first().copied().unwrap_or(0);
+            assert!(alpha <= last, "the scrim rose to {alpha} from {last} at {time}");
+            last = alpha;
+            let ghosts = overlay::ghosts(&window.ctx);
+            assert!(ghosts.len() <= 1, "{ghosts:?}");
+            if ghosts.is_empty() {
+                assert!(gone.is_some() && alpha == 0, "no ghost and a scrim at {time}");
+            } else {
+                let since = *gone.get_or_insert(time);
+                assert!(time - since < close, "the ghost outlived its time");
+            }
+        }
+        assert!(overlay::ghosts(&window.ctx).is_empty() && last == 0 && !window.ghosted());
+        window.frame_at(Vec::new(), Some(time + 0.5));
+        assert!(!window.repaint, "an idle window asks for frames");
+    }
+
+    #[test]
+    fn a_dialog_that_hands_over_to_another_keeps_its_scrim_whole_and_fades_out_under_it() {
+        let open = f64::from(theme::MOTION_OPEN);
+        let full = theme::palette(Mode::Light).scrim.a();
+        let mut window = group_opening();
+        window.frame_at(Vec::new(), Some(1.5));
+        assert_eq!(scrims(&window), [full]);
+        // The group dialog gives way to a run's progress, as a dialog's button hands over to the run it starts.
+        let repos = window.session.repos_mut().unwrap();
+        repos.job = Some(run(&["api"], 1));
+        repos.show_job();
+        let mut time = 1.5;
+        let mut opacities = Vec::new();
+        for _ in 0..12 {
+            time += 0.02;
+            window.frame_at(Vec::new(), Some(time));
+            assert!(window.shows(Which::Progress));
+            assert_eq!(scrims(&window), [full], "the scrim thinned at {time}");
+            opacities.push(overlay::shown(&window.ctx, part_id(Which::Progress)).unwrap().opacity);
+            let ghosts: Vec<Id> = overlay::ghosts(&window.ctx).into_iter().map(|(id, _)| id).collect();
+            assert!(ghosts.is_empty() || ghosts == [part_id(Which::Group)], "{ghosts:?}");
+        }
+        assert_eq!(opacities[0].to_bits(), 0.0f32.to_bits(), "the progress dialog did not open from nothing");
+        assert!(opacities.windows(2).all(|pair| pair[0] <= pair[1]) && time - 1.5 > open, "{opacities:?}");
+        assert_eq!(opacities.last().map(|opacity| opacity.to_bits()), Some(1.0f32.to_bits()));
+        assert!(overlay::ghosts(&window.ctx).is_empty(), "the group dialog's ghost outlived its time");
     }
 }

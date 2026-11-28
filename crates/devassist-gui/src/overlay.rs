@@ -23,14 +23,35 @@
 //! among them on Tab and Shift-Tab, and nowhere else; Enter and Space press the one that has it, and nothing else.
 //! With no control given to [`open`], Enter and Space do nothing until Tab or Shift-Tab has chosen one, and either
 //! chooses the first control, never the last.
+//!
+//! How an overlay moves ([`crate::motion`]): each of its parts (a dialog, a menu, a menu's side menu) is drawn in
+//! [`part`], which fades it in from nothing and grows it from [`OPEN_SCALE`] to its size about a point (its
+//! [`Shown`]) over [`MOTION_OPEN`], from the first frame it is drawn in after it opened; a dialog's scrim fades in
+//! with it. Only the picture moves: the part's glass is baked at its final place from its first frame (its want is
+//! never changed), and every control answers at its final place from that frame on, at any point of the fade. A
+//! part that is no longer drawn leaves its last picture behind, a [`Ghost`] that takes no input at all and fades out
+//! over [`MOTION_CLOSE`] under whatever overlay is open ([`fade_out`]); what is under it is kept from the press that
+//! closed it by [`settle`], as it always was. With motion off, nothing moves and no ghost is kept: a part is whole in
+//! its first frame and gone in the frame it closes.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
+use egui::layers::ShapeIdx;
+use egui::mutex::Mutex;
 use egui::{
-    Align2, Area, AreaState, Color32, Context, Event, FocusDirection, Id, Key, LayerId, Memory, Mesh, Order, PointerButton, Rect, Response, Sense,
-    Ui, Vec2, pos2, vec2,
+    Align2, Area, AreaState, Color32, Context, Event, FocusDirection, Id, Key, LayerId, Memory, Mesh, Order, PointerButton, Pos2, Rect, Response,
+    Sense, Ui, Vec2, pos2, vec2,
 };
 
 use crate::baker::{Drawn, Want};
-use crate::theme::{BUTTON_GAP, BUTTON_HEIGHT, DIALOG_MARGIN, DIALOG_RADIUS, MENU_GAP, MENU_RADIUS, Palette, SUBMENU_GAP, Surface};
+use crate::motion::{self, Ease};
+use crate::theme::{
+    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_MARGIN, DIALOG_RADIUS, MENU_GAP, MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_SCALE, Palette, SUBMENU_GAP,
+    Surface,
+};
 
 /// The glass pane of a dialog.
 pub const DIALOG: &str = "dialog";
@@ -220,9 +241,16 @@ pub fn is_open(ctx: &Context) -> bool {
 /// Runs `contents` on the overlay's own layer, over the whole window and above the screen, and gives back what it
 /// returned. Called every frame the overlay is open, after the screen; an overlay not shown in a frame is closed.
 /// One shown without [`open`] is opened here, with no control given the focus. The layer is modal: nothing under
-/// it gets the pointer (no hover, no click, no wheel) or the keyboard's focus. It appears at once, whole, with no
-/// fade.
+/// it gets the pointer (no hover, no click, no wheel) or the keyboard's focus. What its [`part`]s painted is then
+/// faded and scaled as each part's [`Shown`] says; what is painted outside a part stands as it is.
 pub fn show<R>(ctx: &Context, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let shown = show_layer(ctx, contents);
+    finish(ctx);
+    shown
+}
+
+/// [`show`] without the parts' fade.
+fn show_layer<R>(ctx: &Context, contents: impl FnOnce(&mut Ui) -> R) -> R {
     if !is_open(ctx) {
         open(ctx, None);
     }
@@ -295,6 +323,335 @@ fn area<R>(ctx: &Context, layer: LayerId, rect: Rect, contents: impl FnOnce(&mut
             contents(ui)
         })
         .inner
+}
+
+/// How a part of the overlay is drawn in a frame: how opaque (0 to 1), how large against its size (from
+/// [`OPEN_SCALE`] to 1), and the point it is scaled about, which stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// How opaque it is drawn: 0 for not at all, 1 for whole.
+    pub opacity: f32,
+    /// How large it is drawn against its size: 1 once it has opened.
+    pub scale: f32,
+    /// The point it is scaled about.
+    pub anchor: Pos2,
+}
+
+impl Shown {
+    /// A part `open` of its way in (0 to 1), about `anchor`: as opaque as it is open, and grown from [`OPEN_SCALE`] in
+    /// the same share; exactly whole at 1.
+    #[must_use]
+    pub fn at(open: f32, anchor: Pos2) -> Shown {
+        let open = open.clamp(0.0, 1.0);
+        Shown { opacity: open, scale: 1.0 - (1.0 - OPEN_SCALE) * (1.0 - open), anchor }
+    }
+
+    /// Whether it is drawn as it was painted, whole and at its size: then nothing of it is changed.
+    #[must_use]
+    pub fn whole(self) -> bool {
+        self.opacity >= 1.0 && self.scale >= 1.0
+    }
+
+    /// The transform that scales a picture about the anchor.
+    fn transform(self) -> TSTransform {
+        TSTransform::new(self.anchor.to_vec2() * (1.0 - self.scale), self.scale)
+    }
+}
+
+/// A part of the overlay, drawn in [`part`]: what names it, the point it grows from, and a dialog's scrim.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// What names it: the same in every frame it is shown, another for another dialog. A part has one ghost at most.
+    pub id: Id,
+    /// The point it grows from as it opens: the corner of a menu nearest what it opened from ([`menu_origin`]), the
+    /// edge of a side menu facing its menu ([`side_origin`]), a dialog's centre.
+    pub anchor: Pos2,
+    /// The colour of the scrim laid over the window under it, for a dialog; a menu has none.
+    pub scrim: Option<Color32>,
+    /// Whether it is a menu's side menu, which fades in from the frame it opened in ([`open_submenu`]); any other part
+    /// fades in from the frame the overlay opened in ([`open`]).
+    pub side: bool,
+}
+
+/// A part's last picture, left behind as it is no longer shown: the shapes it painted in its last frame (its glass
+/// among them, its fade as it stood) and its scrim, painted fading out over [`MOTION_CLOSE`] and then dropped
+/// ([`fade_out`]). It takes no input: it is paint only.
+#[derive(Clone)]
+pub struct Ghost {
+    /// The part's name.
+    id: Id,
+    /// The pass it was left behind in.
+    since: u64,
+    /// The shapes it painted in its last frame.
+    shapes: Vec<ClippedShape>,
+    /// Its scrim, a dialog's.
+    scrim: Option<Scrim>,
+}
+
+/// A dialog's scrim: where, in what colour before its fade, and how opaque it was painted.
+#[derive(Clone, Copy, Debug)]
+struct Scrim {
+    rect: Rect,
+    colour: Color32,
+    opacity: f32,
+}
+
+/// A part drawn in a pass: the shapes of the overlay's layer it painted, and how it is shown.
+struct Region {
+    id: Id,
+    shapes: std::ops::Range<usize>,
+    shown: Shown,
+    scrim: Option<Scrim>,
+}
+
+/// The last picture of a part still shown, kept with motion on for its ghost.
+struct Picture {
+    /// The pass it was painted in.
+    pass: u64,
+    shapes: Vec<ClippedShape>,
+    scrim: Option<Scrim>,
+}
+
+/// What the overlay's parts painted, how they were shown, and their ghosts.
+#[derive(Default)]
+struct Fades {
+    /// The parts drawn in the pass `pass`, in the order they ended.
+    regions: Vec<Region>,
+    /// The pass of `regions`.
+    pass: u64,
+    /// How each part was shown, and in which pass.
+    shown: HashMap<Id, (u64, Shown)>,
+    /// The last picture of each part shown, with motion on.
+    pictures: HashMap<Id, Picture>,
+    /// The parts no longer shown, fading out: one per part at most.
+    ghosts: Vec<Ghost>,
+    /// The pass the scrim was last painted in, and how opaque.
+    scrim: Option<(u64, f32)>,
+}
+
+/// The store as kept in the context's data, changed under its own lock.
+type SharedFades = Arc<Mutex<Fades>>;
+
+/// The context's [`Fades`], put there by the first call.
+fn fades(ctx: &Context) -> SharedFades {
+    let id = Id::unique("overlay-fades");
+    match ctx.data(|data| data.get_temp::<SharedFades>(id)) {
+        Some(fades) => fades,
+        None => ctx.data_mut(|data| data.get_temp_mut_or_default::<SharedFades>(id).clone()),
+    }
+}
+
+/// The layer the ghosts are painted on: above the screen and under the overlay's own layer, with no area, so nothing
+/// on it is ever hovered or clicked.
+#[must_use]
+pub fn ghost_layer() -> LayerId {
+    LayerId::new(Order::Middle, Id::unique("overlay-ghost"))
+}
+
+/// How many shapes `layer` has had painted in this frame.
+fn shapes_on(ctx: &Context, layer: LayerId) -> usize {
+    ctx.graphics(|layers| layers.get(layer).map_or(0, |list| list.next_idx().0))
+}
+
+/// `shape` drawn `opacity` as opaque, as egui's painter fades what it paints.
+fn faded(shape: &mut egui::Shape, opacity: f32) {
+    if opacity < 1.0 {
+        egui::epaint::shape_transform::adjust_colors(shape, move |colour| {
+            if *colour != Color32::PLACEHOLDER {
+                *colour = colour.gamma_multiply(opacity);
+            }
+        });
+    }
+}
+
+/// Draws `contents`, the part `part` of the overlay in `ui` (from [`show`]), and gives back what it returned: a dialog
+/// (its scrim first), a menu, a menu's side menu. With motion on it fades in and grows about its anchor over
+/// [`MOTION_OPEN`] from the frame it opened in ([`Shown`]); its places, and so its glass's want and where its controls
+/// answer, are its final ones throughout, and it answers from its first frame. A part drawn again while its ghost
+/// fades drops the ghost at once, and opens from nothing. A dialog's scrim is as opaque as the dialog, but never less
+/// than the scrim was in the frame before: a dialog that comes as another goes takes the scrim over as it stood, so
+/// it never thins between the two. Each part is drawn once a frame at most; a side menu is drawn inside its menu.
+pub fn part<R>(ui: &mut Ui, part: Part, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let now = ctx.cumulative_pass_nr();
+    let since = if part.side {
+        ctx.data(|data| data.get_temp::<SideOpening>(side_opening_id())).map(|opened| opened.pass)
+    } else {
+        opening(&ctx).map(|opened| opened.pass)
+    };
+    let open = motion::flag_from(&ctx, part.id.with(("open", since.unwrap_or(now))), true, false, MOTION_OPEN, Ease::Out);
+    let shown = Shown::at(open, part.anchor);
+    let store = fades(&ctx);
+    let floor = {
+        let mut fades = store.lock();
+        fades.ghosts.retain(|ghost| ghost.id != part.id);
+        fades.shown.insert(part.id, (now, shown));
+        // A dialog that comes as another goes (or as its ghost fades) takes the scrim over as it stood.
+        fades.scrim.filter(|(pass, _)| *pass + 1 == now).map_or(0.0, |(_, opacity)| opacity)
+    };
+    let scrim = part.scrim.map(|colour| {
+        let rect = ctx.content_rect();
+        let opacity = shown.opacity.max(floor);
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(opacity);
+        painter.rect_filled(rect, 0.0, colour);
+        store.lock().scrim = Some((now, opacity));
+        Scrim { rect, colour, opacity }
+    });
+    let layer = ui.layer_id();
+    let start = shapes_on(&ctx, layer);
+    let inner = contents(ui);
+    let end = shapes_on(&ctx, layer);
+    let mut fades = store.lock();
+    if fades.pass != now {
+        fades.regions.clear();
+        fades.pass = now;
+    }
+    fades.regions.push(Region { id: part.id, shapes: start..end, shown, scrim });
+    inner
+}
+
+/// After the overlay's layer is drawn: fades and scales what each part painted as its [`Shown`] says (a part inside
+/// another as its own, the rest of the outer one as the outer's), and with motion on keeps each part's picture for its
+/// ghost. A part drawn whole is not touched: its shapes are exactly as painted.
+fn finish(ctx: &Context) {
+    let now = ctx.cumulative_pass_nr();
+    let keep = motion::on(ctx);
+    let store = fades(ctx);
+    let mut fades = store.lock();
+    if fades.pass != now {
+        return;
+    }
+    let regions = std::mem::take(&mut fades.regions);
+    if !keep && regions.iter().all(|region| region.shown.whole()) {
+        return;
+    }
+    let pictures: Vec<(Id, Picture)> = ctx.graphics_mut(|layers| {
+        let list = layers.entry(layer());
+        let mut done = vec![false; list.next_idx().0];
+        regions
+            .iter()
+            .map(|region| {
+                let mut shapes = Vec::new();
+                for index in region.shapes.clone() {
+                    match done.get_mut(index) {
+                        Some(seen) if !*seen => *seen = true,
+                        _ => continue,
+                    }
+                    list.mutate_shape(ShapeIdx(index), |clipped| {
+                        if !region.shown.whole() {
+                            clipped.transform(region.shown.transform());
+                            faded(&mut clipped.shape, region.shown.opacity);
+                        }
+                        if keep {
+                            shapes.push(clipped.clone());
+                        }
+                    });
+                }
+                (region.id, Picture { pass: now, shapes, scrim: region.scrim })
+            })
+            .collect()
+    });
+    if keep {
+        fades.pictures.extend(pictures);
+    }
+}
+
+/// Once a frame, after the overlay was drawn or not (`dialogs::after`): a part shown in the last frame but not in this
+/// one leaves its last picture behind as a [`Ghost`] (in place of an older ghost of it), and every ghost is painted on
+/// the [`ghost_layer`], fading out over [`MOTION_CLOSE`]; under them the scrim of a dialog that went, fading out with
+/// it from how it was painted last, while no dialog shows its own (a dialog that comes takes the scrim over as it
+/// stood, see [`part`], so it never thins between two). A ghost that has faded out is dropped and asks for no frame
+/// more. With motion off there are no ghosts.
+pub fn fade_out(ctx: &Context) {
+    let now = ctx.cumulative_pass_nr();
+    let moving = motion::on(ctx);
+    let store = fades(ctx);
+    let mut fades = store.lock();
+    fades.shown.retain(|_, (pass, _)| *pass + 1 >= now);
+    let gone: Vec<Id> = fades.pictures.iter().filter(|(_, picture)| picture.pass != now).map(|(id, _)| *id).collect();
+    for id in gone {
+        if let Some(picture) = fades.pictures.remove(&id)
+            && moving
+            && picture.pass + 1 == now
+        {
+            fades.ghosts.retain(|ghost| ghost.id != id);
+            fades.ghosts.push(Ghost { id, since: now, shapes: picture.shapes, scrim: picture.scrim });
+        }
+    }
+    if !moving {
+        fades.ghosts.clear();
+    }
+    if fades.ghosts.is_empty() {
+        return;
+    }
+    let live_scrim = fades.scrim.is_some_and(|(pass, _)| pass == now);
+    let (mut paint, mut left, mut scrim) = (Vec::new(), Vec::new(), None::<(Scrim, f32)>);
+    for ghost in &fades.ghosts {
+        let opacity = motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), false, true, MOTION_CLOSE, Ease::Out);
+        if opacity <= 0.0 {
+            continue;
+        }
+        left.push(ghost.id);
+        // Of the scrims that go, the most opaque, fading with its ghost from how it was painted last.
+        if let Some(gone) = ghost.scrim.filter(|_| !live_scrim)
+            && scrim.is_none_or(|(_, most)| gone.opacity * opacity > most)
+        {
+            scrim = Some((gone, gone.opacity * opacity));
+        }
+        paint.extend(ghost.shapes.iter().cloned().map(|mut clipped| {
+            faded(&mut clipped.shape, opacity);
+            clipped
+        }));
+    }
+    fades.ghosts.retain(|ghost| left.contains(&ghost.id));
+    if let Some((gone, opacity)) = scrim {
+        paint.insert(0, ClippedShape::new(gone.rect, egui::Shape::rect_filled(gone.rect, 0.0, gone.colour.gamma_multiply(opacity))));
+        fades.scrim = Some((now, opacity));
+    }
+    drop(fades);
+    ctx.graphics_mut(|layers| {
+        let list = layers.entry(ghost_layer());
+        for clipped in paint {
+            list.add(clipped.clip_rect, clipped.shape);
+        }
+    });
+}
+
+/// How the part `id` was shown in this frame or the last, while it is shown.
+#[must_use]
+pub fn shown(ctx: &Context, id: Id) -> Option<Shown> {
+    let now = ctx.cumulative_pass_nr();
+    fades(ctx).lock().shown.get(&id).filter(|(pass, _)| pass + 1 >= now).map(|(_, shown)| *shown)
+}
+
+/// The parts whose ghosts fade out now, in the order they were left behind, each with the pass it was left in.
+#[cfg(test)]
+pub(crate) fn ghosts(ctx: &Context) -> Vec<(Id, u64)> {
+    fades(ctx).lock().ghosts.iter().map(|ghost| (ghost.id, ghost.since)).collect()
+}
+
+/// The corner of a menu at `menu` nearest the point `from` it opened from (the centre of the row's button): the
+/// point it grows from as it opens.
+#[must_use]
+pub fn menu_origin(menu: Rect, from: Pos2) -> Pos2 {
+    let x = if (from.x - menu.left()).abs() <= (from.x - menu.right()).abs() { menu.left() } else { menu.right() };
+    let y = if (from.y - menu.top()).abs() <= (from.y - menu.bottom()).abs() { menu.top() } else { menu.bottom() };
+    pos2(x, y)
+}
+
+/// The point a side menu at `side` grows from as it opens beside its menu at `menu`, from the menu's line at `line`:
+/// on its edge facing the menu, level with the line, or the nearest point of that edge.
+#[must_use]
+pub fn side_origin(menu: Rect, side: Rect, line: Rect) -> Pos2 {
+    let x = if side.center().x <= menu.center().x { side.right() } else { side.left() };
+    pos2(x, line.center().y.max(side.top()).min(side.bottom()))
+}
+
+/// The name of a menu's side menu as a [`Part`].
+#[must_use]
+pub fn submenu_part() -> Id {
+    Id::unique("overlay-part-submenu")
 }
 
 /// The shield of the overlay in `ui` (from [`show`]): one area over the whole `window` that takes every click and
@@ -548,7 +905,8 @@ pub fn fresh_submenu_click(ui: &Ui, response: &Response) -> bool {
         || ui.ctx().data(|data| data.get_temp::<SideOpening>(side_opening_id())).is_some_and(|opened| opened.presses >= clicks(response))
 }
 
-/// Lays the scrim over `window`, under a dialog. A menu has none.
+/// Lays the scrim over `window`, whole, under a dialog drawn without [`part`] (a dialog's [`Part`] lays its own,
+/// fading with it). A menu has none.
 pub fn scrim(ui: &Ui, window: Rect, palette: Palette) {
     ui.painter().rect_filled(window, 0.0, palette.scrim);
 }
@@ -696,6 +1054,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_part_is_shown_from_nothing_and_small_to_exactly_whole() {
+        let at = pos2(10.0, 20.0);
+        let start = super::Shown::at(0.0, at);
+        assert_eq!((start.opacity.to_bits(), start.scale.to_bits(), start.anchor), (0.0f32.to_bits(), OPEN_SCALE.to_bits(), at));
+        assert!(!start.whole());
+        let end = super::Shown::at(1.0, at);
+        assert_eq!((end.opacity.to_bits(), end.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()));
+        assert!(end.whole() && super::Shown::at(2.0, at).whole());
+        let half = super::Shown::at(0.5, at);
+        assert!((half.scale - f32::midpoint(OPEN_SCALE, 1.0)).abs() < 1e-6 && !half.whole());
+        // Scaled about its anchor: the anchor stays, a point away from it comes nearer by the scale.
+        let transform = half.transform();
+        assert!((transform * at - at).length() < 1e-4);
+        assert!((transform * pos2(110.0, 20.0) - pos2(10.0 + 100.0 * half.scale, 20.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn a_menu_grows_from_its_corner_nearest_its_button_and_a_side_menu_from_its_edge_facing_the_menu() {
+        let menu = Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 500.0));
+        assert_eq!(menu_origin(menu, pos2(290.0, 80.0)), pos2(300.0, 100.0), "under the button at its right: top right");
+        assert_eq!(menu_origin(menu, pos2(290.0, 520.0)), pos2(300.0, 500.0), "over it: bottom right");
+        assert_eq!(menu_origin(menu, pos2(90.0, 80.0)), pos2(100.0, 100.0));
+        let line = Rect::from_min_max(pos2(100.0, 400.0), pos2(300.0, 432.0));
+        let left = Rect::from_min_max(pos2(0.0, 360.0), pos2(92.0, 432.0));
+        assert_eq!(side_origin(menu, left, line), pos2(92.0, 416.0), "at the menu's left: its right edge, level with the line");
+        let right = Rect::from_min_max(pos2(308.0, 360.0), pos2(400.0, 432.0));
+        assert_eq!(side_origin(menu, right, line), pos2(308.0, 416.0));
+        // A line beside no part of it: the nearest point of the edge.
+        let low = Rect::from_min_max(pos2(100.0, 470.0), pos2(300.0, 500.0));
+        assert_eq!(side_origin(menu, left, low), pos2(92.0, 432.0));
     }
 
     #[test]

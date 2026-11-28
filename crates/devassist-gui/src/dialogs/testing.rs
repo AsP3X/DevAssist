@@ -14,7 +14,7 @@ use egui::{
 };
 
 use super::{Dialogs, Parts, Plan, Planned, Which, add, after, before, folder, group, progress, push, remove, which};
-use crate::baker::Sheet;
+use crate::baker::{Baker, Scene, Sheet, Want};
 use crate::overlay;
 use crate::repos_screen::{self, Screen};
 use crate::session::Session;
@@ -102,6 +102,12 @@ pub(crate) struct Window {
     /// The texts the last frame painted, in their order: each one's words, where its galley lies, and whether it was
     /// cut short.
     pub(crate) texts: Vec<(String, Rect, bool)>,
+    /// A baker for the overlay's glass, when the test wants it baked as the app bakes it (else no glass is drawn).
+    pub(crate) baker: Option<Baker>,
+    /// The glass panes the last frame wanted baked for the overlay.
+    pub(crate) wanted: Vec<Want>,
+    /// How many shapes the last frame painted for the ghosts of what went from the overlay.
+    pub(crate) ghost_shapes: usize,
 }
 
 impl Window {
@@ -121,6 +127,9 @@ impl Window {
             anchor: None,
             between: None,
             texts: Vec::new(),
+            baker: None,
+            wanted: Vec::new(),
+            ghost_shapes: 0,
         }
     }
 
@@ -159,6 +168,8 @@ impl Window {
         let (session, screen, dialogs) = (&mut self.session, &mut self.screen, &mut self.dialogs);
         let (anchor, mut between) = (self.anchor, self.between.take());
         let (mut plan, mut baked, mut baked_side, mut painted) = (None, false, None, false);
+        let (mut glass, mut wanted, mut ghost_shapes) = (self.baker.take(), Vec::new(), 0);
+        let scene = Scene { size: self.size, pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
         let output = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             let planned = before(&ctx, session.repos(), anchor.or_else(|| repos_screen::menu_anchor(screen)), dialogs);
@@ -171,10 +182,15 @@ impl Window {
             if let Some(between) = between.take() {
                 between(session);
             }
-            after(&ctx, planned, session.repos_mut(), &[], Mode::Light, dialogs);
+            wanted = planned.as_ref().map_or_else(Vec::new, Plan::wants);
+            let clock = Duration::from_secs_f64(ctx.input(|input| input.time).max(0.0));
+            let drawn = glass.as_mut().map_or_else(Vec::new, |baker| baker.frame(&ctx, &scene, &wanted, clock));
+            after(&ctx, planned, session.repos_mut(), &drawn, Mode::Light, dialogs);
             plan = super::plan(ui.painter(), window, session.repos(), anchor.or_else(|| repos_screen::menu_anchor(screen)), dialogs);
             painted = ctx.graphics(|layers| layers.get(overlay::layer()).is_some_and(|list| !list.is_empty()));
+            ghost_shapes = ctx.graphics(|layers| layers.get(overlay::ghost_layer()).map_or(0, |list| list.next_idx().0));
         });
+        (self.baker, self.wanted, self.ghost_shapes) = (glass, wanted, ghost_shapes);
         self.repaint = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
         self.fills = output
             .shapes
@@ -225,6 +241,11 @@ impl Window {
 
     pub(crate) fn job(&self) -> &Job {
         self.repos().job.as_ref().unwrap()
+    }
+
+    /// Whether the last frame painted a ghost of something that went from the overlay.
+    pub(crate) fn ghosted(&self) -> bool {
+        self.ghost_shapes > 0
     }
 
     /// Whether a dialog is open: the core's mode asks for one and the overlay is shown.

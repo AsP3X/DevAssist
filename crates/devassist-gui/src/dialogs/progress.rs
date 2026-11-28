@@ -1278,6 +1278,26 @@ mod tests {
     }
 
     #[test]
+    fn an_open_dialog_over_a_held_run_asks_for_no_frames_with_motion_on_once_it_has_opened() {
+        let mut window = Window::new(session_with(run(&["api", "web"], 3)));
+        crate::motion::set_on(&window.ctx, true);
+        let mut time = 0.0;
+        let mut asked = Vec::new();
+        while time <= f64::from(crate::theme::MOTION_OPEN) {
+            window.frame_at(Vec::new(), Some(time));
+            asked.push(window.repaint);
+            time += 0.02;
+        }
+        assert!(asked[0], "its opening asks for frames");
+        for _ in 0..3 {
+            time += 0.1;
+            window.frame_at(Vec::new(), Some(time));
+            asked.push(window.repaint);
+        }
+        assert!(window.open() && !window.repaint, "an open dialog over a held run asks for no frames once it has opened: {asked:?}");
+    }
+
+    #[test]
     fn a_bar_eases_up_as_its_steps_advance_drops_at_once_and_is_its_fill_once_its_run_ends() {
         let half = f64::from(MOTION_GLIDE) / 2.0;
         let mut moving = crate::widgets::tests::moving();
@@ -1329,7 +1349,9 @@ mod tests {
             assert_eq!(bars.len(), 1, "{bars:?}");
             bars[0].width()
         };
-        width(&mut window, 0.0);
+        // The dialog's first frame: it fades in from nothing (its bar is drawn, at opacity 0), so its fill is read
+        // once it has opened.
+        window.frame_at(Vec::new(), Some(0.0));
         let quarter = width(&mut window, 0.5);
         assert!((quarter - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{quarter}");
         window.session.repos_mut().unwrap().job.as_mut().unwrap().on(JobEvent::Steps(3, 4));

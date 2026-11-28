@@ -172,6 +172,9 @@ pub struct Places {
     pub pane: Rect,
     /// The side menu's pane, when the core's Migrate menu was open as the frame was placed: its glass is baked there.
     pub side: Option<Rect>,
+    /// The point it opened from: the centre of the row's button. It grows from its corner nearest it
+    /// (`overlay::menu_origin`).
+    pub from: Pos2,
 }
 
 impl Places {
@@ -210,7 +213,7 @@ pub fn plan(painter: &Painter, window: Rect, anchor: Rect, repos: &Repos) -> Pla
 fn place(window: Rect, anchor: Rect, side: bool, width: f32) -> Places {
     let pane = overlay::menu_rect(anchor, vec2(width, height()), window);
     let side = side.then(|| overlay::submenu_rect(pane, layout(pane).0[side_line()], vec2(SUBMENU_WIDTH, side_height()), window));
-    Places { pane, side }
+    Places { pane, side, from: anchor.center() }
 }
 
 /// The lines of the menu in its pane at `pane`, each with its place, and the places of the rules between them.
@@ -472,8 +475,11 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, ou
     draw_menu(ui, places.pane, (at, down), many, repos.menu.as_ref(), palette);
     // Not in a frame that closes it: no pane stands for a side menu that is gone.
     if let Some(side) = side.filter(|_| on_side && done.is_none()) {
-        overlay::submenu_glass(ui, drawn);
-        draw_side(ui, side, (side_at, side_down), palette);
+        let anchor = overlay::side_origin(places.pane, side, rows[migrate]);
+        overlay::part(ui, overlay::Part { id: overlay::submenu_part(), anchor, scrim: None, side: true }, |ui| {
+            overlay::submenu_glass(ui, drawn);
+            draw_side(ui, side, (side_at, side_down), palette);
+        });
     }
     match done {
         Some(Done::Run(item)) if opens_side(item) => {
@@ -2581,5 +2587,280 @@ mod tests {
                 assert!(!window.open() && window.repos().mode == CoreMode::List, "{item:?}: a click of its own on {words} did nothing");
             }
         }
+    }
+
+    // How the menu moves, with motion on: egui's clock is given with every frame.
+
+    /// The menu as a part of the overlay.
+    fn menu_part() -> Id {
+        crate::dialogs::part_id(Which::Menu)
+    }
+
+    /// The demo's window with motion on, a first frame drawn at egui's clock 0.
+    fn moving_demo() -> Window {
+        let mut window = Window::new(Session::demo(crate::demo::repos()));
+        crate::motion::set_on(&window.ctx, true);
+        window.frame_at(Vec::new(), Some(0.0));
+        window
+    }
+
+    /// Opens the menu on the row `key` alone by Enter, pressed at egui's clock `at` and let go 0.02 s later, in which
+    /// frame the menu is first drawn (no click, so the next click is no double click with one before): gives that
+    /// frame's time.
+    fn open_moving(window: &mut Window, key: &str, at: f64) -> f64 {
+        let repos = window.session.repos_mut().unwrap();
+        repos.clear_marks();
+        repos.pick(key);
+        window.frame_at(vec![key_down(Key::Enter, false)], Some(at));
+        let first = at + 0.02;
+        window.frame_at(vec![key_up(Key::Enter)], Some(first));
+        assert!(window.shows(Which::Menu) && window.painted, "the menu on {key} was not drawn");
+        first
+    }
+
+    /// How the part `id` was shown in the last frame.
+    fn shown_part(window: &Window, id: Id) -> overlay::Shown {
+        overlay::shown(&window.ctx, id).expect("the part was not shown")
+    }
+
+    /// What a press on the screen changes: the highlight, the ticks, the lines shown.
+    fn screen_state(window: &Window) -> (Option<String>, Vec<String>, usize) {
+        let repos = window.repos();
+        (repos.selected.clone(), repos.marked.clone(), crate::repos_view::lines(repos).len())
+    }
+
+    /// Where the last frame painted `words`.
+    fn text_rect(window: &Window, words: &str) -> Rect {
+        window.texts.iter().find(|(said, _, _)| said == words).map(|(_, rect, _)| *rect).expect("not painted")
+    }
+
+    /// The parts with a ghost in the last frame, checked against `born` (the frame time each ghost was first seen in, by
+    /// the pass it was left in): one ghost per part at most, and none older than `MOTION_CLOSE`.
+    fn checked_ghosts(window: &Window, time: f64, born: &mut std::collections::HashMap<u64, f64>) -> Vec<Id> {
+        let ghosts = overlay::ghosts(&window.ctx);
+        let mut ids: Vec<Id> = ghosts.iter().map(|(id, _)| *id).collect();
+        ids.sort_by_key(Id::value);
+        ids.dedup();
+        assert_eq!(ids.len(), ghosts.len(), "two ghosts of one part at {time}");
+        for (_, since) in &ghosts {
+            let first = *born.entry(*since).or_insert(time);
+            assert!(time - first < f64::from(crate::theme::MOTION_CLOSE), "a ghost outlived its time at {time}");
+        }
+        ids
+    }
+
+    #[test]
+    fn a_menu_fades_in_and_grows_from_its_corner_its_glass_baked_once_at_its_final_place() {
+        use crate::theme::{MOTION_OPEN, OPEN_SCALE};
+        let mut window = moving_demo();
+        window.baker = Some(crate::baker::Baker::new());
+        window.frame_at(Vec::new(), Some(0.1));
+        let bakes = crate::baker::bakes();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        let pane = window.menu_pane().unwrap();
+        let corner = overlay::menu_origin(pane, dots(&window, "homelab").center());
+        assert_eq!(corner, pos2(pane.right(), pane.top()), "under its button, it grows from its top right corner");
+        let first = shown_part(&window, menu_part());
+        assert_eq!((first.opacity.to_bits(), first.scale.to_bits(), first.anchor), (0.0f32.to_bits(), OPEN_SCALE.to_bits(), corner));
+        assert!(window.repaint, "an opening asks for the next frame");
+        // Its glass is wanted at its final place from its first frame on.
+        let wants: Vec<Rect> = window.wanted.iter().map(|want| want.rect).collect();
+        assert_eq!(wants, [pane]);
+        let update = words(MenuItem::Update, false, None);
+        // Midway: between its ends, and its words drawn that much nearer its corner.
+        window.frame_at(Vec::new(), Some(start + f64::from(MOTION_OPEN) / 2.0));
+        let midway = shown_part(&window, menu_part());
+        assert!(midway.opacity > 0.0 && midway.opacity < 1.0, "{midway:?}");
+        assert!(midway.scale > OPEN_SCALE && midway.scale < 1.0, "{midway:?}");
+        assert!(window.repaint);
+        assert_eq!(window.wanted.iter().map(|want| want.rect).collect::<Vec<_>>(), wants, "the want moved");
+        let small = text_rect(&window, update);
+        // After its time: exactly whole.
+        window.frame_at(Vec::new(), Some(start + f64::from(MOTION_OPEN) + 0.001));
+        let open = shown_part(&window, menu_part());
+        assert_eq!((open.opacity.to_bits(), open.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()));
+        let whole = text_rect(&window, update);
+        let scaled = |at: Pos2| corner + (at - corner) * midway.scale;
+        assert!((small.min - scaled(whole.min)).length() < 1e-2 && (small.max - scaled(whole.max)).length() < 1e-2, "{small:?} {whole:?}");
+        window.frame_at(Vec::new(), Some(start + 1.0));
+        window.frame_at(Vec::new(), Some(start + 1.1));
+        assert!(!window.repaint, "an open menu at rest asks for no frames");
+        assert_eq!(window.wanted.iter().map(|want| want.rect).collect::<Vec<_>>(), wants);
+        assert_eq!(crate::baker::bakes() - bakes, 1, "one open bakes its glass once");
+    }
+
+    #[test]
+    fn a_click_on_a_line_a_third_into_the_fade_runs_that_line_once() {
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        // Just inside the line's lower left, far from the corner the menu grows from: where the line is drawn a third of
+        // the way in, the point is on the next line, Copy the path; the line answers at its final place.
+        let group = rows(&window)[line_of(MenuItem::Group)];
+        let line = pos2(group.left() + 4.0, group.bottom() - 0.5);
+        let third = start + f64::from(crate::theme::MOTION_OPEN) / 3.0;
+        let button = |down| Event::PointerButton { pos: line, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE };
+        window.frame_at(vec![Event::PointerMoved(line)], Some(third - 0.03));
+        window.frame_at(vec![button(true)], Some(third - 0.015));
+        window.frame_at(vec![button(false)], Some(third));
+        let shown = shown_part(&window, menu_part());
+        assert!(shown.opacity > 0.0 && shown.opacity < 1.0 && shown.scale < 1.0, "not a third of the way in: {shown:?}");
+        let drawn_bottom = shown.anchor.y + (group.bottom() - shown.anchor.y) * shown.scale;
+        assert!(drawn_bottom < line.y, "the point is on the line as it is drawn too: {drawn_bottom} {line:?}");
+        assert!(window.repos().mode == CoreMode::Group, "the line under the click did not run: {}", window.repos().status);
+        for step in 1..=12 {
+            window.frame_at(Vec::new(), Some(third + 0.02 * f64::from(step)));
+            assert!(window.shows(Which::Group), "the group dialog went at step {step}");
+        }
+        assert_eq!(window.repos().group_prompt.as_ref().unwrap().repos, ["homelab"], "for the row it opened on");
+        assert_ne!(window.repos().status, HELD, "another line ran");
+    }
+
+    #[test]
+    fn a_closed_menu_leaves_a_ghost_that_takes_nothing_and_is_gone_after_its_time() {
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        let group = rows(&window)[line_of(MenuItem::Group)].center();
+        let at = start + 1.0;
+        window.frame_at(Vec::new(), Some(at));
+        // Esc: the core's mode leaves the menu in this frame, which still draws it.
+        window.frame_at(vec![key_down(Key::Escape, false)], Some(at + 0.01));
+        assert!(window.repos().mode == CoreMode::List);
+        assert!(overlay::ghosts(&window.ctx).is_empty() && !window.ghosted());
+        // From the next frame its ghost is painted in its place.
+        let gone = at + 0.02;
+        window.frame_at(vec![key_up(Key::Escape)], Some(gone));
+        assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [menu_part()]);
+        assert!(window.ghosted() && window.repaint);
+        assert!(overlay::shown(&window.ctx, menu_part()).is_none(), "the menu is still shown");
+        // A click of its own where the ghost's Move to a group stands: no line of the ghost answers, and the screen
+        // under it takes the click, as it would with no ghost there.
+        let before = screen_state(&window);
+        click_at_time(&mut window, group, gone + 0.03);
+        assert!(window.ghosted(), "the ghost was gone before its time");
+        assert!(!window.open() && window.repos().mode == CoreMode::List, "a line of the ghost answered");
+        assert_ne!(screen_state(&window), before, "the screen under the ghost did not take the click");
+        let close = f64::from(crate::theme::MOTION_CLOSE);
+        window.frame_at(Vec::new(), Some(gone + close - 0.005));
+        assert!(window.ghosted() && window.repaint);
+        window.frame_at(Vec::new(), Some(gone + close + 0.001));
+        assert!(!window.ghosted() && overlay::ghosts(&window.ctx).is_empty(), "the ghost outlived its time");
+        window.frame_at(Vec::new(), Some(gone + 1.0));
+        window.frame_at(Vec::new(), Some(gone + 1.1));
+        assert!(!window.repaint, "a ghost that is gone asks for frames");
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_that_closed_the_menu_lands_on_nothing_under_its_ghost() {
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        let github = rows(&window)[line_of(MenuItem::Github)].center();
+        let before = screen_state(&window);
+        click_at_time(&mut window, github, start + 1.0);
+        assert!(window.repos().status == HELD && window.repos().mode == CoreMode::List, "the line did not run");
+        // The second click, 0.2 s later on the same place, comes while the ghost fades there.
+        click_at_time(&mut window, github, start + 1.2);
+        assert!(window.ghosted(), "no ghost under the second click");
+        window.frame_at(Vec::new(), Some(start + 1.3));
+        assert!(!window.open(), "the second click opened something");
+        assert_eq!(screen_state(&window), before, "the second click acted on the table under the ghost");
+    }
+
+    #[test]
+    fn a_menu_closed_and_opened_again_inside_its_fades_keeps_one_ghost_and_opens_from_nothing() {
+        let (open, close) = (f64::from(crate::theme::MOTION_OPEN), f64::from(crate::theme::MOTION_CLOSE));
+        let mut born = std::collections::HashMap::new();
+        let mut window = moving_demo();
+        let mut time = open_moving(&mut window, "homelab", 0.5);
+        // Closed halfway in.
+        time += open / 2.0;
+        window.frame_at(vec![key_down(Key::Escape, false)], Some(time));
+        let left = shown_part(&window, menu_part()).opacity;
+        assert!(left > 0.0 && left < 1.0, "{left}");
+        time += 0.01;
+        window.frame_at(vec![key_up(Key::Escape)], Some(time));
+        assert_eq!(checked_ghosts(&window, time, &mut born), [menu_part()]);
+        // Open again halfway out: the ghost goes at once, and the menu opens from nothing.
+        time += close / 2.0 - 0.01;
+        let first = open_moving(&mut window, "homelab", time);
+        assert!(checked_ghosts(&window, first, &mut born).is_empty(), "the ghost stayed under the menu opened again");
+        assert_eq!(shown_part(&window, menu_part()).opacity.to_bits(), 0.0f32.to_bits(), "it did not open from nothing");
+        // Another row's menu while one fades: the same, at that row's button.
+        time = first + 1.0;
+        window.frame_at(Vec::new(), Some(time));
+        time += 0.01;
+        window.frame_at(vec![key_down(Key::Escape, false)], Some(time));
+        time += 0.01;
+        window.frame_at(vec![key_up(Key::Escape)], Some(time));
+        assert_eq!(checked_ghosts(&window, time, &mut born), [menu_part()]);
+        time += 0.03;
+        let first = open_moving(&mut window, "notes", time);
+        assert!(checked_ghosts(&window, first, &mut born).is_empty(), "the ghost stayed under another row's menu");
+        let notes = shown_part(&window, menu_part());
+        assert_eq!(notes.opacity.to_bits(), 0.0f32.to_bits());
+        assert_eq!(notes.anchor, overlay::menu_origin(window.menu_pane().unwrap(), dots(&window, "notes").center()));
+        // It opens, at rest; closed, its ghost goes in its time; then nothing asks for a frame.
+        time = first;
+        for _ in 0..20 {
+            time += 0.02;
+            window.frame_at(Vec::new(), Some(time));
+            checked_ghosts(&window, time, &mut born);
+        }
+        window.frame_at(vec![key_down(Key::Escape, false)], Some(time + 0.01));
+        for step in 0..12 {
+            time += 0.02;
+            window.frame_at(if step == 0 { vec![key_up(Key::Escape)] } else { Vec::new() }, Some(time));
+            checked_ghosts(&window, time, &mut born);
+        }
+        assert_eq!(overlay::ghosts(&window.ctx), Vec::new());
+        window.frame_at(Vec::new(), Some(time + 0.5));
+        assert!(!window.repaint);
+    }
+
+    #[test]
+    fn the_side_menu_grows_from_its_edge_facing_the_menu_and_fades_out_alone() {
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        let migrate = rows(&window)[migrate_line()];
+        let mut time = start + 1.0;
+        for key in [Key::End, Key::ArrowUp] {
+            window.frame_at(vec![key_down(key, false)], Some(time));
+            window.frame_at(vec![key_up(key)], Some(time + 0.01));
+            time += 0.02;
+        }
+        assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate));
+        window.frame_at(vec![key_down(Key::ArrowRight, false)], Some(time));
+        time += 0.02;
+        window.frame_at(vec![key_up(Key::ArrowRight)], Some(time));
+        let side = window.submenu_pane().expect("the side menu was not drawn");
+        let first = shown_part(&window, overlay::submenu_part());
+        assert_eq!(first.opacity.to_bits(), 0.0f32.to_bits(), "the side menu did not fade in");
+        assert_eq!(first.anchor, pos2(side.right(), migrate.center().y), "at the menu's left, it grows from its right edge, level with Migrate");
+        let menu = shown_part(&window, menu_part());
+        assert_eq!((menu.opacity.to_bits(), menu.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()), "the menu moved with it");
+        window.frame_at(Vec::new(), Some(time + f64::from(crate::theme::MOTION_OPEN) + 0.001));
+        assert!(shown_part(&window, overlay::submenu_part()).whole());
+        // Left closes it: its ghost alone fades, the menu stays whole and live.
+        time += 1.0;
+        window.frame_at(vec![key_down(Key::ArrowLeft, false)], Some(time));
+        window.frame_at(vec![key_up(Key::ArrowLeft)], Some(time + 0.01));
+        assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [overlay::submenu_part()]);
+        assert!(window.shows(Which::Menu) && shown_part(&window, menu_part()).whole());
+        window.frame_at(Vec::new(), Some(time + 0.01 + f64::from(crate::theme::MOTION_CLOSE) + 0.001));
+        assert_eq!(overlay::ghosts(&window.ctx), Vec::new());
+    }
+
+    #[test]
+    fn with_motion_off_a_menu_is_whole_at_once_and_leaves_no_ghost() {
+        let mut window = demo();
+        open_on(&mut window, "homelab");
+        let shown = shown_part(&window, menu_part());
+        assert_eq!((shown.opacity.to_bits(), shown.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()));
+        window.key(Key::Escape);
+        window.frame(Vec::new());
+        assert!(!window.open() && !window.ghosted() && !window.painted && overlay::ghosts(&window.ctx).is_empty());
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        assert!(!window.repaint, "an idle window asks for frames");
     }
 }

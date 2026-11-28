@@ -574,7 +574,8 @@ pub const MOTION_TINT: f32 = 0.12;
 pub const MOTION_PRESS: f32 = 0.08;
 /// How long a menu or dialog takes to open: to fade in and grow from [`OPEN_SCALE`] to its size, in seconds.
 pub const MOTION_OPEN: f32 = 0.18;
-/// How long a menu or dialog takes to close: to fade out and shrink back towards [`OPEN_SCALE`], in seconds.
+/// How long a menu or dialog takes to close: its last picture fades out where it stood, at the size it had, in
+/// seconds.
 pub const MOTION_CLOSE: f32 = 0.12;
 /// How long a mark that moves from one place to another (the chosen page's tint, a selection) takes to glide
 /// there, in seconds.
@@ -582,7 +583,7 @@ pub const MOTION_GLIDE: f32 = 0.22;
 /// How long a thing that comes into a list or a screen takes to fade in and slide [`ARRIVE_SLIDE`] into its
 /// place, in seconds.
 pub const MOTION_ARRIVE: f32 = 0.20;
-/// The size, as a share of its own, a menu or dialog opens from and closes towards.
+/// The size, as a share of its own, a menu or dialog opens from.
 pub const OPEN_SCALE: f32 = 0.97;
 /// How far a thing that arrives slides into its place, in points.
 pub const ARRIVE_SLIDE: f32 = 8.0;
