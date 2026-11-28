@@ -1,14 +1,21 @@
 //! How the window's things move from one look to the next, and the one switch that stops all of it.
 //!
-//! Every animation of the window goes through [`flag`] or [`value`], and both read the one switch ([`on`]). With
+//! Every animation of the window goes through [`flag`], [`flag_from`], [`value`] or [`value_from`], and all read the
+//! one switch ([`on`]). With
 //! motion on, a thing moves over its time on egui's clock and asks for the next frame only until it has arrived;
 //! with motion off it is at its end in the very first frame and asks for no frame at all. The switch is kept in the
 //! context's temporary data: [`set_on`] sets it, and a context it was never set on has motion on.
 //!
 //! The movements are kept here, in one store in the context's temporary data, one per kind and id (not in egui's
 //! own animation store), so that an arrival is exact on the clock and a movement turned back midway starts from the
-//! value it had reached. The first time an id is seen it is at its target at once: nothing moves on first sight. A
-//! movement that has arrived and was asked for in neither this pass nor the one before is dropped.
+//! value it had reached.
+//!
+//! What a caller can rely on: a movement is kept while it is on its way, and while it is asked for. One that has
+//! arrived and was not asked for in the two passes before this one is forgotten, and the next call for its id is a
+//! first sight. On first sight [`flag`] and [`value`] are at their target at once (for a state that may already
+//! hold when it is first drawn: a row that comes into view hovered); [`flag_from`] and [`value_from`] start from the
+//! place they are given and move to the target (for a thing that appears: an overlay that opens). So a thing drawn
+//! only while it is shown uses the `_from` kind, or it will not fade in once its old movement was forgotten.
 //!
 //! Every test context comes from `widgets::tests::context()` or `widgets::tests::bare()`, which turn motion off; a
 //! test that wants motion asks for `widgets::tests::moving()`.
@@ -113,15 +120,15 @@ struct Store {
 }
 
 impl Store {
-    /// Once a pass: drops the movements that have arrived and were asked for in neither this pass nor the one
-    /// before (a row that went away), so the store does not grow with every id ever drawn. A movement on its way,
-    /// or still asked for, stays.
+    /// Once a pass, before the pass asks for anything: drops the movements that have arrived and were asked for in
+    /// neither of the two passes before (a row that went away), so the store does not grow with every id ever
+    /// drawn. A movement on its way stays, and so does one skipped for a single pass.
     fn sweep(&mut self, pass: u64, now: f64) {
         if self.swept == pass {
             return;
         }
         self.swept = pass;
-        self.tracks.retain(|_, track| track.asked.saturating_add(1) >= pass || track.at(now).1);
+        self.tracks.retain(|_, track| track.asked.saturating_add(2) >= pass || track.at(now).1);
     }
 }
 
@@ -145,9 +152,10 @@ fn store(ctx: &Context) -> Shared {
 /// Moves the movement `(kind, id)` on `ctx` towards `target`. A target the same ([`same`]) as the one it is going
 /// to, or as where it is, changes nothing; another starts a new movement from where it is, taking `time` seconds
 /// (for a flag, `time` times the distance to go). Gives where it is now, exactly `target` once arrived, and asks for
-/// the next frame while it is on its way. A target or time that is no finite number gives `target` back and keeps
-/// no movement.
-fn follow(ctx: &Context, kind: Kind, id: Id, target: f32, time: f32, ease: Ease) -> f32 {
+/// the next frame while it is on its way. On first sight it is at `target` at once, or, given a finite `first`, it
+/// moves to `target` from `first`. A target or time that is no finite number gives `target` back and keeps no
+/// movement.
+fn follow(ctx: &Context, kind: Kind, id: Id, target: f32, first: Option<f32>, time: f32, ease: Ease) -> f32 {
     let store = store(ctx);
     let (now, pass) = (ctx.input(|input| input.time), ctx.cumulative_pass_nr());
     let moving = on(ctx) && time > 0.0;
@@ -158,17 +166,18 @@ fn follow(ctx: &Context, kind: Kind, id: Id, target: f32, time: f32, ease: Ease)
         store.tracks.remove(&key);
         return target;
     }
-    let mut track = match store.tracks.get(&key) {
-        Some(track) if moving && same(track.to, target) => *track,
-        Some(track) if moving => {
-            let (from, _) = track.at(now);
-            if same(from, target) {
-                Track::still(target, now)
-            } else {
-                let time = if kind == Kind::Flag { time * (target - from).abs() } else { time };
-                Track { from, to: target, start: now, time, ease, asked: 0 }
-            }
+    let towards = |from: f32| {
+        if same(from, target) {
+            Track::still(target, now)
+        } else {
+            let time = if kind == Kind::Flag { time * (target - from).abs() } else { time };
+            Track { from, to: target, start: now, time, ease, asked: 0 }
         }
+    };
+    let mut track = match (store.tracks.get(&key), first.filter(|first| first.is_finite())) {
+        (Some(track), _) if moving && same(track.to, target) => *track,
+        (Some(track), _) if moving => towards(track.at(now).0),
+        (None, Some(first)) if moving => towards(first),
         _ => Track::still(target, now),
     };
     track.asked = pass;
@@ -183,21 +192,46 @@ fn follow(ctx: &Context, kind: Kind, id: Id, target: f32, time: f32, ease: Ease)
     }
 }
 
+/// The flag's place as a number: 1 for on, 0 for off.
+fn place(on: bool) -> f32 {
+    if on { 1.0 } else { 0.0 }
+}
+
 /// How far the flag `id` is towards `on`, from 0 (off) to 1 (on), eased by `ease`: a change of `on` moves it there
 /// in `time` seconds (a turn back midway in the share of `time` it has to go back), asking for frames until it has
-/// arrived. With motion off, and on first sight, it is 0 or 1 at once. A flag and a value may share an id; two flags
-/// may not.
+/// arrived. With motion off, and on first sight, it is 0 or 1 at once: for a state that may already hold when it is
+/// first drawn. The flag is kept while it moves or is asked for; after two passes unasked an arrived flag is
+/// forgotten and the next call is a first sight (so ask for it every frame it is drawn, or use [`flag_from`]). A
+/// flag and a value may share an id; two flags may not.
 #[must_use]
 pub fn flag(ctx: &Context, id: Id, on: bool, time: f32, ease: Ease) -> f32 {
-    follow(ctx, Kind::Flag, id, if on { 1.0 } else { 0.0 }, time, ease)
+    follow(ctx, Kind::Flag, id, place(on), None, time, ease)
+}
+
+/// [`flag`], but on first sight (a new id, or one forgotten) it starts at `first` and moves to `on` from there:
+/// `first = false` is for a thing that appears, which fades in whenever it is drawn again. With motion off it is 0
+/// or 1 at once; with `first == on` it is [`flag`].
+#[must_use]
+pub fn flag_from(ctx: &Context, id: Id, on: bool, first: bool, time: f32, ease: Ease) -> f32 {
+    follow(ctx, Kind::Flag, id, place(on), Some(place(first)), time, ease)
 }
 
 /// The value `id` on its way to `target`, eased by `ease`: a new target is reached in `time` seconds from where
 /// the value is, asking for frames until it has arrived. With motion off, on first sight, and for a target or time
-/// that is no finite number, it is `target` at once. A flag and a value may share an id; two values may not.
+/// that is no finite number, it is `target` at once. The value is kept while it moves or is asked for; after two
+/// passes unasked an arrived value is forgotten and the next call is a first sight (see [`value_from`]). A flag and a
+/// value may share an id; two values may not.
 #[must_use]
 pub fn value(ctx: &Context, id: Id, target: f32, time: f32, ease: Ease) -> f32 {
-    follow(ctx, Kind::Value, id, target, time, ease)
+    follow(ctx, Kind::Value, id, target, None, time, ease)
+}
+
+/// [`value`], but on first sight (a new id, or one forgotten) it starts at `first` and moves to `target` from there:
+/// for a thing that appears and slides or grows into place. With motion off, or a `first` that is no finite number,
+/// it is `target` at once.
+#[must_use]
+pub fn value_from(ctx: &Context, id: Id, target: f32, first: f32, time: f32, ease: Ease) -> f32 {
+    follow(ctx, Kind::Value, id, target, Some(first), time, ease)
 }
 
 /// The colour `t` of the way from `a` to `b` (`t` from 0 to 1, clamped), mixed in linear light: exactly `a` at 0
@@ -545,5 +579,86 @@ mod tests {
         assert_eq!(mix(veil, red, f32::NAN), veil);
         assert_eq!(mix(veil, red, f32::INFINITY), red);
         assert_eq!(mix(veil, red, f32::NEG_INFINITY), veil);
+    }
+
+    #[test]
+    fn a_flag_from_off_fades_in_on_first_sight_and_again_once_forgotten() {
+        let mut m = moving();
+        let (id, other, time) = (Id::unique("appears"), Id::unique("other"), MOTION_GLIDE);
+        let open = |ui: &mut egui::Ui, on: bool| flag_from(ui.ctx(), id, on, false, time, Ease::Out);
+        assert_eq!(m.frame(0.0, |ui| open(ui, true)).to_bits(), 0.0f32.to_bits(), "first sight starts at 0");
+        assert!(m.repaint);
+        let half = m.frame(f64::from(time) / 2.0, |ui| open(ui, true));
+        assert!((half - ease(Ease::Out, 0.5)).abs() < CLOSE, "{half}");
+        assert_eq!(m.frame(f64::from(time) / 2.0 + 0.001, |ui| open(ui, true)).to_bits(), 1.0f32.to_bits());
+        m.frame(0.01, |ui| open(ui, true));
+        assert!(!m.repaint);
+        // Closed and no longer drawn: forgotten after two passes unasked.
+        m.frame(0.01, |ui| open(ui, false));
+        m.frame(f64::from(time) + 0.01, |ui| open(ui, false));
+        let before = kept(&m.ctx);
+        for _ in 0..3 {
+            m.frame(0.01, |ui| flag(ui.ctx(), other, false, time, Ease::Out));
+        }
+        assert_eq!(kept(&m.ctx), before, "the other came, the closed one went");
+        // Drawn again, it fades in again.
+        assert_eq!(m.frame(0.01, |ui| open(ui, true)).to_bits(), 0.0f32.to_bits());
+        assert!(m.repaint);
+        // With motion off it is open at once (a frame first for egui's one more frame of the fade's last request).
+        set_on(&m.ctx, false);
+        assert_eq!(m.frame(0.01, |ui| open(ui, true)).to_bits(), 1.0f32.to_bits());
+        let shut = Id::unique("shut");
+        assert_eq!(m.frame(0.01, |ui| flag_from(ui.ctx(), shut, true, false, time, Ease::Out)).to_bits(), 1.0f32.to_bits());
+        assert!(!m.repaint);
+    }
+
+    #[test]
+    fn a_flag_from_its_own_end_is_a_flag() {
+        let mut m = moving();
+        for on in [true, false] {
+            let now = m.frame(0.01, |ui| flag_from(ui.ctx(), Id::unique(("same-start", on)), on, on, MOTION_GLIDE, Ease::Out));
+            assert_eq!(now.to_bits(), place(on).to_bits(), "{on}");
+        }
+        m.frame(0.01, |_| ());
+        assert!(!m.repaint);
+        // And a later change moves as a flag's does.
+        assert_eq!(
+            m.frame(0.01, |ui| flag_from(ui.ctx(), Id::unique(("same-start", true)), false, true, MOTION_GLIDE, Ease::Out)).to_bits(),
+            1.0f32.to_bits()
+        );
+        assert!(m.repaint);
+    }
+
+    #[test]
+    fn a_value_from_slides_in_on_first_sight() {
+        let mut m = moving();
+        let (id, time) = (Id::unique("slides"), MOTION_TINT);
+        assert_eq!(m.frame(0.0, |ui| value_from(ui.ctx(), id, 0.0, 8.0, time, Ease::Linear)).to_bits(), 8.0f32.to_bits());
+        assert!(m.repaint);
+        let half = m.frame(f64::from(time) / 2.0, |ui| value_from(ui.ctx(), id, 0.0, 8.0, time, Ease::Linear));
+        assert!((half - 4.0).abs() < 1e-3, "{half}");
+        assert_eq!(m.frame(f64::from(time), |ui| value_from(ui.ctx(), id, 0.0, 8.0, time, Ease::Linear)).to_bits(), 0.0f32.to_bits());
+        // A `first` that is no number is no start.
+        let odd = Id::unique("odd");
+        assert_eq!(m.frame(0.01, |ui| value_from(ui.ctx(), odd, 3.0, f32::NAN, time, Ease::Linear)).to_bits(), 3.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_flag_skipped_for_one_pass_still_moves_its_next_change_and_one_skipped_for_three_does_not() {
+        let mut m = moving();
+        let (id, other, time) = (Id::unique("skipped"), Id::unique("drawn"), MOTION_GLIDE);
+        m.frame(0.0, |ui| flag(ui.ctx(), id, false, time, Ease::Out));
+        // One pass that does not ask for it (but asks for another, so the store is swept).
+        m.frame(0.01, |ui| flag(ui.ctx(), other, false, time, Ease::Out));
+        assert_eq!(m.frame(0.01, |ui| flag(ui.ctx(), id, true, time, Ease::Out)).to_bits(), 0.0f32.to_bits(), "it moves from 0");
+        assert!(m.repaint);
+        m.frame(f64::from(time) + 0.01, |ui| flag(ui.ctx(), id, true, time, Ease::Out));
+        // Three passes unasked: forgotten, and the next change is a first sight.
+        for _ in 0..3 {
+            m.frame(0.01, |ui| flag(ui.ctx(), other, false, time, Ease::Out));
+        }
+        assert_eq!(m.frame(0.01, |ui| flag(ui.ctx(), id, false, time, Ease::Out)).to_bits(), 0.0f32.to_bits(), "at its target at once");
+        m.frame(0.01, |ui| flag(ui.ctx(), id, false, time, Ease::Out));
+        assert!(!m.repaint);
     }
 }
