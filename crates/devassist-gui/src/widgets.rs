@@ -818,10 +818,50 @@ pub(crate) mod tests {
     /// A context with the window's faces installed, and motion off: every movement is at its end in its first frame
     /// and asks for no frame, so a test sees what a still window draws.
     pub(crate) fn context() -> Context {
-        let ctx = Context::default();
+        let ctx = bare();
         assets::install_fonts(&ctx);
+        ctx
+    }
+
+    /// A context without the window's faces, motion off: for tests that draw no text (the baker's). Every test
+    /// context is made here.
+    pub(crate) fn bare() -> Context {
+        let ctx = Context::default();
         crate::motion::set_on(&ctx, false);
         ctx
+    }
+
+    /// Every test context comes from [`bare`], so none has motion on by accident: no other place in the crate's
+    /// sources makes a context, except the start-up check of the faces (`assets::ready_context`, which draws
+    /// nothing) and the motion test that a fresh context has motion on.
+    #[test]
+    fn every_test_context_is_made_with_motion_off() {
+        let needle = concat!("Context", "::default()");
+        let mut found = Vec::new();
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let count = std::fs::read_to_string(&path).unwrap().matches(needle).count();
+                    if count > 0 {
+                        found.push((path.file_name().unwrap().to_string_lossy().into_owned(), count));
+                    }
+                }
+            }
+        }
+        found.sort();
+        let expected = [("assets.rs", 1), ("motion.rs", 1), ("widgets.rs", 1)].map(|(name, count)| (name.to_owned(), count));
+        assert_eq!(found, expected, "a context made outside `widgets::tests::bare` may have motion on");
+    }
+
+    #[test]
+    fn the_test_contexts_have_motion_off() {
+        assert!(!crate::motion::on(&context()));
+        assert!(!crate::motion::on(&bare()));
+        assert!(crate::motion::on(&moving().ctx));
     }
 
     /// A context with motion on, run frame by frame on a clock the test moves by hand ([`Moving::frame`]). Its first

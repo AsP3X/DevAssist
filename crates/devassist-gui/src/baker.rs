@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_frame_bakes_nothing() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (scene, wants) = (scene(SIZE), shell_wants());
         let drawn = baker.frame(&ctx, &scene, &wants, at(0));
         let first = baker.counts();
@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_dialog_and_a_menu_are_baked_like_any_pane_and_named_in_what_is_drawn() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let mut wants = shell_wants();
         wants.push(crate::overlay::want_dialog(Rect::from_min_size(pos2(160.0, 150.0), vec2(480.0, 300.0))));
         wants.push(crate::overlay::want_menu(Rect::from_min_size(pos2(500.0, 60.0), vec2(256.0, 200.0))));
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn moving_one_pane_bakes_that_pane_only() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (scene, mut wants) = (scene(SIZE), shell_wants());
         let before = baker.frame(&ctx, &scene, &wants, at(0));
         let counts = baker.counts();
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn a_frosted_pane_that_moves_bakes_nothing() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (scene, wants) = (scene(SIZE), shell_wants());
         assert!(baker.sheet(Surface::Panel).is_none(), "no sheet before the first frame");
         baker.frame(&ctx, &scene, &wants, at(0));
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn the_sheet_follows_the_theme_and_the_backdrop() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (mut scene, wants) = (scene(SIZE), shell_wants());
         baker.frame(&ctx, &scene, &wants, at(0));
         let light = baker.sheet(Surface::Panel).map(|sheet| sheet.texture);
@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn a_frosted_want_is_not_baked() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (scene, mut wants) = (scene(SIZE), shell_wants());
         let glass = wants.len();
         wants.push(Want {
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_resize_waits_until_the_size_is_still() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let first = baker.frame(&ctx, &scene(SIZE), &shell_wants(), at(0));
         let settled = baker.counts();
         assert!(!baker.waiting());
@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn going_back_to_the_settled_size_while_waiting_bakes_nothing() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let first = baker.frame(&ctx, &scene(SIZE), &shell_wants(), at(0));
         let settled = baker.counts();
         baker.frame(&ctx, &scene([810.0, SIZE[1]]), &shell_wants_at([810.0, SIZE[1]]), at(16));
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn another_theme_or_backdrop_bakes_everything_once() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (mut scene, wants) = (scene(SIZE), shell_wants());
         baker.frame(&ctx, &scene, &wants, at(0));
         let light = baker.counts();
@@ -883,7 +883,7 @@ mod tests {
 
     #[test]
     fn a_window_without_size_bakes_nothing_and_returns_nothing() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         assert_eq!(baker.frame(&ctx, &scene([0.0, 0.0]), &shell_wants(), at(0)), Vec::new());
         assert_eq!(baker.counts(), (0, 0));
         let mut odd = scene(SIZE);
@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn an_unknown_backdrop_is_drawn_as_the_default_one() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (mut moon, wants) = (scene(SIZE), shell_wants());
         moon.backdrop = "moon".to_owned();
         let drawn = baker.frame(&ctx, &moon, &wants, at(0));
@@ -921,7 +921,7 @@ mod tests {
 
     #[test]
     fn a_picture_no_frame_wants_is_kept_a_while_then_dropped() {
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let (scene, wants) = (scene(SIZE), shell_wants());
         let without_toggle: Vec<Want> = wants.iter().filter(|w| w.surface != Surface::Capsule).cloned().collect();
         baker.frame(&ctx, &scene, &wants, at(0));
@@ -1092,7 +1092,7 @@ mod tests {
             let start = Instant::now();
             let sheet = make_sheet(&mut prepared, &whole, &scene, Surface::Panel).unwrap();
             let sheeting = ms(start);
-            let ctx = egui::Context::default();
+            let ctx = crate::widgets::tests::bare();
             let start = Instant::now();
             let _textures: Vec<TextureHandle> = std::iter::once(&whole.bitmap)
                 .chain(&pictures)
@@ -1101,7 +1101,7 @@ mod tests {
                 .collect();
             let uploading = ms(start);
             let start = Instant::now();
-            Baker::new().frame(&egui::Context::default(), &scene, &wants, at(0));
+            Baker::new().frame(&crate::widgets::tests::bare(), &scene, &wants, at(0));
             let first_frame = ms(start);
             let bytes = |bitmap: &Bitmap| bitmap.px.len() * size_of::<[f32; 4]>();
             let rims = prepared.values().filter_map(|kept| kept.rim.as_ref());
@@ -1150,7 +1150,7 @@ mod tests {
     fn every_picture_fits_the_largest_texture_the_device_takes() {
         // The least egui takes: its font atlas needs 1024 pixels a side.
         const LIMIT: usize = 1024;
-        let (ctx, mut baker) = (egui::Context::default(), Baker::new());
+        let (ctx, mut baker) = (crate::widgets::tests::bare(), Baker::new());
         let mut scene = scene(SIZE);
         // Unblurred at two pixels per point the wallpaper would be 1600 by 1200 pixels, the sidebar 512 by 1152.
         (scene.blur, scene.pixels_per_point) = (false, 2.0);

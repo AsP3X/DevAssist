@@ -592,6 +592,11 @@ pub const PRESSED_STRENGTH: f32 = 1.6;
 pub const SUBMENU_INTENT: f32 = 0.15;
 /// How long an open submenu stays open while the pointer is on its way to it across other lines, in seconds.
 pub const SUBMENU_GRACE: f32 = 0.30;
+/// Two places of a movement closer than this are the same place: a target that moves by less changes nothing
+/// (so a target that wobbles in its last bits asks for no frames). A ten-thousandth of a point, or of a flag's way.
+pub const MOTION_SAME: f32 = 1e-4;
+/// For large values, two places of a movement are also the same when closer than this share of the larger.
+pub const MOTION_SAME_SHARE: f32 = 1e-6;
 
 /// Whether the window is drawn light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

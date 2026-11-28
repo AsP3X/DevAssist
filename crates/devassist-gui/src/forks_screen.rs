@@ -1735,6 +1735,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_restarted_win_keeps_the_motion_switch_as_the_test_set_it() {
+        let mut win = Win::demo();
+        win.restart(Session::demo(forks_open()));
+        assert!(!crate::motion::on(&win.ctx), "motion stays off over a restart");
+        crate::motion::set_on(&win.ctx, true);
+        win.restart(Session::demo(forks_open()));
+        assert!(crate::motion::on(&win.ctx), "and on, when the test turned it on");
+    }
+
+    #[test]
     fn the_filter_narrows_the_forks_and_esc_clears_it_before_going_back() {
         let mut win = Win::demo();
         assert_eq!(win.control(FILTER_HINT).width(), theme::FIELD_WIDTH, "the drawing's field");

@@ -431,3 +431,14 @@ pub(crate) fn live(settings: Settings, count: usize) -> Window {
     assert!(!window.open());
     window
 }
+
+#[test]
+fn a_restarted_window_keeps_the_motion_switch_as_the_test_set_it() {
+    let mut window = Window::new(Session::demo(crate::demo::repos()));
+    window.frame(Vec::new());
+    window.restart(Session::demo(crate::demo::repos()));
+    assert!(!crate::motion::on(&window.ctx), "motion stays off over a restart");
+    crate::motion::set_on(&window.ctx, true);
+    window.restart(Session::demo(crate::demo::repos()));
+    assert!(crate::motion::on(&window.ctx), "and on, when the test turned it on");
+}

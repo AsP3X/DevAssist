@@ -5,11 +5,21 @@
 //! with motion off it is at its end in the very first frame and asks for no frame at all. The switch is kept in the
 //! context's temporary data: [`set_on`] sets it, and a context it was never set on has motion on.
 //!
-//! The movements are kept here, in the context's temporary data, one per id (not in egui's own animation store),
-//! so that an arrival is exact on the clock and a movement turned back midway starts from the value it had reached.
-//! The first time an id is seen it is at its target at once: nothing moves on first sight.
+//! The movements are kept here, in one store in the context's temporary data, one per kind and id (not in egui's
+//! own animation store), so that an arrival is exact on the clock and a movement turned back midway starts from the
+//! value it had reached. The first time an id is seen it is at its target at once: nothing moves on first sight. A
+//! movement that has arrived and was asked for in neither this pass nor the one before is dropped.
+//!
+//! Every test context comes from `widgets::tests::context()` or `widgets::tests::bare()`, which turn motion off; a
+//! test that wants motion asks for `widgets::tests::moving()`.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::mutex::Mutex;
 use egui::{Color32, Context, Id, Rgba};
+
+use crate::theme::{MOTION_SAME, MOTION_SAME_SHARE};
 
 /// How a movement is spread over its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +61,8 @@ pub fn on(ctx: &Context) -> bool {
     ctx.data(|data| data.get_temp::<Switch>(switch_id())).is_none_or(|Switch(on)| on)
 }
 
-/// One movement: from `from` to `to`, started at `start` on egui's clock and taking `time` seconds.
+/// One movement: from `from` to `to`, started at `start` on egui's clock and taking `time` seconds; `asked` is the
+/// pass it was last asked for in.
 #[derive(Clone, Copy, Debug)]
 struct Track {
     from: f32,
@@ -59,12 +70,13 @@ struct Track {
     start: f64,
     time: f32,
     ease: Ease,
+    asked: u64,
 }
 
 impl Track {
     /// A movement that has arrived at `at`.
     fn still(at: f32, now: f64) -> Track {
-        Track { from: at, to: at, start: now, time: 0.0, ease: Ease::Linear }
+        Track { from: at, to: at, start: now, time: 0.0, ease: Ease::Linear, asked: 0 }
     }
 
     /// Where the movement is at `now`, and whether it is still on its way.
@@ -80,52 +92,119 @@ fn share_of(elapsed: f64, time: f32) -> f32 {
     if time <= 0.0 { 1.0 } else { (elapsed / f64::from(time)).clamp(0.0, 1.0) as f32 }
 }
 
-/// Moves the movement `id` on `ctx` towards `target`: a new target starts a new movement from where the last one
-/// is, taking `time` seconds, or `time` times the distance to go when `by_distance`. Gives where it is now and asks
-/// for the next frame while it is on its way.
-fn follow(ctx: &Context, id: Id, target: f32, time: f32, ease: Ease, by_distance: bool) -> f32 {
-    let now = ctx.input(|input| input.time);
-    let moving = on(ctx) && time > 0.0;
-    let (value, on_its_way) = ctx.data_mut(|data| {
-        let track = match data.get_temp::<Track>(id) {
-            Some(track) if moving && track.to.to_bits() == target.to_bits() => track,
-            Some(track) if moving => {
-                let (from, _) = track.at(now);
-                let time = if by_distance { time * (target - from).abs() } else { time };
-                Track { from, to: target, start: now, time, ease }
-            }
-            _ => Track::still(target, now),
-        };
-        data.insert_temp(id, track);
-        track.at(now)
-    });
-    if on_its_way {
-        ctx.request_repaint();
+/// Whether `a` and `b` are the same place for a movement: closer than [`MOTION_SAME`], or than [`MOTION_SAME_SHARE`]
+/// of the larger of the two for large values. `0.0` and `-0.0` are the same.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() <= MOTION_SAME.max(MOTION_SAME_SHARE * a.abs().max(b.abs()))
+}
+
+/// What a movement is: a flag and a value with the same id are two movements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    Flag,
+    Value,
+}
+
+/// Every movement of a context, by kind and id, and the pass in which the settled ones were last dropped.
+#[derive(Default)]
+struct Store {
+    tracks: HashMap<(Kind, Id), Track>,
+    swept: u64,
+}
+
+impl Store {
+    /// Once a pass: drops the movements that have arrived and were asked for in neither this pass nor the one
+    /// before (a row that went away), so the store does not grow with every id ever drawn. A movement on its way,
+    /// or still asked for, stays.
+    fn sweep(&mut self, pass: u64, now: f64) {
+        if self.swept == pass {
+            return;
+        }
+        self.swept = pass;
+        self.tracks.retain(|_, track| track.asked.saturating_add(1) >= pass || track.at(now).1);
     }
-    value
+}
+
+/// The store as kept in the context's data: written there once, then changed under its own lock, so a call that
+/// changes nothing writes nothing to the context's data.
+type Shared = Arc<Mutex<Store>>;
+
+/// Where the store is kept in the context's data.
+fn store_id() -> Id {
+    Id::unique("devassist-motion-store")
+}
+
+/// The context's store, put there by the first call.
+fn store(ctx: &Context) -> Shared {
+    match ctx.data(|data| data.get_temp::<Shared>(store_id())) {
+        Some(store) => store,
+        None => ctx.data_mut(|data| data.get_temp_mut_or_default::<Shared>(store_id()).clone()),
+    }
+}
+
+/// Moves the movement `(kind, id)` on `ctx` towards `target`. A target the same ([`same`]) as the one it is going
+/// to, or as where it is, changes nothing; another starts a new movement from where it is, taking `time` seconds
+/// (for a flag, `time` times the distance to go). Gives where it is now, exactly `target` once arrived, and asks for
+/// the next frame while it is on its way. A target or time that is no finite number gives `target` back and keeps
+/// no movement.
+fn follow(ctx: &Context, kind: Kind, id: Id, target: f32, time: f32, ease: Ease) -> f32 {
+    let store = store(ctx);
+    let (now, pass) = (ctx.input(|input| input.time), ctx.cumulative_pass_nr());
+    let moving = on(ctx) && time > 0.0;
+    let mut store = store.lock();
+    store.sweep(pass, now);
+    let key = (kind, id);
+    if !target.is_finite() || !time.is_finite() {
+        store.tracks.remove(&key);
+        return target;
+    }
+    let mut track = match store.tracks.get(&key) {
+        Some(track) if moving && same(track.to, target) => *track,
+        Some(track) if moving => {
+            let (from, _) = track.at(now);
+            if same(from, target) {
+                Track::still(target, now)
+            } else {
+                let time = if kind == Kind::Flag { time * (target - from).abs() } else { time };
+                Track { from, to: target, start: now, time, ease, asked: 0 }
+            }
+        }
+        _ => Track::still(target, now),
+    };
+    track.asked = pass;
+    store.tracks.insert(key, track);
+    drop(store);
+    match track.at(now) {
+        (value, true) => {
+            ctx.request_repaint();
+            value
+        }
+        (_, false) => target,
+    }
 }
 
 /// How far the flag `id` is towards `on`, from 0 (off) to 1 (on), eased by `ease`: a change of `on` moves it there
 /// in `time` seconds (a turn back midway in the share of `time` it has to go back), asking for frames until it has
-/// arrived. With motion off, and on first sight, it is 0 or 1 at once.
+/// arrived. With motion off, and on first sight, it is 0 or 1 at once. A flag and a value may share an id; two flags
+/// may not.
 #[must_use]
 pub fn flag(ctx: &Context, id: Id, on: bool, time: f32, ease: Ease) -> f32 {
-    follow(ctx, id, if on { 1.0 } else { 0.0 }, time, ease, true)
+    follow(ctx, Kind::Flag, id, if on { 1.0 } else { 0.0 }, time, ease)
 }
 
 /// The value `id` on its way to `target`, eased by `ease`: a new target is reached in `time` seconds from where
-/// the value is, asking for frames until it has arrived. With motion off, and on first sight, it is `target` at
-/// once.
+/// the value is, asking for frames until it has arrived. With motion off, on first sight, and for a target or time
+/// that is no finite number, it is `target` at once. A flag and a value may share an id; two values may not.
 #[must_use]
 pub fn value(ctx: &Context, id: Id, target: f32, time: f32, ease: Ease) -> f32 {
-    follow(ctx, id, target, time, ease, false)
+    follow(ctx, Kind::Value, id, target, time, ease)
 }
 
 /// The colour `t` of the way from `a` to `b` (`t` from 0 to 1, clamped), mixed in linear light: exactly `a` at 0
-/// and exactly `b` at 1.
+/// (and for a `t` that is no number) and exactly `b` at 1.
 #[must_use]
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    if t <= 0.0 {
+    if t.is_nan() || t <= 0.0 {
         return a;
     }
     if t >= 1.0 {
@@ -134,6 +213,12 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     let part = |from: f32, to: f32| from + (to - from) * t;
     Color32::from(Rgba::from_rgba_premultiplied(part(a.r(), b.r()), part(a.g(), b.g()), part(a.b(), b.b()), part(a.a(), b.a())))
+}
+
+/// How many movements `ctx` keeps.
+#[cfg(test)]
+fn kept(ctx: &Context) -> usize {
+    store(ctx).lock().tracks.len()
 }
 
 #[cfg(test)]
@@ -313,5 +398,152 @@ mod tests {
         assert!((ease(Ease::Out, 0.5) - 0.875).abs() < f32::EPSILON);
         assert_eq!(ease(Ease::Out, 2.0).to_bits(), 1.0f32.to_bits());
         assert_eq!(ease(Ease::Linear, -1.0).to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_target_that_wobbles_in_its_last_bit_asks_for_no_frame_and_a_real_one_still_moves() {
+        let mut m = moving();
+        let (id, time) = (Id::unique("wobble"), MOTION_TINT);
+        let target = 300.0f32 * 0.3;
+        m.frame(0.0, |ui| value(ui.ctx(), id, target, time, Ease::Linear));
+        m.frame(0.01, |ui| value(ui.ctx(), id, target, time, Ease::Linear));
+        for step in 0..50u32 {
+            let wobbled = if step % 2 == 0 { f32::from_bits(target.to_bits() + 1) } else { f32::from_bits(target.to_bits() - 1) };
+            let now = m.frame(0.016, |ui| value(ui.ctx(), id, wobbled, time, Ease::Linear));
+            assert_eq!(now.to_bits(), wobbled.to_bits(), "an arrived value is the target it is given, at step {step}");
+            assert!(!m.repaint, "a wobble of one bit asks for no frame, at step {step}");
+        }
+        // 0.0 and -0.0 are the same target.
+        let flat = Id::unique("zero");
+        m.frame(0.016, |ui| value(ui.ctx(), flat, 0.0, time, Ease::Linear));
+        for step in 0..10u32 {
+            let zero = if step % 2 == 0 { -0.0 } else { 0.0 };
+            // The first value is still asked for, so it is kept for the real change below.
+            let both = |ui: &mut egui::Ui| (value(ui.ctx(), flat, zero, time, Ease::Linear), value(ui.ctx(), id, target, time, Ease::Linear));
+            m.frame(0.016, both);
+            m.frame(0.016, both);
+            assert!(!m.repaint, "0.0 and -0.0, step {step}");
+        }
+        // A real change still moves.
+        let moved = m.frame(0.016, |ui| value(ui.ctx(), id, target + 1.0, time, Ease::Linear));
+        assert!((moved - target).abs() < 1e-3 && m.repaint, "{moved}");
+        let half = m.frame(f64::from(time) / 2.0, |ui| value(ui.ctx(), id, target + 1.0, time, Ease::Linear));
+        assert!((half - (target + 0.5)).abs() < 1e-3, "{half}");
+    }
+
+    #[test]
+    fn a_retarget_to_where_the_movement_already_is_changes_nothing() {
+        let mut m = moving();
+        let (id, time) = (Id::unique("where"), 0.2);
+        m.frame(0.0, |ui| value(ui.ctx(), id, 0.0, time, Ease::Linear));
+        m.frame(0.01, |ui| value(ui.ctx(), id, 10.0, time, Ease::Linear));
+        let there = m.frame(0.1, |ui| value(ui.ctx(), id, 10.0, time, Ease::Linear));
+        // Asked to stay where it is, it stops there at once.
+        let stopped = m.frame(0.0, |ui| value(ui.ctx(), id, there + 1e-5, time, Ease::Linear));
+        assert_eq!(stopped.to_bits(), (there + 1e-5).to_bits());
+        m.frame(0.016, |ui| value(ui.ctx(), id, there + 1e-5, time, Ease::Linear));
+        assert!(!m.repaint);
+    }
+
+    #[test]
+    fn a_target_or_time_that_is_no_number_is_given_back_with_nothing_kept_and_no_frame() {
+        let mut m = moving();
+        let id = Id::unique("nan");
+        m.frame(0.0, |ui| value(ui.ctx(), id, 1.0, MOTION_TINT, Ease::Linear));
+        m.frame(0.01, |ui| value(ui.ctx(), id, 2.0, MOTION_TINT, Ease::Linear));
+        assert!(m.repaint);
+        let before = kept(&m.ctx);
+        let nan = m.frame(0.01, |ui| value(ui.ctx(), id, f32::NAN, MOTION_TINT, Ease::Linear));
+        assert!(nan.is_nan());
+        assert_eq!(kept(&m.ctx), before - 1, "the movement is not kept");
+        m.frame(0.01, |_| ());
+        for (target, time) in
+            [(f32::NAN, MOTION_TINT), (f32::INFINITY, MOTION_TINT), (f32::NEG_INFINITY, MOTION_TINT), (3.0, f32::NAN), (3.0, f32::INFINITY)]
+        {
+            let now = m.frame(0.01, |ui| value(ui.ctx(), id, target, time, Ease::Out));
+            assert_eq!(now.to_bits(), target.to_bits(), "{target} over {time}: {now}");
+            assert!(!m.repaint, "{target} over {time}");
+            assert_eq!(kept(&m.ctx), before - 1, "{target} over {time}");
+        }
+        // The next number is taken at once, as on first sight: nothing moves from a NaN.
+        assert_eq!(m.frame(0.01, |ui| value(ui.ctx(), id, 4.0, MOTION_TINT, Ease::Out)).to_bits(), 4.0f32.to_bits());
+        assert_eq!(m.frame(0.01, |ui| flag(ui.ctx(), id, true, f32::NAN, Ease::Out)).to_bits(), 1.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_flag_and_a_value_with_one_id_are_two_movements() {
+        let mut m = moving();
+        let id = Id::unique("both");
+        m.frame(0.0, |ui| (flag(ui.ctx(), id, false, MOTION_GLIDE, Ease::Out), value(ui.ctx(), id, 50.0, MOTION_GLIDE, Ease::Out)));
+        let (open, width) =
+            m.frame(0.01, |ui| (flag(ui.ctx(), id, false, MOTION_GLIDE, Ease::Out), value(ui.ctx(), id, 50.0, MOTION_GLIDE, Ease::Out)));
+        assert_eq!((open.to_bits(), width.to_bits()), (0.0f32.to_bits(), 50.0f32.to_bits()));
+        assert!(!m.repaint, "neither reads the other's target");
+        assert_eq!(kept(&m.ctx), 2);
+    }
+
+    #[test]
+    fn a_movement_no_longer_asked_for_is_dropped_and_one_still_asked_for_stays() {
+        let mut m = moving();
+        let (gone, kept_on, moving_away) = (Id::unique("gone"), Id::unique("stays"), Id::unique("moving"));
+        m.frame(0.0, |ui| {
+            let _ = value(ui.ctx(), gone, 1.0, MOTION_TINT, Ease::Linear);
+            let _ = value(ui.ctx(), kept_on, 1.0, MOTION_TINT, Ease::Linear);
+            let _ = value(ui.ctx(), moving_away, 1.0, 10.0, Ease::Linear);
+        });
+        // The long one starts moving and is then not asked for again: it stays while it is on its way.
+        m.frame(0.01, |ui| {
+            let _ = value(ui.ctx(), kept_on, 1.0, MOTION_TINT, Ease::Linear);
+            let _ = value(ui.ctx(), moving_away, 2.0, 10.0, Ease::Linear);
+        });
+        assert_eq!(kept(&m.ctx), 3);
+        for _ in 0..3 {
+            m.frame(0.01, |ui| value(ui.ctx(), kept_on, 1.0, MOTION_TINT, Ease::Linear));
+        }
+        assert_eq!(kept(&m.ctx), 2, "the one asked for once is gone, the moving one and the asked one stay");
+        m.frame(20.0, |ui| value(ui.ctx(), kept_on, 1.0, MOTION_TINT, Ease::Linear));
+        assert_eq!(kept(&m.ctx), 1, "once arrived and not asked for, the moving one goes too");
+        // With motion off the store does not grow either.
+        set_on(&m.ctx, false);
+        for step in 0..5u8 {
+            let row = Id::unique(("row", step));
+            m.frame(0.01, |ui| value(ui.ctx(), row, 1.0, MOTION_TINT, Ease::Linear));
+        }
+        m.frame(0.01, |ui| value(ui.ctx(), kept_on, 1.0, MOTION_TINT, Ease::Linear));
+        assert!(kept(&m.ctx) <= 3, "{}", kept(&m.ctx));
+    }
+
+    #[test]
+    fn no_time_or_a_negative_time_is_the_end_at_once_and_a_long_first_frame_arrives_exactly() {
+        let mut m = moving();
+        let id = Id::unique("time");
+        m.frame(0.0, |ui| value(ui.ctx(), id, 1.0, MOTION_TINT, Ease::Out));
+        for (target, time) in [(5.0f32, 0.0f32), (6.0, -1.0), (7.0, -0.0)] {
+            let now = m.frame(0.01, |ui| value(ui.ctx(), id, target, time, Ease::Out));
+            assert_eq!(now.to_bits(), target.to_bits(), "{time}");
+            assert!(!m.repaint, "{time}");
+        }
+        // One frame much longer than the time, straight after the change: exactly the end, then no frame.
+        let long = Id::unique("long");
+        m.frame(0.01, |ui| flag(ui.ctx(), long, false, MOTION_GLIDE, Ease::Out));
+        m.frame(0.01, |ui| flag(ui.ctx(), long, true, MOTION_GLIDE, Ease::Out));
+        assert_eq!(m.frame(5.0, |ui| flag(ui.ctx(), long, true, MOTION_GLIDE, Ease::Out)).to_bits(), 1.0f32.to_bits());
+        m.frame(0.01, |ui| flag(ui.ctx(), long, true, MOTION_GLIDE, Ease::Out));
+        assert!(!m.repaint);
+    }
+
+    #[test]
+    fn a_mix_of_see_through_colours_mixes_their_cover_and_a_nan_share_is_the_start() {
+        let red = Color32::from_rgb(255, 0, 0);
+        let half = mix(Color32::TRANSPARENT, red, 0.5);
+        assert!((i16::from(half.a()) - 128).abs() <= 1 && half.r() > 0 && half.g() == 0 && half.b() == 0, "{half:?}");
+        let veil = Color32::from_rgba_premultiplied(30, 60, 90, 120);
+        let mid = mix(veil, veil, 0.5);
+        for (got, want) in mid.to_array().into_iter().zip(veil.to_array()) {
+            assert!((i16::from(got) - i16::from(want)).abs() <= 1, "{mid:?} from {veil:?}");
+        }
+        assert_eq!(mix(veil, red, f32::NAN), veil);
+        assert_eq!(mix(veil, red, f32::INFINITY), red);
+        assert_eq!(mix(veil, red, f32::NEG_INFINITY), veil);
     }
 }
