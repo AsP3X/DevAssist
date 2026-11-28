@@ -661,4 +661,25 @@ mod tests {
         m.frame(0.01, |ui| flag(ui.ctx(), id, false, time, Ease::Out));
         assert!(!m.repaint);
     }
+
+    #[test]
+    fn an_arrived_flag_skipped_for_one_pass_is_kept_and_one_skipped_for_the_two_before_is_forgotten() {
+        // The boundary of the module's promise: an arrived movement not asked for in the two passes before this one is
+        // forgotten. Asked at rest, skipped for `skipped` passes that ask for another (so the store is swept), then
+        // turned on: a kept movement moves from 0, a forgotten one is a first sight, at 1 at once.
+        let time = MOTION_GLIDE;
+        let other = Id::unique("drawn");
+        let turned_on_after = |skipped: usize| {
+            let mut m = moving();
+            let id = Id::unique("skipped");
+            m.frame(0.0, |ui| flag(ui.ctx(), id, false, time, Ease::Linear));
+            for _ in 0..skipped {
+                m.frame(0.01, |ui| flag(ui.ctx(), other, false, time, Ease::Linear));
+            }
+            m.frame(0.01, |ui| flag(ui.ctx(), id, true, time, Ease::Linear))
+        };
+        assert_eq!(turned_on_after(1).to_bits(), 0.0f32.to_bits(), "skipped one pass, it was forgotten");
+        assert_eq!(turned_on_after(2).to_bits(), 1.0f32.to_bits(), "skipped the two passes before, it was kept");
+        assert_eq!(turned_on_after(3).to_bits(), 1.0f32.to_bits(), "skipped three passes, it was kept");
+    }
 }

@@ -561,7 +561,8 @@ fn draw_menu(ui: &Ui, pane: Rect, (at, down): (Option<usize>, Option<usize>), ma
         };
         line.draw(ui, &painter, *row, palette, &words_font);
         if opens_side(item) {
-            draw_icon(&painter, chevron_centre(*row), Icon::ChevronRight, MENU_CHEVRON, palette.quiet);
+            let down = widgets::sink(ui.ctx(), row_id(index), Some(index) == down);
+            draw_icon(&painter, chevron_centre(*row) + down, Icon::ChevronRight, MENU_CHEVRON, palette.quiet);
         }
     }
 }
@@ -615,7 +616,8 @@ impl Line {
     fn draw(&self, ui: &Ui, painter: &Painter, row: Rect, palette: Palette, words_font: &FontId) {
         let fill = widgets::lit_fill(ui.ctx(), self.id, self.lit, self.down, Color32::TRANSPARENT, palette.selection);
         widgets::fill_unless_clear(painter, row, MENU_ROW_RADIUS, fill);
-        let y = row.center().y;
+        // Held down, its icon, words and key sink; its fill stays.
+        let y = row.center().y + widgets::sink(ui.ctx(), self.id, self.down).y;
         draw_icon(painter, pos2(row.left() + MENU_ROW_PAD + ICON / 2.0, y), self.icon, ICON, self.icon_ink);
         let left = row.left() + MENU_ROW_PAD + ICON + MENU_ROW_GAP;
         let room = self.key_right - MENU_KEY_WIDTH - MENU_ROW_GAP - left;

@@ -296,12 +296,14 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
         if fill != Color32::TRANSPARENT {
             painter.circle_filled(toggle.center(), toggle.height() / 2.0, fill);
         }
+        // Held down, its arrow sinks; its fill stays.
+        let down = widgets::press_sink(&response);
         clicked_back = response.clicked();
         back = clicked_back && !stale && !second;
         if back {
             ui.ctx().request_repaint();
         }
-        draw_icon(&painter, toggle.center(), Icon::ArrowLeft, ICON, palette.on_glass);
+        draw_icon(&painter, toggle.center() + down, Icon::ArrowLeft, ICON, palette.on_glass);
     } else {
         let clicked = ui.interact(toggle, ui.scope_id().with(SIDEBAR_TOGGLE), Sense::CLICK).on_hover_text("Show or hide the sidebar").clicked();
         swallowed = clicked && second;
@@ -322,7 +324,9 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
         let fill = widgets::hover_fill(&response, Color32::TRANSPARENT, hover);
         let mark = widgets::tint(ui.ctx(), widgets::hover_id(&response), widgets::lit(&response), palette.on_glass, hover_mark);
         ui.painter().rect_filled(rect, RADIUS_ROW, fill);
-        draw_icon(ui.painter(), rect.center(), icon, ICON, mark);
+        // Held down, its mark sinks; its fill stays (the close button's opaque fill cannot be stronger: the sink is
+        // its pressed look).
+        draw_icon(ui.painter(), rect.center() + widgets::press_sink(&response), icon, ICON, mark);
         if response.clicked() {
             ui.ctx().send_viewport_cmd(command);
         }
@@ -513,9 +517,11 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
                 response.widget_info(|| WidgetInfo::selected(Role::Button, true, target == page, target.name()));
                 let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
                 let fill = widgets::tint(ui.ctx(), response.id.with("chosen"), target == page, hover, palette.selection);
-                draw_nav(&painter, rect, target.icon(), target.name(), fill, palette);
+                // Held down, its icon, words and badge sink; its fill stays.
+                let down = widgets::press_sink(&response);
+                draw_nav(&painter, rect, target.icon(), target.name(), (fill, down), palette);
                 if let Some(count) = badge(target, waiting) {
-                    draw_badge(&painter, rect, count, palette);
+                    draw_badge(&painter, rect.translate(down), count, palette);
                 }
                 if response.clicked() {
                     pressed = Some(target);
@@ -527,7 +533,7 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
 
     let mut bottom = sidebar.bottom() - SIDEBAR_PADDING;
     for (icon, text) in FOOT_ROWS.into_iter().rev() {
-        draw_nav(&painter, row_at(sidebar, bottom - NAV_ROW, NAV_ROW), icon, text, Color32::TRANSPARENT, palette);
+        draw_nav(&painter, row_at(sidebar, bottom - NAV_ROW, NAV_ROW), icon, text, (Color32::TRANSPARENT, Vec2::ZERO), palette);
         bottom -= NAV_ROW + ROW_GAP;
     }
     pressed
@@ -547,13 +553,13 @@ fn draw_workspace(painter: &Painter, row: Rect, palette: Palette) {
     painter.galley(pos2(x, below), version, palette.quiet);
 }
 
-/// Draws a row of the sidebar's navigation at `row` on `fill`.
-fn draw_nav(painter: &Painter, row: Rect, icon: Icon, text: &str, fill: Color32, palette: Palette) {
+/// Draws a row of the sidebar's navigation at `row` on `fill`, its icon and words moved by `down` (a press's sink).
+fn draw_nav(painter: &Painter, row: Rect, icon: Icon, text: &str, (fill, down): (Color32, Vec2), palette: Palette) {
     painter.rect_filled(row, RADIUS_ROW, fill);
-    let icon_center = pos2(row.left() + ROW_PADDING + ICON / 2.0, row.center().y);
+    let icon_center = pos2(row.left() + ROW_PADDING + ICON / 2.0, row.center().y) + down;
     draw_icon(painter, icon_center, icon, ICON, palette.on_glass);
     painter.text(
-        pos2(icon_center.x + ICON / 2.0 + ICON_GAP, row.center().y),
+        pos2(icon_center.x + ICON / 2.0 + ICON_GAP, row.center().y + down.y),
         Align2::LEFT_CENTER,
         text,
         font(TEXT, assets::medium_family()),

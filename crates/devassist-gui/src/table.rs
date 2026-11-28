@@ -498,7 +498,8 @@ fn draw_dots(ui: &Ui, dots: Rect, shown: Rect, key: &str, name: &str, open: bool
         widgets::tint(ui.ctx(), open_id, open, widgets::hover_fill(&response, Color32::TRANSPARENT, soft(palette, HOVER_OPACITY)), palette.selection);
     let ink = widgets::tint(ui.ctx(), open_id, open, palette.quiet, palette.on_glass);
     widgets::fill_unless_clear(ui.painter(), Rect::from_center_size(dots.center(), vec2(dots.width(), DOTS_HEIGHT)), DOTS_RADIUS, fill);
-    draw_icon(ui.painter(), dots.center(), Icon::Ellipsis, ICON, ink);
+    // Held down, the "…" sinks; its fill stays.
+    draw_icon(ui.painter(), dots.center() + widgets::press_sink(&response), Icon::Ellipsis, ICON, ink);
     response
 }
 

@@ -319,7 +319,7 @@ pub(super) fn show(ui: &mut Ui, header: &Header, places: Places, repos: &mut Rep
     }
     // A fetch of one repository's forks has no task list: its count stands there.
     if places.count.is_none() || job.items.len() > 1 {
-        done.picked = tasks(ui, places.tasks, job, palette, dialogs);
+        done.picked = tasks(ui, places.tasks, (job, repos.job_stamp()), palette, dialogs);
     }
     (done.view, done.scrolled) = output(ui, places.output, job, palette, dialogs);
     let widths: Vec<f32> = buttons.iter().map(|button| widgets::button_width(ui, button.words)).collect();
@@ -358,9 +358,9 @@ fn act(repos: &mut Repos, done: Done) {
     }
 }
 
-/// Draws the tasks of `job` in the box at `rect`: one row each, the shown one on the selection's fill, scrolled by
+/// Draws the tasks of `job`, the core's run `run`, in the box at `rect`: one row each, the shown one on the selection's fill, scrolled by
 /// the wheel. Says which one was clicked.
-fn tasks(ui: &mut Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dialogs) -> Option<usize> {
+fn tasks(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dialogs: &mut Dialogs) -> Option<usize> {
     let inset = inset(ui, rect, palette);
     let most = (TASK_HEIGHT * rows(job.items.len()) - rect.height()).max(0.0);
     let shown = job.shown();
@@ -381,8 +381,9 @@ fn tasks(ui: &mut Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dia
         if overlay::fresh_click(ui, &ui.interact(visible, Id::unique(("dialog-task", index)), Sense::CLICK)) {
             picked = Some(index);
         }
-        // A task keeps its place in its run: its index names its tint.
-        let chosen = widgets::tint(ui.ctx(), Id::unique(("dialog-task-chosen", index)), index == shown, Color32::TRANSPARENT, palette.selection);
+        // A task keeps its place in its run: the run (`run`, the core's stamp) and its index name its tint, so a new
+        // run does not take on the last one's.
+        let chosen = widgets::tint(ui.ctx(), Id::unique(("dialog-task-chosen", run, index)), index == shown, Color32::TRANSPARENT, palette.selection);
         if chosen != Color32::TRANSPARENT {
             inset.painter.rect_filled(visible, row_corners(visible, rect), chosen);
         }

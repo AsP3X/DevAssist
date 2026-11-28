@@ -711,7 +711,8 @@ fn row_button(ui: &Ui, button: Rect, shown: Rect, icon: Icon, words: &str, palet
         ROW_BUTTON_RADIUS,
         widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)),
     );
-    draw_icon(ui.painter(), button.center(), icon, ICON, palette.quiet);
+    // Held down, its icon sinks; its fill stays.
+    draw_icon(ui.painter(), button.center() + widgets::press_sink(&response), icon, ICON, palette.quiet);
     response
 }
 

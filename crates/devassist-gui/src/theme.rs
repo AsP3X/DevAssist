@@ -591,6 +591,8 @@ pub const ARRIVE_SLIDE: f32 = 8.0;
 /// quiet count (forest, light, 960 wide) fell under their bar of 6.0; at 1.2 the menu line holds it, the segment still
 /// misses by a hair, so a pressed segment has no contrast shot.
 pub const PRESSED_STRENGTH: f32 = 1.2;
+/// How far a pressed control's content (its label and icon, not its fill) sinks while it is held, in points.
+pub const PRESS_SINK: f32 = 1.0;
 /// How long the pointer must rest on a menu line before its submenu opens, in seconds.
 pub const SUBMENU_INTENT: f32 = 0.15;
 /// How long an open submenu stays open while the pointer is on its way to it across other lines, in seconds.

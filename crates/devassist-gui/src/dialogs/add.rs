@@ -624,7 +624,8 @@ fn found_row(
         ui.painter().rect_stroke(shape, RADIUS_SMALL, stroke, StrokeKind::Inside);
     } else {
         let tick = if repos.is_marked(remote) { Tick::On } else { Tick::Off };
-        let response = widgets::checkbox(ui, check, ("dialog-add", index), tick, palette, &remote.id());
+        // Named by the repository, as the row's tints are: its tick stays with it as the list is searched.
+        let response = widgets::checkbox(ui, check, ("dialog-add", remote.id()), tick, palette, &remote.id());
         on_box = overlay::fresh_click(ui, &response);
     }
     let left = row.left() + ADD_ROW_PAD + CHECKBOX + ADD_ROW_PAD;
@@ -1213,6 +1214,34 @@ mod tests {
         window.key(Key::Escape);
         assert!(!window.open());
         assert_eq!(devassist_core::sys::reached(devassist_core::sys::Reach::Network), reached);
+    }
+
+    #[test]
+    fn a_ticked_box_does_not_fade_onto_the_repository_that_takes_its_row() {
+        let mut window = adding();
+        crate::motion::set_on(&window.ctx, true);
+        let filter = |window: &mut Window, text: &str| window.session.repos_mut().unwrap().set_add_filter(text);
+        // The found repositories a search for their whole name shows alone, with whether each is ticked.
+        filter(&mut window, "");
+        let ids: Vec<String> = window.repos().add_list().iter().filter(|remote| !window.repos().is_installed(remote)).map(RemoteRepo::id).collect();
+        let mut alone = Vec::new();
+        for id in ids {
+            filter(&mut window, &id);
+            if let [found] = window.repos().add_list().as_slice() {
+                alone.push((id.clone(), window.repos().is_marked(found)));
+            }
+        }
+        let pick = |ticked: bool| alone.iter().find(|(_, marked)| *marked == ticked).map(|(id, _)| id.clone()).unwrap();
+        let (ticked, unticked) = (pick(true), pick(false));
+        // The ticked one alone at the first row, long enough for its box to have arrived; then the unticked one there.
+        filter(&mut window, &ticked);
+        window.frame_at(Vec::new(), Some(10.0));
+        window.frame_at(Vec::new(), Some(11.0));
+        filter(&mut window, &unticked);
+        window.frame_at(Vec::new(), Some(11.01));
+        let row_box = Rect::from_center_size(row(&window, 0).1, vec2(CHECKBOX + 1.0, CHECKBOX + 1.0));
+        let filled: Vec<_> = window.fills.iter().filter(|(rect, fill)| fill.a() > 0 && row_box.contains_rect(*rect)).collect();
+        assert!(filled.is_empty(), "{unticked}'s box shows a fading tick it never had: {filled:?}");
     }
 
     #[test]
