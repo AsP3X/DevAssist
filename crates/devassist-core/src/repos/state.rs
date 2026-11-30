@@ -2042,8 +2042,10 @@ impl Repos {
         self.mode = Mode::ForkMenu;
     }
 
-    /// The open menu of a fork: for which fork, and its lines. None while
-    /// it is closed, or while the overview no longer shows its fork.
+    /// The open menu of a fork: for which fork, and its lines (never
+    /// none). None while it is closed, while the overview no longer shows
+    /// its fork, or while its fork offers no line (a read took its last
+    /// one away), so an interface closes it as for a fork that left.
     pub fn fork_menu(&self) -> Option<ForkMenuView> {
         if self.mode != Mode::ForkMenu {
             return None;
@@ -2054,9 +2056,13 @@ impl Repos {
             .rows()
             .into_iter()
             .find(|fork| fork.owner == menu.fork)?;
+        let lines = ForkMenuLine::of(fork);
+        if lines.is_empty() {
+            return None;
+        }
         Some(ForkMenuView {
             fork: menu.fork.clone(),
-            lines: ForkMenuLine::of(fork),
+            lines,
         })
     }
 
@@ -9070,7 +9076,26 @@ mod tests {
         assert_eq!(app.fork_menu_highlight(), Some(OpenFolder));
         app.forks.as_mut().unwrap().forks[0].folder = false;
         assert_eq!(app.fork_menu_highlight(), Some(OpenOnGithub));
+        // A read that takes the last line away (the fork is now gone from
+        // GitHub, with no folder) leaves no menu to draw or to move in.
+        app.forks.as_mut().unwrap().forks[0].gone = true;
+        assert_eq!(app.fork_menu(), None, "a menu with no line");
+        assert_eq!(app.fork_menu_highlight(), None);
+        app.highlight_fork_menu(OpenOnGithub);
+        assert_eq!(app.fork_menu_highlight(), None);
         app.close_menu();
+        // The same for a gone fork whose folder a read finds removed.
+        app.forks = Some(fork_view(vec![a_fork("eve", 1, 0, true, true)]));
+        app.open_fork_menu("eve");
+        assert_eq!(app.fork_menu(), Some(view("eve", vec![OpenFolder])));
+        app.forks.as_mut().unwrap().forks[0].folder = false;
+        assert_eq!(app.fork_menu(), None, "a menu with no line");
+        assert_eq!(app.fork_menu_highlight(), None);
+        app.close_menu();
+        app.forks = Some(fork_view(vec![
+            a_fork("bob", 1, 0, true, false),
+            a_fork("cy", 1, 0, false, false),
+        ]));
         // Under a dialog (a run's progress) no menu opens and nothing moves.
         app.pick_fork("cy");
         app.mode = Mode::Progress;

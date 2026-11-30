@@ -259,7 +259,8 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
     let palette = theme::palette(shown.mode);
     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
     let (drag, captions) = top_row(ui, layout, maximized);
-    if drag.drag_started() {
+    // Only the primary button moves the window; a right or middle drag there does nothing.
+    if drag.drag_started_by(PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
     // Under an overlay, a double click whose first click opened it (on "Update all", say) is not the top row's.
@@ -792,6 +793,26 @@ mod tests {
                 commands.iter().any(|command| matches!(command, ViewportCommand::Maximized(true))),
                 "double click, dialog {dialog}: {commands:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_primary_button_moves_the_window_by_its_top_row() {
+        let at = pos2(700.0, 30.0);
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let press = |pressed, at| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            let drag = vec![
+                (0.0, Vec::new()),
+                (0.1, vec![Event::PointerMoved(at)]),
+                (0.12, vec![press(true, at)]),
+                (0.2, vec![Event::PointerMoved(at + egui::vec2(40.0, 0.0))]),
+                (0.3, vec![Event::PointerMoved(at + egui::vec2(80.0, 0.0))]),
+                (0.4, vec![press(false, at + egui::vec2(80.0, 0.0))]),
+            ];
+            for dialog in [false, true] {
+                let (commands, ..) = asked(dialog, drag.clone());
+                assert!(commands.iter().all(|command| !matches!(command, ViewportCommand::StartDrag)), "{button:?}, dialog {dialog}: {commands:?}");
+            }
         }
     }
 

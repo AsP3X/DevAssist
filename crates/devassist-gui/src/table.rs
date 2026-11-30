@@ -267,7 +267,8 @@ impl Folds {
     /// over [`MOTION_GLIDE`], starting at most [`theme::GLIDE_REACH`] from them. A row that was not in the list goes,
     /// and a filter, a sort, a scroll, the first pass and another size move nothing: every row is at its place at once,
     /// as with motion off. A fold is a group's own fold changing while the filter stays on or off: a filter shows every
-    /// group unfolded, so the pass a filter starts or ends in is no fold, and it stops what was on its way. Their
+    /// group unfolded, so the pass a filter starts or ends in is no fold, and it stops what was on its way. A fold made
+    /// while the table arrives ([`widgets::within_arrival`]) moves nothing of its own either: it comes with the table. Their
     /// places, and where they take a press, are the new ones from the first pass.
     fn moves(
         ctx: &Context,
@@ -287,7 +288,10 @@ impl Folds {
                 Line::Repo(_) => None,
             })
             .collect();
-        let changed = |key: &str| kept.as_ref().and_then(|kept| kept.folded.get(key).copied()).filter(|was| Some(was) != folded.get(key));
+        // A fold made while the table itself arrives (back from the forks) comes in with the table: no row of it starts
+        // a glide or an arrival of its own, which would go on, and pop, after the table's arrival is over.
+        let outer = widgets::within_arrival(ctx);
+        let changed = |key: &str| kept.as_ref().and_then(|kept| kept.folded.get(key).copied()).filter(|was| !outer && Some(was) != folded.get(key));
         let any_fold = folded.keys().any(|key| changed(key).is_some());
         // The lines of a group that was folded in the last pass and is not now: they came.
         let mut came = vec![false; lines.len()];
@@ -1715,10 +1719,11 @@ mod tests {
         let other: Vec<Line> = chosen_at(&filtered, 6).into_iter().enumerate().filter(|(index, _)| *index != 4).map(|(_, line)| line).collect();
         assert!(matches!(other[5], Line::Repo(_)), "the highlighted line is a repository's, with no fill of its own");
         let (new, old) = (shown_at(&other, 5, scroll), shown_at(&filtered, 4, scroll));
-        for after in [0.0, half] {
+        // At 0 s, halfway, and at the glide's whole time: never a bar on its way.
+        for after in [0.0, half, half] {
             let shapes = moving_frame(&mut moving, after, &other, &mut scroll);
             assert_eq!(off_the_lines(&shapes, &other, scroll), [], "another, {after} s on");
-            // Only the new row's own fill, fading in where it is: no bar at the old row nor between.
+            // Only the new row's own fill, fading in where it is (whole at the end): no bar at the old row nor between.
             let fills: Vec<Rect> = shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
@@ -1828,6 +1833,37 @@ mod tests {
         let other = shown_at(&fresh, index + 1, 0.0);
         let bars = behind_bars(&moving_frame(&mut moving, 0.01, &fresh, &mut scroll), other);
         assert!(bars.len() == 1 && (bars[0].width() - seven).abs() < 1e-3, "{bars:?}");
+    }
+
+    #[test]
+    fn a_row_scrolling_into_view_shows_its_bars_at_once() {
+        let measured = |behind: u32| Origin::Measured { behind, ahead: 0, text: format!("{behind} behind"), tone: Tone::Warning };
+        let width = |behind: u32| columns::rule(behind, 0).behind.unwrap().1;
+        let base = many(30);
+        let body = body_rect(table_rect());
+        let index = (0..base.len()).rev().find(|&at| matches!(base[at], Line::Repo(_))).unwrap();
+        let heights: Vec<f32> = base.iter().map(height).collect();
+        assert!(placed(body, &heights, 0.0).iter().all(|(at, _)| *at != index), "the last row is in view from the start");
+        let (seven, three) = (with_origin(&base, index, measured(7)), with_origin(&base, index, measured(3)));
+        let mut moving = moving();
+        let mut scroll = 0.0;
+        for _ in 0..3 {
+            moving_frame(&mut moving, 0.1, &seven, &mut scroll);
+        }
+        // Scrolled to the end: the row comes into view with its seven at once.
+        scroll = f32::MAX;
+        let shapes = moving_frame(&mut moving, 0.01, &seven, &mut scroll);
+        let row = shown_at(&seven, index, scroll);
+        let bars = behind_bars(&shapes, row);
+        assert!(bars.len() == 1 && (bars[0].width() - width(7)).abs() < 1e-3, "not its seven at once: {bars:?}");
+        // Out of view again while its count goes to three; back in view: three at once, not shrinking from seven.
+        scroll = 0.0;
+        for _ in 0..5 {
+            moving_frame(&mut moving, 0.1, &three, &mut scroll);
+        }
+        scroll = f32::MAX;
+        let bars = behind_bars(&moving_frame(&mut moving, 0.01, &three, &mut scroll), row);
+        assert!(bars.len() == 1 && (bars[0].width() - width(3)).abs() < 1e-3, "not its three at once: {bars:?}");
     }
 
     #[test]

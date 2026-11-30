@@ -1038,4 +1038,38 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn typing_while_the_right_button_is_held_in_a_field_types_at_its_caret() {
+        use egui::text::{CCursor, CCursorRange};
+        let mut window = Window::new(Session::demo(crate::demo::repos()));
+        window.frame(Vec::new());
+        let layout = window.layout();
+        let mut field = None;
+        let input = RawInput { screen_rect: Some(super::testing::window()), ..Default::default() };
+        context()
+            .run_ui(input, |ui| {
+                let plan = crate::repos_screen::plan(ui.painter(), &layout, &window.session).unwrap();
+                field = crate::repos_screen::control_places(ui.painter(), &plan).into_iter().find(|(words, _)| words == "Filter repositories");
+            })
+            .drop_without_applying_deltas();
+        let (_, filter) = field.expect("no filter");
+        let filter_id = crate::repos_screen::filter_id();
+        window.click(filter.center());
+        window.typed(Key::Z, "z");
+        window.typed(Key::Z, "z");
+        assert_eq!(field_state(&window, filter_id), (Some(CCursorRange::one(CCursor::new(2))), true));
+        // The secondary button held at the start of the text, away from the caret at its end; then "abc" typed.
+        let at = egui::pos2(filter.left() + theme::FIELD_PAD + theme::ICON + theme::ICON_GAP + 1.0, filter.center().y);
+        let right = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        window.frame(vec![Event::PointerMoved(at)]);
+        window.frame(vec![right(true)]);
+        for (key, typed) in [(Key::A, "a"), (Key::B, "b"), (Key::C, "c")] {
+            window.typed(key, typed);
+        }
+        window.frame(vec![right(false)]);
+        window.frame(Vec::new());
+        assert_eq!(window.repos().list_filter, "zzabc", "the typing did not go to the caret in order");
+        assert_eq!(field_state(&window, filter_id), (Some(CCursorRange::one(CCursor::new(5))), true), "the caret is not after the typed text");
+    }
 }

@@ -921,6 +921,46 @@ mod tests {
         assert!(chosen.as_deref().is_some_and(|key| key.ends_with(&next)), "the click on {next}'s new place picked {chosen:?}");
     }
 
+    #[test]
+    fn a_fold_made_while_the_table_arrives_comes_with_it_and_never_pops() {
+        let arrive = f64::from(theme::MOTION_ARRIVE);
+        let (mut window, _) = at_rest(true, true);
+        let (group, names, next) = first_group(&window);
+        fold(&mut window, &group);
+        window.frame(0.01, Vec::new());
+        window.frame(0.5, Vec::new());
+        demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        window.frame(0.01, Vec::new());
+        window.frame(0.5, Vec::new());
+        // Back to the table, which arrives from the left; halfway into its arrival the group is unfolded.
+        window.click(window.layout().toggle.center(), 0.01);
+        assert!(window.session.repos().unwrap().forks.is_none());
+        window.frame(0.01, Vec::new());
+        window.frame(arrive / 2.0, Vec::new());
+        let head = window.ink("Repository");
+        fold(&mut window, &group);
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            window.frame(0.02, Vec::new());
+            seen.push((window.ink(&names[0]), window.ink(&next)));
+        }
+        window.frame(0.5, Vec::new());
+        let rest = (window.ink(&names[0]).unwrap(), window.ink(&next).unwrap());
+        assert!(head.is_some() && head != window.ink("Repository"), "the table was not on its way as the group unfolded: {head:?}");
+        // The rows that came and the header that moved come in with the table, together, and never fade back.
+        let alphas = |pick: fn(&(Option<(egui::Pos2, Color32)>, Option<(egui::Pos2, Color32)>)) -> Option<(egui::Pos2, Color32)>| {
+            seen.iter().map(|look| pick(look).map_or(0, |(_, colour)| colour.a())).collect::<Vec<u8>>()
+        };
+        for (what, alphas) in [("the unfolded row", alphas(|look| look.0)), ("the next header", alphas(|look| look.1))] {
+            assert!(alphas.windows(2).all(|pair| pair[0] <= pair[1]), "{what} faded back: {alphas:?}");
+        }
+        // Once the table's arrival is over, both are whole at their places.
+        let over = seen.len() - 8;
+        for (frame, look) in seen[over..].iter().enumerate() {
+            assert_eq!((look.0, look.1), (Some(rest.0), Some(rest.1)), "frame {frame} after the table's arrival: not whole at its place");
+        }
+    }
+
     /// A change a test makes to a [`Running`] window.
     type Change = Box<dyn Fn(&mut Running)>;
 

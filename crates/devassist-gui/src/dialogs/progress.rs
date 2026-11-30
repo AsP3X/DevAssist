@@ -681,6 +681,43 @@ mod tests {
     }
 
     #[test]
+    fn a_new_runs_tasks_do_not_take_on_the_last_runs_chosen_fill() {
+        let selection = crate::theme::palette(crate::theme::Mode::Light).selection;
+        let mut window = Window::new(session_with(run(&["api", "web"], 2)));
+        crate::motion::set_on(&window.ctx, true);
+        let mut time = 1.0;
+        let mut frame = |window: &mut Window, after: f64, events: Vec<Event>| {
+            time += after;
+            window.frame_at(events, Some(time));
+        };
+        for _ in 0..3 {
+            frame(&mut window, 0.5, Vec::new());
+        }
+        // web's task chosen, its fill whole.
+        let tasks = parts(&window).tasks;
+        let row = |index: f32| Rect::from_min_size(pos2(tasks.left(), tasks.top() + index * TASK_HEIGHT), vec2(tasks.width(), TASK_HEIGHT));
+        let at = row(1.0).center();
+        for events in [vec![Event::PointerMoved(at)], vec![click_event(at, true)], vec![click_event(at, false)], Vec::new()] {
+            frame(&mut window, 0.02, events);
+        }
+        frame(&mut window, 0.5, Vec::new());
+        frame(&mut window, 0.5, Vec::new());
+        let fills_on =
+            |window: &Window, index: f32| window.fills.iter().filter(|(rect, _)| *rect == row(index)).map(|(_, fill)| *fill).collect::<Vec<_>>();
+        assert_eq!((fills_on(&window, 0.0), fills_on(&window, 1.0)), (vec![], vec![selection]), "web's task is not the chosen one");
+        // A new run of the same two: its running api is chosen at once, and web's row does not fade out from the old fill.
+        window.session.repos_mut().unwrap().hold_job(run(&["api", "web"], 2));
+        frame(&mut window, 0.01, Vec::new());
+        assert_eq!(window.job().shown(), 0);
+        assert_eq!((fills_on(&window, 0.0), fills_on(&window, 1.0)), (vec![selection], vec![]), "the new run took on the last one's fills");
+    }
+
+    /// A press (`down`) or release of the primary button at `at`.
+    fn click_event(at: Pos2, down: bool) -> Event {
+        Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
     fn hiding_keeps_the_run_and_l_shows_it_again() {
         let mut window = Window::new(session_with(run(&["api", "web"], 3)));
         window.frame(Vec::new());

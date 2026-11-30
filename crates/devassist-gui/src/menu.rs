@@ -16,10 +16,10 @@
 //! chose it does nothing there (`overlay::settle`, `overlay::stale_click`).
 //!
 //! Migrate, set apart by a rule as Remove is, ends with a chevron: Enter, Right, its letter or a click opens the
-//! core's Migrate menu at once, and so does the pointer that moves onto its line and rests there for
-//! `theme::SUBMENU_INTENT` (moving on the line does not start the wait again; once the side menu has opened, or closed
-//! with the pointer on the line, the pointer must leave the line and come back for another rest), (`Repos::run_menu`), which the window draws as a side menu, a second glass pane of the same
-//! overlay beside the menu (`overlay::submenu_rect`, `overlay::want_submenu`), with the core's two lines in its
+//! core's Migrate menu at once (`Repos::run_menu`), and so does the pointer that moves onto its line and rests there
+//! for `theme::SUBMENU_INTENT`. Moving on the line does not start the wait again; once the side menu has opened, or
+//! closed with the pointer on the line, the pointer must leave the line and come back for another rest. The window
+//! draws the Migrate menu as a side menu, a second glass pane of the same overlay beside the menu (`overlay::submenu_rect`, `overlay::want_submenu`), with the core's two lines in its
 //! words and keys (`MigrateItem`). The side menu follows the core's state (`Repos::migrate_highlight`): the window
 //! keeps none of its own. While it is open, Migrate keeps the selection's fill; Up and Down (`k`, `j`, Home, End)
 //! move in it and stop at its ends, Right does nothing, Left, Esc or `q` close it and the menu stays, a click on
@@ -428,9 +428,9 @@ fn side_letter(typed: char) -> Option<MigrateItem> {
 }
 
 /// The highlighted line of `lines` after `ask`, from the line at `at`: one up or down, stopping at the ends; the
-/// first or the last. From no line, a step goes to the first.
+/// first or the last. From no line, a step goes to the first. With no line at all, none is highlighted.
 fn moved<T>(at: Option<usize>, ask: Ask<T>, lines: usize) -> Option<usize> {
-    let last = lines.saturating_sub(1);
+    let last = lines.checked_sub(1)?;
     Some(match (ask, at) {
         (Ask::Step(true), Some(at)) => at.saturating_sub(1),
         (Ask::Step(false), Some(at)) => (at + 1).min(last),
@@ -1030,13 +1030,14 @@ pub fn fork_show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palett
         match ask {
             Ask::Close => done = Some(ForkDone::Close),
             Ask::Run(line) => done = Some(ForkDone::Run(line)),
-            Ask::Highlighted => done = at.map(|index| ForkDone::Run(lines[index])),
+            Ask::Highlighted => done = at.and_then(|index| lines.get(index)).map(|line| ForkDone::Run(*line)),
             Ask::Back | Ask::Into => {}
             Ask::Step(_) | Ask::End(_) => at = moved(at, ask, lines.len()),
         }
     }
-    if let Some(at) = at {
-        repos.highlight_fork_menu(lines[at]);
+    // A read may have taken every line away since the bridge asked for the menu: then nothing is highlighted.
+    if let Some(line) = at.and_then(|index| lines.get(index)) {
+        repos.highlight_fork_menu(*line);
     }
     let painter = ui.painter().with_clip_rect(places.pane.intersect(ui.clip_rect()));
     for (index, (row, line)) in rows.iter().zip(&lines).enumerate() {
@@ -3497,6 +3498,31 @@ mod tests {
         assert!(window.shows(Which::Menu), "the menu did not move");
         assert_eq!((window.screen_menu(), overlay::menu_origin(window.menu_pane().unwrap(), third)), (Some("notes"), third));
         assert_eq!(window.repos().chosen(), ["notes"]);
+    }
+
+    #[test]
+    fn a_dialog_that_opens_as_a_right_click_moves_the_menu_keeps_its_mode_and_the_ticks() {
+        let mut window = demo();
+        // The demo's api and web are ticked: a menu on web keeps them; one on notes would clear them.
+        window.right_click(on_row(&window, "web"));
+        window.frame(Vec::new());
+        assert!(window.shows(Which::Menu) && window.repos().is_marked_local("web"));
+        // A right click on notes closes the menu, and the screen would open notes' menu in the next frame.
+        let second = on_row(&window, "notes");
+        let button = |pressed| Event::PointerButton { pos: second, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        window.frame(vec![Event::PointerMoved(second)]);
+        window.frame(vec![button(true)]);
+        window.frame(vec![button(false)]);
+        // But a queued run opens its dialog before that frame, as the core's workers do between frames.
+        let repos = window.session.repos_mut().unwrap();
+        repos.job = Some(crate::dialogs::testing::run(&["api"], 1));
+        repos.show_job();
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        assert!(window.repos().mode == CoreMode::Progress && window.shows(Which::Progress), "the menu took the dialog's place");
+        assert!(window.repos().is_marked_local("web"), "the ticks were cleared under the dialog");
+        assert_ne!(window.repos().selected.as_deref(), Some("notes"), "notes was picked under the dialog");
     }
 
     #[test]

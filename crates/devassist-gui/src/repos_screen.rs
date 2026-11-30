@@ -711,8 +711,10 @@ pub fn show(
     let open = screen.menu.as_ref().filter(|_| repos.mode == CoreMode::Menu).map(|(key, ..)| key.as_str());
     let did = table::show(ui, layout.panel, &lines, sheet, palette, mode, &mut screen.scroll, open);
     // A right click outside the open menu closed it: on a repository's row, that row's menu opens there, as a right
-    // click on it does with no menu open (in the frame after, the menu's overlay having shown it the last time).
+    // click on it does with no menu open (in the frame after, the menu's overlay having shown it the last time). Not
+    // when the core has gone on to something else in between (a queued run's dialog opened): the click then does nothing.
     let did = match right_click {
+        Some(_) if repos.mode != CoreMode::List => Did::None,
         Some(at) => table::repo_at(layout.panel, &lines, screen.scroll, at).map_or(Did::None, |key| Did::Context { key: key.to_owned(), at }),
         None if presses => did,
         None => Did::None,

@@ -678,8 +678,8 @@ mod tests {
             }
             m.frame(0.01, |ui| flag(ui.ctx(), id, true, time, Ease::Linear))
         };
-        assert_eq!(turned_on_after(1).to_bits(), 0.0f32.to_bits(), "skipped one pass, it was forgotten");
-        assert_eq!(turned_on_after(2).to_bits(), 1.0f32.to_bits(), "skipped the two passes before, it was kept");
-        assert_eq!(turned_on_after(3).to_bits(), 1.0f32.to_bits(), "skipped three passes, it was kept");
+        assert_eq!(turned_on_after(1).to_bits(), 0.0f32.to_bits(), "skipped one pass, it was forgotten (it is to be kept)");
+        assert_eq!(turned_on_after(2).to_bits(), 1.0f32.to_bits(), "skipped the two passes before, it was kept (it is to be forgotten)");
+        assert_eq!(turned_on_after(3).to_bits(), 1.0f32.to_bits(), "skipped three passes, it was kept (it is to be forgotten)");
     }
 }

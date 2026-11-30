@@ -3036,6 +3036,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fork_menu_whose_last_line_goes_closes_and_its_keys_do_nothing() {
+        let mut win = Win::demo();
+        let view = win.view();
+        let mut gone = ForkList { original: view.original.clone(), dest: view.dest.clone(), forks: view.forks.clone(), ..ForkList::default() };
+        for fork in gone.forks.iter_mut().filter(|fork| fork.owner == "a-petrov") {
+            (fork.gone, fork.folder) = (true, false);
+        }
+        menu_open_on(&mut win, "a-petrov");
+        let pane = win.menu.expect("not drawn");
+        // A read finds the fork gone from GitHub, with no folder: its menu has no line left.
+        win.repos_mut().hold_forks("api", gone);
+        win.repos_mut().load_forks();
+        assert!(win.repos().mode == CoreMode::ForkMenu && win.repos().fork_menu().is_none());
+        let stamp = win.repos().status_stamp();
+        // The menu as the bridge drew it before that read, given every key that moves in it or runs its line: nothing.
+        let ctx = win.ctx.clone();
+        let palette = theme::palette(Mode::Light);
+        let keys = [Key::ArrowDown, Key::ArrowUp, Key::Home, Key::End, Key::Enter]
+            .map(|key| vec![key_event(key, true, false, Modifiers::NONE), key_event(key, false, false, Modifiers::NONE)]);
+        for events in keys.into_iter().chain([vec![Event::Text("j".into())], vec![Event::Text("k".into())]]) {
+            win.time += win.step;
+            let window = Rect::from_min_size(Pos2::ZERO, vec2(win.size[0], win.size[1]));
+            let input = RawInput { screen_rect: Some(window), events, time: Some(win.time), ..Default::default() };
+            let places = menu::Places { pane, side: None, from: pane.min };
+            let repos = win.session.repos_mut().expect("no core");
+            ctx.run_ui(input, |ui| overlay::show(ui.ctx(), |ui| menu::fork_show(ui, places, repos, palette, (false, None))))
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(win.repos().status_stamp(), stamp, "a key acted");
+        assert_eq!(win.repos().fork_menu_highlight(), None);
+        // The window's bridge closes it, the core too, and the screen has the keys again.
+        for _ in 0..3 {
+            win.frame(Vec::new());
+        }
+        assert!(win.repos().mode == CoreMode::List, "the core kept a fork menu with no line");
+        assert!(!overlay::is_open(&win.ctx), "an empty menu stayed");
+        let sort = win.view().sort;
+        win.letter('s');
+        assert_ne!(win.view().sort, sort, "the screen did not take a key");
+    }
+
+    #[test]
     fn no_menu_opens_from_the_head_the_room_under_the_rows_the_panel_or_the_top_row() {
         let mut win = Win::demo();
         let nothing = |win: &Win, what: &str| {

@@ -8,8 +8,8 @@ use std::hash::Hash;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align2, Color32, Context, Event, EventFilter, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Painter, PointerButton, Pos2, Rect,
-    Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align2, Color32, Context, Direction, Event, EventFilter, FontFamily, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Painter, PointerButton,
+    Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::assets::{self, Icon};
@@ -407,6 +407,7 @@ pub(crate) fn field_keeping(ui: &mut Ui, rect: Rect, text: &mut String, hint: &s
     draw_icon(&painter, pos2(rect.left() + FIELD_PAD + ICON / 2.0, rect.center().y), icon, ICON, palette.quiet);
     let room = Rect::from_min_max(pos2(rect.left() + FIELD_PAD + ICON + ICON_GAP, rect.top()), pos2(rect.right() - FIELD_PAD, rect.bottom()));
     let regular = font(TEXT, FontFamily::Proportional);
+    let before = text.clone();
     let edit = TextEdit::singleline(text)
         .id(id)
         .font(regular.clone())
@@ -421,7 +422,8 @@ pub(crate) fn field_keeping(ui: &mut Ui, rect: Rect, text: &mut String, hint: &s
         // screen reads the up and down arrows itself.
         .event_filter(EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape });
     // A right click in the field does nothing: egui's field takes a press of any button as a click there (the focus,
-    // the caret, a drag of the selection), so while the secondary button alone is at work they are put back as they were.
+    // the caret, a drag of the selection), so while the secondary button alone is at work they are put back as they were;
+    // but what the keyboard did to the caret in that frame (typing, an arrow) stays, as it would without the button.
     let right = ui.input(|input| {
         let state = &input.pointer;
         (state.button_down(PointerButton::Secondary) || state.button_released(PointerButton::Secondary))
@@ -429,22 +431,30 @@ pub(crate) fn field_keeping(ui: &mut Ui, rect: Rect, text: &mut String, hint: &s
             && !state.primary_released()
     });
     let kept = right.then(|| (TextEdit::load_state(ui.ctx(), id), ui.memory(|memory| memory.has_focus(id))));
-    let response = ui
+    let output = ui
         .scope(|ui| {
             ui.visuals_mut().weak_text_color = Some(palette.quiet);
-            ui.put(room, edit)
+            // As `Ui::put` places a widget, keeping the field's output: the caret the keyboard left, before the pointer.
+            ui.scope_builder(UiBuilder::new().max_rect(room).layout(Layout::centered_and_justified(Direction::TopDown)), |ui| edit.show(ui)).inner
         })
         .inner;
     if let Some((state, focused)) = kept {
+        let old = state.as_ref().and_then(|state| state.cursor.char_range());
+        let typed = output.cursor_range.filter(|caret| *text != before || old.is_some_and(|old| old != *caret));
         match state {
-            Some(state) => state.store(ui.ctx(), id),
+            Some(mut state) => {
+                if let Some(caret) = typed {
+                    state.cursor.set_char_range(Some(caret));
+                }
+                state.store(ui.ctx(), id);
+            }
             None => ui.ctx().data_mut(|data| data.remove::<TextEditState>(id)),
         }
         if !focused {
             ui.memory_mut(|memory| memory.surrender_focus(id));
         }
     }
-    response
+    output.response.response
 }
 
 /// What a person did in a [`folder_field`] in one frame.
@@ -937,15 +947,24 @@ fn press_origin_id() -> Id {
 /// Whether the primary pointer button is held down on the control of `response`: pressed on it, not yet let go,
 /// and the pointer still over it, for as long as it is held (also once egui no longer counts the press as a click,
 /// after a long hold or a move inside it; whether the release acts stays egui's to say). Another button held, or
-/// the primary pressed elsewhere and moved onto it, is no press of it.
+/// the primary pressed elsewhere and moved onto it, is no press of it; nor is a press that left it and came back
+/// (egui does not click on its release): the pointer leaving the control drops the press.
 #[must_use]
 pub fn pressed(response: &Response) -> bool {
     let ctx = &response.ctx;
     let (began, down, start) = ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.press_start_time()));
-    if !down || !response.contains_pointer() {
+    let here = PressOrigin(response.id, start);
+    if !down {
         return false;
     }
-    let here = PressOrigin(response.id, start);
+    if !response.contains_pointer() {
+        ctx.data_mut(|data| {
+            if data.get_temp::<PressOrigin>(press_origin_id()) == Some(here) {
+                data.remove::<PressOrigin>(press_origin_id());
+            }
+        });
+        return false;
+    }
     if began && response.is_pointer_button_down_on() {
         ctx.data_mut(|data| data.insert_temp(press_origin_id(), here));
     }
@@ -1153,6 +1172,14 @@ fn within_id() -> Id {
     Id::unique("widgets-arriving-within")
 }
 
+/// Whether what is drawn now is drawn inside a part of the window that is arriving ([`arriving`]): a movement of its
+/// own that starts now would be painted with the outer arrival alone, and then go on after it, so it pops; it is at
+/// its end at once instead, and comes in with the outer part.
+#[must_use]
+pub(crate) fn within_arrival(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<Within>(within_id())).is_some()
+}
+
 /// Draws `contents` (which paints on `layer`) and paints what it painted there as `arrival` says: its colours faded
 /// to the arrival's opacity and moved by its offset, each still cut to the room it was cut to and, when it lies in one
 /// of `rooms` (the panes it is drawn on), also to that one, so nothing slides out of its glass. A pane among it (a
@@ -1161,8 +1188,7 @@ fn within_id() -> Id {
 /// nothing, and two arrivals never stack: a part that arrives inside one that is arriving takes the outer's alone.
 /// Gives back what `contents` returned.
 pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, rooms: &[Rect], contents: impl FnOnce() -> R) -> R {
-    let within = ctx.data(|data| data.get_temp::<Within>(within_id())).is_some();
-    if arrival.whole() || within {
+    if arrival.whole() || within_arrival(ctx) {
         return contents();
     }
     let start = shapes_on(ctx, layer);
@@ -1366,6 +1392,36 @@ pub(crate) mod tests {
         let (pressed, rest) = (theme::pressed(hover), seen[0].1);
         assert_eq!(seen[1], (pressed, rest + PRESS_SINK));
         assert_eq!(seen[2..], [(pressed, rest + PRESS_SINK); 2], "held two seconds and moved ten points inside it, it lost its press");
+    }
+
+    #[test]
+    fn a_press_dragged_off_the_button_and_back_is_no_press_of_it() {
+        let hover = theme::palette(Mode::Light).on_glass.gamma_multiply(HOVER_OPACITY);
+        let ctx = context();
+        let (at, away) = (MAIN.center(), MAIN.right_center() + vec2(200.0, 0.0));
+        let mut seen = Vec::new();
+        let frames = [
+            vec![Event::PointerMoved(at)],
+            vec![primary(at, true)],
+            vec![Event::PointerMoved(away)],
+            vec![Event::PointerMoved(at)],
+            vec![],
+            vec![primary(at, false)],
+        ];
+        for (index, events) in frames.into_iter().enumerate() {
+            let time = Some(0.1 * f64::from(u8::try_from(index).unwrap()));
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time, events, ..Default::default() };
+            let mut clicked = false;
+            let mut output = ctx.run_ui(input, |ui| clicked = draw_main(ui));
+            seen.push((clicked, over_main(&std::mem::take(&mut output.shapes))));
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(seen[1], (false, theme::pressed(hover)), "the press itself");
+        assert_eq!(seen[2], (false, Color32::TRANSPARENT), "off the button");
+        // egui does not click on the release of a press that left the button: back on it, held, it does not look
+        // pressed (egui gives it no hover while the button is still held), and it is hovered once let go.
+        assert!(seen[3..5].iter().all(|seen| *seen == (false, Color32::TRANSPARENT)), "back on the button, the press it left shows again: {seen:?}");
+        assert_eq!(seen[5], (false, hover), "the release clicked or left no hover");
     }
 
     #[test]
