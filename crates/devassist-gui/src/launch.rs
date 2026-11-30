@@ -9,6 +9,8 @@ use crate::theme::Mode;
 
 /// How the command line is written.
 pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--demo [--show NAME]]";
+/// What `--bench` says when it is given without `--demo`, or with `--show` or `--screenshot`.
+const BENCH_ALONE: &str = "--bench is for the demo alone: add --demo, without --show or --screenshot";
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +34,9 @@ pub struct Launch {
     pub demo: bool,
     /// The overlay or screen the demo opens before anything is drawn (one of `demo::SHOWS`): for pictures of a dialog.
     pub show: Option<String>,
+    /// Where the demo writes its frame log (`crate::bench`), playing its script, before it closes: a hidden option for
+    /// measuring, with `--demo` alone only.
+    pub bench: Option<PathBuf>,
 }
 
 /// Reads the command line `args`, without the program's own name.
@@ -53,9 +58,13 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
             "--no-motion" => launch.no_motion = true,
             "--demo" => launch.demo = true,
             "--show" => launch.show = Some(args.next().ok_or("--show needs the name of a dialog, menu or screen")?),
+            "--bench" => launch.bench = Some(PathBuf::from(args.next().ok_or("--bench needs a file name")?)),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             other => return Err(format!("unexpected argument {other}")),
         }
+    }
+    if launch.bench.is_some() && (!launch.demo || launch.show.is_some() || launch.screenshot.is_some()) {
+        return Err(BENCH_ALONE.to_owned());
     }
     if let Some(name) = &launch.show {
         if !launch.demo {
@@ -143,6 +152,21 @@ mod tests {
         );
         assert_eq!(args(&["--demo", "--show"]).unwrap_err(), "--show needs the name of a dialog, menu or screen");
         assert_eq!(args(&["--demo"]).unwrap().show, None);
+    }
+
+    #[test]
+    fn bench_writes_a_frame_log_of_the_demo_alone() {
+        let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned()));
+        assert_eq!(args(&["--demo", "--bench", "log.txt"]).unwrap().bench, Some(PathBuf::from("log.txt")));
+        assert_eq!(args(&["--bench", "log.txt", "--demo"]).unwrap().bench, Some(PathBuf::from("log.txt")));
+        assert_eq!(args(&["--demo"]).unwrap().bench, None);
+        assert_eq!(args(&["--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
+        assert_eq!(args(&["--config", "c.toml", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
+        assert_eq!(args(&["--demo", "--show", "menu", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
+        assert_eq!(args(&["--demo", "--screenshot", "a.png", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
+        assert_eq!(args(&["--demo", "--bench"]).unwrap_err(), "--bench needs a file name");
+        // Hidden: the usage line does not name it.
+        assert!(!USAGE.contains("--bench"));
     }
 
     #[test]

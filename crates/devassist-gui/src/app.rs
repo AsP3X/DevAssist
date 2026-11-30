@@ -8,6 +8,7 @@ use egui::{Color32, LayerId, Mesh, vec2};
 
 use crate::assets;
 use crate::baker::{Baker, Scene, Sheet};
+use crate::bench;
 use crate::demo;
 use crate::dialogs::{self, Dialogs};
 use crate::forks_screen;
@@ -114,6 +115,8 @@ pub struct App {
     /// A picture of the demo's Add dialog with the keyboard in its folder field (`--show add-folder`): the focus
     /// goes there once the dialog is open.
     folder_focus: bool,
+    /// The frame log of a demo started with `--bench`.
+    bench: Option<bench::Log>,
 }
 
 impl App {
@@ -138,11 +141,23 @@ impl App {
             dialogs: Dialogs::default(),
             notice,
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
+            bench: launch.bench.clone().filter(|_| launch.demo).map(bench::Log::new),
         }
     }
 }
 
 impl eframe::App for App {
+    /// With `--bench`: the frame's start, and the script's input that is due.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some(log) = self.bench.as_mut() else { return };
+        let size = raw_input.screen_rect.map_or_else(|| ctx.content_rect().size(), |rect| rect.size());
+        let forks = self.session.repos().is_some_and(|repos| repos.forks.is_some());
+        let layout = shell::layout(size, self.pages.sidebar_shown, forks || repos_screen::has_toolbar(&self.session));
+        let lines = self.session.repos().map_or_else(Vec::new, crate::repos_view::lines);
+        let places = bench::Places { panel: layout.panel, back: layout.toggle, lines: &lines, scroll: self.pages.screen.scroll() };
+        log.input(ctx, raw_input, &places, self.session.playing());
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // What the core's workers sent is taken in once a frame, and the next frame is asked for in time.
         ctx.request_repaint_after(self.session.tick());
@@ -160,7 +175,7 @@ impl eframe::App for App {
         self.session.close();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         resize_edges(&ctx);
         // The system can change its look at any time (at sunset, say), so it is asked every frame.
@@ -214,6 +229,9 @@ impl eframe::App for App {
         dialogs::after(&ctx, dialog, self.session.repos_mut(), &drawn, mode, &mut self.dialogs);
         if self.folder_focus && dialogs::focus_add_folder(&ctx, self.session.repos()) {
             self.folder_focus = false;
+        }
+        if let Some(log) = self.bench.as_mut() {
+            log.end(&ctx, self.baker.baked(), frame.info().cpu_usage);
         }
     }
 }
@@ -477,7 +495,7 @@ fn resize_edges(ctx: &egui::Context) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use egui::{ResizeDirection as To, pos2};
 
     use super::*;
@@ -545,7 +563,7 @@ mod tests {
     }
 
     /// A click at `at`, over three frames.
-    fn clicked(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+    pub(crate) fn clicked(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
         let button =
             |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
@@ -597,16 +615,21 @@ mod tests {
 
     /// The window's pages and its dialogs as the app runs them, their glass baked by a baker of their own, on a clock
     /// the test moves.
-    struct Running {
-        ctx: egui::Context,
-        pages: Pages,
-        session: Session,
+    pub(crate) struct Running {
+        pub(crate) ctx: egui::Context,
+        pub(crate) pages: Pages,
+        pub(crate) session: Session,
         dialogs: dialogs::Dialogs,
-        baker: Baker,
-        time: f64,
-        size: egui::Vec2,
+        pub(crate) baker: Baker,
+        pub(crate) time: f64,
+        pub(crate) size: egui::Vec2,
         /// The last frame asked for the next one at once.
-        repaint: bool,
+        pub(crate) repaint: bool,
+        /// Whether a frame is measured ([`Running::took`]) and tessellated as eframe does after it; what the tests read
+        /// of its shapes is then not kept.
+        pub(crate) measure: bool,
+        /// How long the last frame's work took, when it was measured.
+        pub(crate) took: Took,
         /// The glass the last frame wanted baked.
         wanted: Vec<crate::baker::Want>,
         /// The texts the last frame painted: their words, where, and in what colour (their fade in its alpha).
@@ -617,9 +640,20 @@ mod tests {
         panes: Vec<egui::Rect>,
     }
 
+    /// How long one frame of a [`Running`] window took: its egui pass (the bake in it included), the bake alone, and the
+    /// tessellation of its shapes.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Took {
+        pub(crate) pass: std::time::Duration,
+        pub(crate) bake: std::time::Duration,
+        pub(crate) tessellate: std::time::Duration,
+        /// Whether the frame made a picture: a wallpaper or a pane's glass.
+        pub(crate) baked: bool,
+    }
+
     impl Running {
         /// The demo's pages in a window of 1440 by 900, motion on when `motion`, the sidebar shown when `sidebar`.
-        fn new(motion: bool, sidebar: bool, session: Session) -> Running {
+        pub(crate) fn new(motion: bool, sidebar: bool, session: Session) -> Running {
             let ctx = crate::widgets::tests::context();
             motion::set_on(&ctx, motion);
             Running {
@@ -631,6 +665,8 @@ mod tests {
                 time: 10.0,
                 size: egui::vec2(1440.0, 900.0),
                 repaint: false,
+                measure: false,
+                took: Took::default(),
                 wanted: Vec::new(),
                 inks: Vec::new(),
                 clips: Vec::new(),
@@ -639,14 +675,17 @@ mod tests {
         }
 
         /// One frame, `after` seconds after the last, with `events`.
-        fn frame(&mut self, after: f64, events: Vec<egui::Event>) {
+        pub(crate) fn frame(&mut self, after: f64, events: Vec<egui::Event>) {
             self.time += after;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let made = self.baker.counts();
             let (pages, session, dialogs, baker) = (&mut self.pages, &mut self.session, &mut self.dialogs, &mut self.baker);
             let (size, time) = (self.size, self.time);
             let mut wanted = Vec::new();
-            let output = self.ctx.clone().run_ui(input, |ui| {
+            let mut bake = std::time::Duration::ZERO;
+            let start = Instant::now();
+            let mut output = self.ctx.clone().run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
@@ -656,7 +695,9 @@ mod tests {
                     wants.add(want);
                 }
                 let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
+                let baking = Instant::now();
                 let drawn = baker.frame(&ctx, &scene, wants.as_slice(), std::time::Duration::from_secs_f64(time));
+                bake = baking.elapsed();
                 for drawn in drawn.iter().filter(|drawn| !overlay::is_overlay_pane(drawn.id)) {
                     let mut mesh = Mesh::with_texture(drawn.texture);
                     mesh.add_rect_with_uv(drawn.rect, drawn.uv, Color32::WHITE);
@@ -669,8 +710,17 @@ mod tests {
                 dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, Mode::Light, dialogs);
                 wanted = wants.as_slice().to_vec();
             });
+            let pass = start.elapsed();
             self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
             self.wanted = wanted;
+            if self.measure {
+                let start = Instant::now();
+                let primitives = self.ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+                self.took = Took { pass, bake, tessellate: start.elapsed(), baked: self.baker.counts() != made };
+                drop(primitives);
+                output.drop_without_applying_deltas();
+                return;
+            }
             self.inks = output
                 .shapes
                 .iter()
@@ -697,7 +747,7 @@ mod tests {
         }
 
         /// A click at `at`, its frames `step` seconds apart.
-        fn click(&mut self, at: egui::Pos2, step: f64) {
+        pub(crate) fn click(&mut self, at: egui::Pos2, step: f64) {
             for events in clicked(at) {
                 self.frame(step, events);
             }
@@ -705,12 +755,12 @@ mod tests {
 
         /// Where the text `words` was painted last in the last frame and in what colour: the screen's over the
         /// sidebar's (a group can share its name with a label there).
-        fn ink(&self, words: &str) -> Option<(egui::Pos2, Color32)> {
+        pub(crate) fn ink(&self, words: &str) -> Option<(egui::Pos2, Color32)> {
             self.inks.iter().rev().find(|(said, ..)| said == words).map(|(_, at, colour)| (*at, *colour))
         }
 
         /// The window's layout in the next frame, as its pages plan it.
-        fn layout(&self) -> shell::Layout {
+        pub(crate) fn layout(&self) -> shell::Layout {
             let toolbar = self.session.repos().is_some_and(|repos| repos.forks.is_some()) || repos_screen::has_toolbar(&self.session);
             shell::layout(self.size, self.pages.sidebar_shown, toolbar)
         }
@@ -1266,6 +1316,31 @@ mod tests {
         let ((_, came, coming), clip) = first.iter().find(|((words, ..), _)| words == "Fetch the forks").expect("no main button");
         assert!(*came != window.ink("Fetch the forks").unwrap().0 && coming.a() < 255, "the main button was not on its way");
         assert!(window.layout().actions.contains_rect(*clip), "the main button is cut to {clip:?}");
+    }
+
+    #[test]
+    fn every_screen_and_overlay_at_rest_asks_for_no_frame() {
+        let shows = std::iter::once(None).chain(demo::SHOWS.iter().map(|(name, _)| Some(*name)));
+        for show in shows {
+            let mut repos = demo::repos();
+            if let Some(name) = show {
+                demo::show(&mut repos, name).unwrap();
+            }
+            let mut window = Running::new(true, true, Session::demo(repos));
+            for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+                window.frame(after, Vec::new());
+            }
+            assert!(!window.repaint, "{} at rest asks for frames", show.unwrap_or("the table"));
+        }
+        // A page the sidebar chooses besides Repositories: the placeholder.
+        let (mut window, _) = at_rest(true, true);
+        let docker = shell::page_rows(window.layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
+        window.click(docker.center(), 0.01);
+        for after in [0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert_eq!(window.pages.page, Page::Docker);
+        assert!(!window.repaint, "the placeholder at rest asks for frames");
     }
 
     #[test]

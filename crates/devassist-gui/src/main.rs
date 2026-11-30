@@ -12,9 +12,10 @@
 
 use std::process::ExitCode;
 
-use devassist_gui::{app, assets, launch, logger};
+use devassist_gui::{app, assets, bench, launch, logger};
 
 fn main() -> ExitCode {
+    bench::mark_start();
     logger::install();
     let launch = match launch::parse(std::env::args().skip(1)) {
         Ok(launch) => launch,

@@ -494,6 +494,8 @@ pub struct Baker {
     counts: (usize, usize),
     /// Whether the log has been told that a frosted want was left out.
     told_frosted: bool,
+    /// How long the last frame's bake took, when it made a picture.
+    baked: Option<Duration>,
 }
 
 impl Baker {
@@ -519,6 +521,7 @@ impl Baker {
             log::warn!("the pane {} is frosted, which is drawn from its sheet, not baked; it is left out", want.id);
         }
         self.frame += 1;
+        self.baked = None;
         let resized = self.settled.as_ref().is_some_and(|settled| !same_size(settled.scene.size, scene.size));
         if resized {
             let since = match self.resizing {
@@ -548,6 +551,23 @@ impl Baker {
     #[must_use]
     pub fn counts(&self) -> (usize, usize) {
         self.counts
+    }
+
+    /// Forgets the pictures of the menus' and dialogs' panes, so the next frame that wants one bakes it again: for
+    /// measuring the frame an overlay opens in as it is the first time.
+    #[cfg(test)]
+    pub(crate) fn forget_overlays(&mut self) {
+        let keys: Vec<PaneKey> = self.by_id.iter().filter(|(id, _)| crate::overlay::is_overlay_pane(id)).map(|(_, key)| *key).collect();
+        for key in keys {
+            self.panes.remove(&key);
+        }
+        self.by_id.retain(|id, _| !crate::overlay::is_overlay_pane(id));
+    }
+
+    /// How long the last [`Baker::frame`] took to make its pictures; `None` when it made none.
+    #[must_use]
+    pub fn baked(&self) -> Option<Duration> {
+        self.baked
     }
 
     /// Whether a bake is waiting for the size to settle (the shell asks for another frame then).
@@ -613,6 +633,7 @@ impl Baker {
         if fresh || made > 0 {
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|data| data.insert_temp(baked_id(), pass));
+            self.baked = Some(start.elapsed());
             log::info!("baked {made} panes in {} ms", start.elapsed().as_millis());
         }
     }

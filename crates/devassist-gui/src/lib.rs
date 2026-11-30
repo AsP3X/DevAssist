@@ -4,6 +4,7 @@
 pub mod app;
 pub mod assets;
 pub mod baker;
+pub mod bench;
 pub mod columns;
 pub mod demo;
 pub mod demo_play;
@@ -27,5 +28,7 @@ pub mod widgets;
 
 #[cfg(test)]
 mod contrast;
+#[cfg(test)]
+mod perf;
 #[cfg(test)]
 mod picture;

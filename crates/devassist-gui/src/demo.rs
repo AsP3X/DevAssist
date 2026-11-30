@@ -55,6 +55,27 @@ struct Entry {
 }
 
 impl Entry {
+    /// The same entry.
+    #[cfg(test)]
+    fn copy(&self) -> Entry {
+        Entry { ..*self }
+    }
+
+    /// This entry with the state of `like`: its counts, changes, failure, watch and pull requests (not its ticks).
+    #[cfg(test)]
+    fn like(self, like: &Entry) -> Entry {
+        Entry {
+            ahead: like.ahead,
+            behind: like.behind,
+            dirty: like.dirty,
+            fresh: like.fresh,
+            error: like.error,
+            watched: like.watched,
+            pulls: like.pulls,
+            ..self
+        }
+    }
+
     const fn new(name: &'static str, group: &'static str, path: &'static str, branch: &'static str) -> Entry {
         Entry {
             name,
@@ -121,8 +142,13 @@ fn local(entry: &Entry) -> LocalRepo {
 /// there: the demo's [`repos`] hold all work, and a held core writes no settings. Reads nothing.
 #[must_use]
 pub fn settings() -> Settings {
+    settings_of(&ENTRIES)
+}
+
+/// The demo's settings for the repositories `entries`: [`settings`] with their checkouts.
+fn settings_of(entries: &[Entry]) -> Settings {
     // The core keeps a watched repository only while it is among the checkouts, also when it saves a fold.
-    let checkouts = ENTRIES.iter().map(|entry| PathBuf::from(entry.path)).collect();
+    let checkouts = entries.iter().map(|entry| PathBuf::from(entry.path)).collect();
     Settings::for_folder(checkouts, std::env::temp_dir().join(SETTINGS_FOLDER).join(SETTINGS_FILE))
 }
 
@@ -131,11 +157,16 @@ pub fn settings() -> Settings {
 /// them, nothing is run, fetched, pulled, opened or written, and the status line says so.
 #[must_use]
 pub fn repos() -> Repos {
-    let mut repos = Repos::offline(settings());
+    story(&ENTRIES)
+}
+
+/// The demo's repositories made of `entries`, as [`repos`] makes the drawing's twelve.
+fn story(entries: &[Entry]) -> Repos {
+    let mut repos = Repos::offline(settings_of(entries));
     repos.hold_work();
     // The core keeps pull request counts under the owner and the repository, in lower case.
     let mut pulls = HashMap::new();
-    for entry in &ENTRIES {
+    for entry in entries {
         let row = local(entry);
         if let Some((open, merged, closed, new, changed)) = entry.pulls {
             pulls.insert(format!("{OWNER}/{}", entry.name).to_lowercase(), PullCounts { open, merged, closed });
@@ -226,6 +257,45 @@ fn fork_info(&(owner, _, branches, pulls, ahead, date, state): &DemoFork, name: 
         folder: state == ForkState::Changes,
         gone: state == ForkState::Gone,
     }
+}
+
+/// The groups the made-up repositories of [`many`] are spread over, the last being no group.
+#[cfg(test)]
+const MANY_GROUPS: [&str; 5] = ["home", "Work", "Tools", "Clients", ""];
+
+/// `count` repositories (at least the drawing's twelve) for measuring the window with many: the drawing's twelve, then
+/// made-up ones in a few groups, each like one of the twelve under a name of its own, made as [`repos`] makes the
+/// drawing's (the same path, its forks of api held). Test-only: their names and paths live as long as the test run.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn many(count: usize) -> Repos {
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let made = (ENTRIES.len()..count).map(|index| {
+        let like = &ENTRIES[index % ENTRIES.len()];
+        let group = MANY_GROUPS[index % MANY_GROUPS.len()];
+        let name = leak(format!("{}-{index}", like.name));
+        let path = leak(format!(r"D:\code\{}\{name}", if group.is_empty() { "misc" } else { group }));
+        Entry::new(name, group, path, like.branch).like(like)
+    });
+    let entries: Vec<Entry> = ENTRIES.iter().map(Entry::copy).chain(made).collect();
+    story(&entries)
+}
+
+/// The demo's `repos` with `count` made-up forks of api held in place of the drawing's thirteen, each like one of
+/// them under an owner of its own: for measuring the forks screen with many.
+#[cfg(test)]
+pub(crate) fn with_forks(repos: &mut Repos, count: usize) {
+    let forks = (0..count)
+        .map(|index| {
+            let like = &FORKS[index % FORKS.len()];
+            let mut fork = fork_info(like, like.1);
+            if index >= FORKS.len() {
+                fork.owner = format!("{}-{index}", like.0);
+            }
+            fork
+        })
+        .collect();
+    repos.hold_forks(FORKS_OF, ForkList { forks, ..self::forks() });
 }
 
 /// How many forks the demo makes up for a repository whose forks a played run clones (`demo_play`).

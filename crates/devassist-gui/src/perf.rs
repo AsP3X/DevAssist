@@ -1,0 +1,460 @@
+//! A test-only module: the headless benchmark of the window's frames.
+//!
+//! Each `perf_` test drives the window as the app runs it (`app::tests::Running`: the pages, the dialogs and a baker
+//! of their own, motion on, on a clock moved by hand, one frame every sixtieth of a second) through one scenario, with
+//! the demo's twelve repositories and again with 200 and 2,000 made-up ones (`demo::many`), and prints one row per
+//! kind of frame: how many frames, and the median, the 95th percentile and the worst of each frame's CPU work (its
+//! egui pass, the bake in it included, and the tessellation of its shapes, as eframe does after it), in microseconds;
+//! the tessellation's median apart; and, for the frames that baked glass, how many and the bake's median.
+//!
+//! Allocations are not counted: a counting allocator needs `unsafe impl GlobalAlloc`, and the crate forbids `unsafe`.
+//!
+//! They are ignored by a plain `cargo test`; run them in release, one at a time:
+//! `cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1`.
+
+use std::time::Duration;
+
+use devassist_core::repos::state::Repos;
+use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
+
+use crate::app::tests::{Running, Took, clicked};
+use crate::session::Session;
+use crate::{baker, demo, overlay, table, theme};
+
+/// The time between two frames: a display at 60 frames a second.
+const STEP: f64 = 1.0 / 60.0;
+/// Frames drawn before a scenario is measured.
+const WARM: usize = 30;
+/// Frames measured in a scenario that repeats one kind of frame.
+const FRAMES: usize = 240;
+/// Times a scenario that has a frame of its own once per round (an overlay opening, a swap) is done.
+const ROUNDS: usize = 200;
+/// The most frames a movement may take before a round gives up waiting for it to end.
+const MOST_FRAMES: usize = 240;
+/// How many repositories each scenario is measured with: the demo's, and two made-up lists.
+const SIZES: [usize; 3] = [12, 200, 2_000];
+/// How many forks the forks screen is measured with: the demo's and a made-up list.
+const FORK_SIZES: [usize; 2] = [13, 500];
+
+/// The frames of one kind seen in a scenario, as they are printed.
+struct Rows(Vec<(String, Vec<Took>)>);
+
+impl Rows {
+    fn new() -> Rows {
+        Rows(Vec::new())
+    }
+
+    /// Adds `took` to the row `name`, made at its first frame.
+    fn add(&mut self, name: &str, took: Took) {
+        match self.0.iter_mut().find(|(row, _)| row == name) {
+            Some((_, frames)) => frames.push(took),
+            None => self.0.push((name.to_owned(), vec![took])),
+        }
+    }
+
+    /// Prints every row.
+    fn print(&self) {
+        for (name, frames) in &self.0 {
+            println!("{}", line(name, frames));
+        }
+    }
+}
+
+/// `count` as a length, for counts of frames and rounds (at most a few thousand).
+fn float(count: usize) -> f32 {
+    u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
+}
+
+/// Opens one dialog in a window, its frames added to the rows under a name.
+type Opener = Box<dyn Fn(&mut Running, &mut Rows, &str)>;
+
+/// Microseconds of `duration`.
+fn micros(duration: Duration) -> u128 {
+    duration.as_micros()
+}
+
+/// The median, the 95th percentile and the worst of `values`, which must not be empty.
+fn spread(mut values: Vec<Duration>) -> (Duration, Duration, Duration) {
+    values.sort_unstable();
+    let at = |share: usize| values[(values.len() * share / 100).min(values.len() - 1)];
+    (at(50), at(95), values[values.len() - 1])
+}
+
+/// One printed row: `name`, the frames, and their CPU work's median, 95th percentile and worst, the tessellation's
+/// median, and the bakes and their median.
+fn line(name: &str, frames: &[Took]) -> String {
+    let (median, p95, worst) = spread(frames.iter().map(|took| took.pass + took.tessellate).collect());
+    let (tess, ..) = spread(frames.iter().map(|took| took.tessellate).collect());
+    let bake_times: Vec<Duration> = frames.iter().filter(|took| took.baked).map(|took| took.bake).collect();
+    let bakes = if bake_times.is_empty() { "-".to_owned() } else { format!("{} x {}", bake_times.len(), micros(spread(bake_times).0)) };
+    format!(
+        "| {name:<58} | {:>5} | {:>7} | {:>7} | {:>7} | {:>6} | {bakes:>12} |",
+        frames.len(),
+        micros(median),
+        micros(p95),
+        micros(worst),
+        micros(tess)
+    )
+}
+
+/// The table's head.
+fn head(title: &str) {
+    let gpu = if devassist_glass::gpu::install_own_device() { "glass on the GPU" } else { "no GPU: glass drawn frosted" };
+    println!("\n{title} ({gpu}; microseconds of CPU work per frame)\n");
+    println!("| {:<58} | {:>5} | {:>7} | {:>7} | {:>7} | {:>6} | {:>12} |", "scenario", "n", "median", "p95", "worst", "tess", "bakes x med");
+    println!("|{:-<60}|{:->7}|{:->9}|{:->9}|{:->9}|{:->8}|{:->14}|", "", "", "", "", "", "", "");
+}
+
+/// A window of the demo's pages over `repos`, motion on, the sidebar shown, drawn until it is at rest, then measured.
+fn window(repos: Repos) -> Running {
+    window_of(Session::demo(repos))
+}
+
+/// A window of `session`'s pages, motion on, the sidebar shown, drawn until it is at rest, then measured.
+fn window_of(session: Session) -> Running {
+    let mut window = Running::new(true, true, session);
+    for _ in 0..WARM {
+        window.frame(STEP, Vec::new());
+    }
+    window.measure = true;
+    window
+}
+
+/// One frame of `window`, `STEP` after the last, with `events`; how long it took.
+fn frame(window: &mut Running, events: Vec<Event>) -> Took {
+    // The app's `logic` first: the session's tick, which takes in what the core's workers sent.
+    let start = std::time::Instant::now();
+    window.session.tick_at(Duration::from_secs_f64(window.time + STEP));
+    let tick = start.elapsed();
+    window.frame(STEP, events);
+    Took { pass: window.took.pass + tick, ..window.took }
+}
+
+/// Frames of `window` with no input until no movement asks for another, at most [`MOST_FRAMES`]; each added to
+/// `rows` as `baking` when it baked glass and as `moving` otherwise.
+fn until_rest(window: &mut Running, rows: &mut Rows, (baking, moving): (&str, &str)) {
+    for _ in 0..MOST_FRAMES {
+        let took = frame(window, Vec::new());
+        rows.add(if took.baked { baking } else { moving }, took);
+        if !window.repaint {
+            return;
+        }
+    }
+    println!("  ({moving}: still moving after {MOST_FRAMES} frames)");
+}
+
+/// The press of `key`, and its letting go.
+fn key(key: Key, pressed: bool, repeat: bool) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE }
+}
+
+/// `text` typed.
+fn typed(text: &str) -> Event {
+    Event::Text(text.to_owned())
+}
+
+/// A key pressed in one frame and let go in the next, each measured as `name`.
+fn tap(window: &mut Running, rows: &mut Rows, name: &str, pressed: Key) {
+    let took = frame(window, vec![key(pressed, true, false)]);
+    rows.add(name, took);
+    let took = frame(window, vec![key(pressed, false, false)]);
+    rows.add(name, took);
+}
+
+/// The table's room for its lines in `window`.
+fn body(window: &Running) -> Rect {
+    table::body_rect(window.layout().panel)
+}
+
+/// The scenario `name` with `count` repositories.
+fn named(name: &str, count: usize) -> String {
+    format!("{name}, {count} repos")
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_table() {
+    head("The table");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        // At rest: a frame asked for, with nothing changed.
+        let mut window = window(demo::many(count));
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("table at rest", count), took);
+        }
+        // The same with motion off, which keeps no picture of the page for a swap.
+        let mut still = Running::new(false, true, Session::demo(demo::many(count)));
+        for _ in 0..WARM {
+            still.frame(STEP, Vec::new());
+        }
+        still.measure = true;
+        for _ in 0..FRAMES {
+            let took = frame(&mut still, Vec::new());
+            rows.add(&named("table at rest, motion off", count), took);
+        }
+        // The pointer over the rows, a little further each frame, so the hovered row changes every other frame.
+        let room = body(&window);
+        for index in 0..FRAMES {
+            let y = room.top() + 4.0 + (float(index) * theme::ROW_HEIGHT / 2.0) % (room.height() - 8.0);
+            let took = frame(&mut window, vec![Event::PointerMoved(pos2(room.center().x, y))]);
+            rows.add(&named("pointer moving over rows", count), took);
+        }
+        // The wheel over the table, down then up.
+        for index in 0..FRAMES {
+            let down = (index / 60) % 2 == 0;
+            let at = Event::PointerMoved(room.center());
+            let took = frame(&mut window, vec![at, crate::dialogs::testing::wheel(if down { -40.0 } else { 40.0 })]);
+            rows.add(&named("scrolling the table", count), took);
+        }
+        // The highlight moving with a held key, down then up.
+        window.session.repos_mut().unwrap().pick("dotfiles");
+        for index in 0..FRAMES {
+            let down = (index / 30) % 2 == 0;
+            let took = frame(&mut window, vec![key(if down { Key::ArrowDown } else { Key::ArrowUp }, true, true)]);
+            rows.add(&named("highlight moving with a held key", count), took);
+        }
+        frame(&mut window, vec![key(Key::ArrowUp, false, false)]);
+        // Sorting by each key in turn, at every frame.
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, vec![typed("s")]);
+            rows.add(&named("sorting (each frame changes the sort)", count), took);
+        }
+        // Folding and unfolding a group: the frame it changes, and the frames of its glide.
+        for round in 0..ROUNDS / 4 {
+            let _ = round;
+            window.session.repos_mut().unwrap().toggle_group("Work");
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("fold or unfold: its frame", count), took);
+            until_rest(&mut window, &mut rows, (&named("fold: frame that bakes", count), &named("fold or unfold: the glide's frames", count)));
+        }
+        // Typing into the filter: the frame the filter changes, and the five after.
+        frame(&mut window, vec![typed("/")]);
+        for round in 0..ROUNDS / 2 {
+            let change = if round % 2 == 0 { vec![typed("e")] } else { vec![key(Key::Backspace, true, false), key(Key::Backspace, false, false)] };
+            let took = frame(&mut window, change);
+            rows.add(&named("filter: the frame a letter changes it", count), took);
+            for _ in 0..5 {
+                let took = frame(&mut window, Vec::new());
+                rows.add(&named("filter: the frames after", count), took);
+            }
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_overlays() {
+    head("Menus and dialogs (each opening bakes its pane anew, as the first time it opens)");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = window(demo::many(count));
+        // The row's menu, opened by Enter on api's row and closed by Esc.
+        for _ in 0..ROUNDS {
+            window.baker.forget_overlays();
+            window.session.repos_mut().unwrap().pick("api");
+            tap(&mut window, &mut rows, &named("menu: the frames of its key", count), Key::Enter);
+            until_rest(&mut window, &mut rows, (&named("menu opening: the frame that bakes", count), &named("menu opening: its spring", count)));
+            tap(&mut window, &mut rows, &named("menu: the frames of Esc", count), Key::Escape);
+            until_rest(&mut window, &mut rows, (&named("menu closing: frame that bakes", count), &named("menu closing", count)));
+        }
+        // The dialogs: Remove (Delete on api's row), Add (a), the progress of a run; each closed by Esc.
+        let dialogs: [(&str, Opener); 3] = [
+            (
+                "Remove",
+                Box::new(|window: &mut Running, rows: &mut Rows, name: &str| {
+                    window.session.repos_mut().unwrap().pick("api");
+                    tap(window, rows, name, Key::Delete);
+                }),
+            ),
+            (
+                "Add",
+                Box::new(|window: &mut Running, rows: &mut Rows, name: &str| {
+                    let took = frame(window, vec![typed("a")]);
+                    rows.add(name, took);
+                }),
+            ),
+            (
+                "progress",
+                Box::new(|window: &mut Running, rows: &mut Rows, name: &str| {
+                    demo::show(window.session.repos_mut().unwrap(), "progress").unwrap();
+                    let took = frame(window, Vec::new());
+                    rows.add(name, took);
+                }),
+            ),
+        ];
+        for (dialog, open) in &dialogs {
+            for _ in 0..ROUNDS {
+                window.baker.forget_overlays();
+                open(&mut window, &mut rows, &named(&format!("{dialog} dialog: the frame asked to open it"), count));
+                until_rest(
+                    &mut window,
+                    &mut rows,
+                    (
+                        &named(&format!("{dialog} dialog opening: the frame that bakes"), count),
+                        &named(&format!("{dialog} dialog opening: its spring"), count),
+                    ),
+                );
+                tap(&mut window, &mut rows, &named(&format!("{dialog} dialog: the frames of Esc"), count), Key::Escape);
+                until_rest(
+                    &mut window,
+                    &mut rows,
+                    (&named(&format!("{dialog} closing: frame that bakes"), count), &named(&format!("{dialog} dialog closing"), count)),
+                );
+                if overlay::is_open(&window.ctx) {
+                    println!("  ({dialog} did not close)");
+                    break;
+                }
+            }
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_swap_and_forks() {
+    head("The swap to the forks and back, and the forks screen");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = window(demo::many(count));
+        for _ in 0..ROUNDS / 2 {
+            demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("swap to the forks: its first frame", count), took);
+            until_rest(
+                &mut window,
+                &mut rows,
+                (&named("swap to the forks: frame that bakes", count), &named("swap to the forks: its frames", count)),
+            );
+            let back = window.layout().toggle.center();
+            for events in clicked(back) {
+                let took = frame(&mut window, events);
+                rows.add(&named("swap back: the frames of the click", count), took);
+            }
+            until_rest(&mut window, &mut rows, (&named("swap back: frame that bakes", count), &named("swap back: its frames", count)));
+        }
+        rows.print();
+    }
+    for forks in FORK_SIZES {
+        let mut rows = Rows::new();
+        let mut repos = demo::repos();
+        demo::with_forks(&mut repos, forks);
+        demo::show(&mut repos, "forks").unwrap();
+        let mut window = window(repos);
+        let name = |what: &str| format!("{what}, {forks} forks");
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&name("forks at rest"), took);
+        }
+        let room = window.layout().panel;
+        for index in 0..FRAMES {
+            let y = room.top() + 60.0 + (float(index) * theme::ROW_HEIGHT / 2.0) % (room.height() - 80.0);
+            let took = frame(&mut window, vec![Event::PointerMoved(pos2(room.center().x, y))]);
+            rows.add(&name("pointer moving over forks"), took);
+        }
+        for index in 0..FRAMES {
+            let down = (index / 60) % 2 == 0;
+            let took = frame(&mut window, vec![Event::PointerMoved(room.center()), crate::dialogs::testing::wheel(if down { -40.0 } else { 40.0 })]);
+            rows.add(&name("scrolling the forks"), took);
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_played_run() {
+    head("A played update in the demo (Update all), its frames while the progress dialog fills");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = window_of(Session::playing_demo(demo::many(count)));
+        let mut runs = 0;
+        while rows.0.first().is_none_or(|(_, frames)| frames.len() < FRAMES) && runs < 20 {
+            runs += 1;
+            let took = frame(&mut window, vec![typed("U")]);
+            rows.add(&named("played run: its frames", count), took);
+            for _ in 0..FRAMES * 4 {
+                let took = frame(&mut window, Vec::new());
+                rows.add(&named("played run: its frames", count), took);
+                if !window.session.playing() && !window.repaint {
+                    break;
+                }
+            }
+            // Its dialog, still open at the end, is closed.
+            tap(&mut window, &mut rows, &named("played run: closing its dialog", count), Key::Escape);
+            until_rest(&mut window, &mut rows, (&named("played run: frame that bakes", count), &named("played run: closing its dialog", count)));
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_parts() {
+    head("Parts of a table frame, alone (the core's list, the table's lines, the status)");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut repos = demo::many(count);
+        for sorted in [false, true] {
+            if sorted {
+                repos.toggle_sort();
+            }
+            let how = if sorted { "attention first" } else { "by name" };
+            for _ in 0..FRAMES {
+                let start = std::time::Instant::now();
+                std::hint::black_box(repos.rows());
+                rows.add(&named(&format!("the core's rows(), {how}"), count), Took { pass: start.elapsed(), ..Took::default() });
+                let start = std::time::Instant::now();
+                std::hint::black_box(crate::repos_view::lines(&repos));
+                rows.add(&named(&format!("repos_view::lines, {how}"), count), Took { pass: start.elapsed(), ..Took::default() });
+                let start = std::time::Instant::now();
+                std::hint::black_box(crate::repos_view::status(&repos));
+                rows.add(&named("repos_view::status", count), Took { pass: start.elapsed(), ..Took::default() });
+            }
+        }
+        rows.print();
+    }
+}
+
+/// The sizes of panes whose bake is measured alone: a menu, a small dialog, a large dialog, a toolbar capsule.
+const PANES: [(&str, f32, f32); 4] =
+    [("a menu", 240.0, 330.0), ("a small dialog", 480.0, 260.0), ("a large dialog", 640.0, 560.0), ("a capsule", 120.0, 36.0)];
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_bake() {
+    head("The bake: the window's first frame (wallpaper, sheets and every pane), and one pane alone by size");
+    let mut rows = Rows::new();
+    for _ in 0..ROUNDS / 4 {
+        let mut window = Running::new(true, true, Session::demo(demo::repos()));
+        window.measure = true;
+        let took = frame(&mut window, Vec::new());
+        rows.add("the window's first frame (everything baked)", took);
+    }
+    let window = Running::new(true, true, Session::demo(demo::repos()));
+    let scene = baker::Scene { size: [1440.0, 900.0], pixels_per_point: 1.0, mode: theme::Mode::Light, backdrop: "lake".to_owned(), blur: true };
+    for (name, w, h) in PANES {
+        let mut baker = baker::Baker::new();
+        let ctx = window.ctx.clone();
+        for index in 0..=ROUNDS {
+            // Each a pixel further right: a picture of its own, so each frame bakes it.
+            let rect = Rect::from_min_size(Pos2::new(300.0 + float(index), 200.0), vec2(w, h));
+            let want = baker::Want { id: overlay::DIALOG, rect, radius: theme::RADIUS_PANE, surface: theme::Surface::Dialog };
+            let mut took = Took::default();
+            let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                let start = std::time::Instant::now();
+                baker.frame(ctx, &scene, std::slice::from_ref(&want), Duration::ZERO);
+                took.bake = start.elapsed();
+            });
+            output.drop_without_applying_deltas();
+            (took.pass, took.baked) = (took.bake, true);
+            // The first frame bakes the wallpaper too.
+            if index > 0 {
+                rows.add(&format!("one pane baked: {name} ({w} x {h} points)"), took);
+            }
+        }
+    }
+    rows.print();
+}
