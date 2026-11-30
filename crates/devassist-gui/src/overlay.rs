@@ -54,8 +54,8 @@ use egui::{
 use crate::baker::{self, Drawn, Want};
 use crate::motion::{self, Ease, ease};
 use crate::theme::{
-    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_CLOSE_SCALE, DIALOG_MARGIN, DIALOG_OVERSHOOT, DIALOG_OPEN_SCALE, DIALOG_RADIUS, MENU_CLOSE_SCALE, MENU_GAP, MENU_OPEN_SCALE,
-    MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_FADE_SHARE, OPEN_OVERSHOOT, Palette, SUBMENU_GAP, Surface,
+    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_CLOSE_SCALE, DIALOG_MARGIN, DIALOG_OPEN_SCALE, DIALOG_OVERSHOOT, DIALOG_RADIUS, MENU_CLOSE_SCALE, MENU_GAP,
+    MENU_OPEN_SCALE, MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_FADE_SHARE, OPEN_OVERSHOOT, Palette, SUBMENU_GAP, Surface,
 };
 
 /// The glass pane of a dialog.
@@ -1346,7 +1346,9 @@ mod tests {
     #[test]
     fn a_part_springs_from_its_opening_scale_past_its_size_to_exactly_whole_and_is_solid_halfway() {
         let at = pos2(10.0, 20.0);
-        for (morph, start, tension) in [(Morph::Menu, theme::MENU_OPEN_SCALE, theme::OPEN_OVERSHOOT), (Morph::Dialog, theme::DIALOG_OPEN_SCALE, theme::DIALOG_OVERSHOOT)] {
+        for (morph, start, tension) in
+            [(Morph::Menu, theme::MENU_OPEN_SCALE, theme::OPEN_OVERSHOOT), (Morph::Dialog, theme::DIALOG_OPEN_SCALE, theme::DIALOG_OVERSHOOT)]
+        {
             assert_eq!(morph.open_scale().to_bits(), start.to_bits());
             assert_eq!(morph.tension().to_bits(), tension.to_bits());
             // At 0: nothing of it, at its opening scale, about its anchor.

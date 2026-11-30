@@ -26,7 +26,7 @@ use std::sync::Arc;
 use egui::mutex::Mutex;
 use egui::{Color32, Context, Id, Rgba};
 
-use crate::theme::{MOTION_SAME, MOTION_SAME_SHARE, OPEN_OVERSHOOT};
+use crate::theme::{MOTION_SAME, MOTION_SAME_SHARE};
 
 /// How a movement is spread over its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub fn ease(ease: Ease, t: f32) -> f32 {
 
 /// A spring (back-out) of `tension`: the share of a movement made once `t` of its time has passed (`t` from 0 to 1,
 /// clamped), fast at first, past its end once by a little (the more the tension, the further: about 4% at
-/// [`OPEN_OVERSHOOT`]) and back, settling exactly on 1 at 1: for a menu or a dialog that springs open.
+/// [`crate::theme::OPEN_OVERSHOOT`]) and back, settling exactly on 1 at 1: for a menu or a dialog that springs open.
 #[must_use]
 pub fn spring(tension: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn the_spring_starts_at_0_rises_to_one_peak_above_1_and_settles_exactly_on_1() {
-        for (c, least, most) in [(OPEN_OVERSHOOT, 1.03, 1.05), (crate::theme::DIALOG_OVERSHOOT, 1.13, 1.15)] {
+        for (c, least, most) in [(crate::theme::OPEN_OVERSHOOT, 1.03, 1.05), (crate::theme::DIALOG_OVERSHOOT, 1.13, 1.15)] {
             assert_eq!(spring(c, 0.0).to_bits(), 0.0f32.to_bits());
             assert_eq!(spring(c, 1.0).to_bits(), 1.0f32.to_bits());
             assert_eq!(spring(c, 2.0).to_bits(), 1.0f32.to_bits());

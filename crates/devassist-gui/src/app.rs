@@ -923,7 +923,8 @@ mod tests {
         let repos = window.session.repos_mut().unwrap();
         repos.clear_marks();
         repos.pick(demo::FORKS_OF);
-        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         window.frame(0.01, vec![enter(true)]);
         window.frame(0.02, vec![enter(false)]);
         // Its first frame baked its glass; its opening runs from the next.

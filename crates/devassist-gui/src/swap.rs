@@ -274,7 +274,10 @@ mod tests {
         // A page that goes while it still came: from how it was painted.
         let last = Arrival { opacity: 0.5, offset: vec2(8.0, 0.0) };
         assert_eq!(leaving(last, Way::Back.away(), 0.0), last);
-        assert!(near(leaving(last, Way::Back.away(), PAGE_OUT_SHARE / 2.0), Arrival { opacity: 0.4375, offset: vec2(8.0 + 32.0 * ease(Ease::In, PAGE_OUT_SHARE / 2.0), 0.0) }));
+        assert!(near(
+            leaving(last, Way::Back.away(), PAGE_OUT_SHARE / 2.0),
+            Arrival { opacity: 0.4375, offset: vec2(8.0 + 32.0 * ease(Ease::In, PAGE_OUT_SHARE / 2.0), 0.0) }
+        ));
         assert!(near(leaving(last, Way::Back.away(), 1.0), Arrival { opacity: 0.0, offset: vec2(40.0, 0.0) }));
     }
 
@@ -294,7 +297,8 @@ mod tests {
 
     /// Runs one pass of `ctx` at egui's clock `time` and gives back the shapes painted on the background layer.
     fn painted(ctx: &Context, time: f64, mut pass: impl FnMut(&Context)) -> Vec<ClippedShape> {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), ..Default::default() };
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), ..Default::default() };
         let output = ctx.run_ui(input, |ui| pass(ui.ctx()));
         let shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
