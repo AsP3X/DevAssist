@@ -17,7 +17,7 @@ use crate::baker::Sheet;
 use crate::columns::{self, Columns, Span};
 use crate::frost;
 use crate::motion::{self, Ease};
-use crate::repos_view::{Changes, GroupLine, Line, Origin, Pulls, RepoLine, Tone};
+use crate::repos_view::{Changes, GroupLine, Line, Lines, Origin, Outline, Pulls, RepoLine, Tone};
 use crate::theme::{
     self, CELL_ICON_GAP, DOTS_HEIGHT, DOTS_RADIUS, GROUP_FILL_OPACITY, GROUP_HEIGHT, GROUP_ROW_GAP, HAIRLINE, HEAD_FILL_OPACITY, HEAD_HEIGHT,
     HOVER_OPACITY, ICON, ICON_SMALL, LINE_OPACITY, MOTION_GLIDE, Mode, NAME_ICON_GAP, PROGRESS_HEIGHT, PROGRESS_LEAST, PROGRESS_TRACK_OPACITY,
@@ -126,10 +126,20 @@ pub fn in_view(heights: &[f32], scroll: f32, room: f32) -> (usize, usize, f32) {
 ///
 /// `sheet` is the baker's frosted sheet for the panel, `scroll` how far the lines are moved up: the wheel over the
 /// table changes it, and it is held to the content at every frame, also when the lines got fewer. `menu` is the key
-/// of the row whose menu is open: its "…" has the selection's fill.
+/// of the row whose menu is open: its "…" has the selection's fill. Every line is read in outline; a whole line is
+/// asked of `lines` only for the rows in view.
 #[expect(clippy::too_many_arguments, reason = "the table's one entry: what it draws, on what, and the row whose menu is open")]
-pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Palette, mode: Mode, scroll: &mut f32, menu: Option<&str>) -> Did {
-    let heights: Vec<f32> = lines.iter().map(height).collect();
+pub fn show<L: Lines + ?Sized>(
+    ui: &mut Ui,
+    rect: Rect,
+    lines: &L,
+    sheet: &Sheet,
+    palette: Palette,
+    mode: Mode,
+    scroll: &mut f32,
+    menu: Option<&str>,
+) -> Did {
+    let heights = heights(lines);
     let body = body_rect(rect);
     if ui.rect_contains_pointer(rect) {
         *scroll -= ui.input(|input| input.smooth_scroll_delta().y);
@@ -153,18 +163,20 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
     ui.set_clip_rect(body.intersect(outer_clip));
     let ctx = ui.ctx().clone();
     let rows = placed(body, &heights, *scroll);
-    let keys: Vec<Id> = lines.iter().map(line_key).collect();
+    let keys: Vec<Id> = (0..lines.count()).map(|index| line_key(lines.outline(index))).collect();
     let moves = Folds::moves(&ctx, ui.scope_id().with("table-folds"), lines, (&keys, &heights), (body, *scroll), &rows);
     // While rows are on their way after a fold the highlight does not glide: its bar is its row's own fill, which goes
     // with the row.
     let bar = Highlight { id: ui.scope_id().with("table-highlight"), list: Id::unique("table-lines"), colour: palette.selection };
     let folding = moves.iter().any(|arrival| !arrival.whole());
-    let gliding = !folding && bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, lines.iter().position(line_chosen));
+    let chosen = (0..lines.count()).position(|index| lines.outline(index).chosen());
+    let gliding = !folding && bar.glides(ui.painter(), (rect, body, *scroll), (&heights, &rows), &keys, chosen);
     let mut widths = Widths::kept(&ctx, ui.scope_id().with("table-bar-widths"));
     let layer = ui.layer_id();
     for ((index, row), arrival) in rows.into_iter().zip(moves) {
         widgets::arriving(&ctx, layer, arrival, &[], || {
-            if let Some(clicked) = draw_line(ui, (index, row), (lines, body, rect), &columns, (palette, mode), (gliding, menu), &mut widths) {
+            let (line, under_line) = (lines.line(index), index + 1 < lines.count());
+            if let Some(clicked) = draw_line(ui, row, (&line, under_line, body, rect), &columns, (palette, mode), (gliding, menu), &mut widths) {
                 did = clicked;
             }
         });
@@ -174,13 +186,13 @@ pub fn show(ui: &mut Ui, rect: Rect, lines: &[Line], sheet: &Sheet, palette: Pal
     did
 }
 
-/// Draws the line `index` of `lines` in the row at `row` of the table at `rect` whose lines have the room `body`, and
-/// says what was clicked on it. `gliding` is whether the highlight glides (its bar painted by itself), `menu` the key of
-/// the row whose menu is open.
+/// Draws `line` in the row at `row` of the table at `rect` whose lines have the room `body` (`under_line` when another
+/// line follows it), and says what was clicked on it. `gliding` is whether the highlight glides (its bar painted by
+/// itself), `menu` the key of the row whose menu is open.
 fn draw_line(
     ui: &mut Ui,
-    (index, row): (usize, Rect),
-    (lines, body, rect): (&[Line], Rect, Rect),
+    row: Rect,
+    (line, under_line, body, rect): (&Line, bool, Rect, Rect),
     columns: &Columns,
     (palette, mode): (Palette, Mode),
     (gliding, menu): (bool, Option<&str>),
@@ -189,10 +201,10 @@ fn draw_line(
     let ctx = ui.ctx().clone();
     let mut did = None;
     let shown = row.intersect(body);
-    let hovered = ui.rect_contains_pointer(shown) && takes_hover(&lines[index]);
+    let hovered = ui.rect_contains_pointer(shown) && takes_hover(line.outline());
     // A line's tints are named by its key, so they stay with it as the lines are filtered, sorted or folded.
-    let fill = |id: Id| Fill { row, shown, panel: rect, under_line: index + 1 < lines.len(), hover: hover_tint(&ctx, id, hovered, palette) };
-    match &lines[index] {
+    let fill = |id: Id| Fill { row, shown, panel: rect, under_line, hover: hover_tint(&ctx, id, hovered, palette) };
+    match line {
         Line::Group(group) => {
             let response = ui.interact(shown, ui.scope_id().with(("table-group", &group.key)), Sense::CLICK);
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.name));
@@ -270,22 +282,22 @@ impl Folds {
     /// group unfolded, so the pass a filter starts or ends in is no fold, and it stops what was on its way. A fold made
     /// while the table arrives ([`widgets::within_arrival`]) moves nothing of its own either: it comes with the table. Their
     /// places, and where they take a press, are the new ones from the first pass.
-    fn moves(
+    fn moves<L: Lines + ?Sized>(
         ctx: &Context,
         id: Id,
-        lines: &[Line],
+        lines: &L,
         (keys, heights): (&[Id], &[f32]),
         (body, scroll): (Rect, f32),
         placed: &[(usize, Rect)],
     ) -> Vec<widgets::Arrival> {
         let pass = ctx.cumulative_pass_nr();
-        let filtering = lines.iter().any(|line| matches!(line, Line::Group(group) if group.filtered));
+        let outlines = || (0..lines.count()).map(|index| lines.outline(index));
+        let filtering = outlines().any(|line| matches!(line, Outline::Group(group) if group.filtered));
         let kept = ctx.data(|data| data.get_temp::<Folds>(id)).filter(|kept| kept.pass.saturating_add(1) == pass && kept.filtering == filtering);
-        let folded: HashMap<String, bool> = lines
-            .iter()
+        let folded: HashMap<String, bool> = outlines()
             .filter_map(|line| match line {
-                Line::Group(group) => Some((group.key.clone(), group.collapsed)),
-                Line::Repo(_) => None,
+                Outline::Group(group) => Some((group.key.clone(), group.collapsed)),
+                Outline::Repo { .. } => None,
             })
             .collect();
         // A fold made while the table itself arrives (back from the forks) comes in with the table: no row of it starts
@@ -294,15 +306,15 @@ impl Folds {
         let changed = |key: &str| kept.as_ref().and_then(|kept| kept.folded.get(key).copied()).filter(|was| !outer && Some(was) != folded.get(key));
         let any_fold = folded.keys().any(|key| changed(key).is_some());
         // The lines of a group that was folded in the last pass and is not now: they came.
-        let mut came = vec![false; lines.len()];
+        let mut came = vec![false; lines.count()];
         let mut unfolding = false;
-        for (line, came) in lines.iter().zip(&mut came) {
+        for (line, came) in outlines().zip(&mut came) {
             match line {
-                Line::Group(group) => unfolding = changed(&group.key) == Some(true),
-                Line::Repo(_) => *came = unfolding,
+                Outline::Group(group) => unfolding = changed(&group.key) == Some(true),
+                Outline::Repo { .. } => *came = unfolding,
             }
         }
-        let mut tops = Vec::with_capacity(lines.len());
+        let mut tops = Vec::with_capacity(lines.count());
         let mut top = 0.0;
         for (key, height) in keys.iter().zip(heights) {
             tops.push((*key, top));
@@ -414,10 +426,22 @@ fn bar_ids(row: Id) -> [Id; 2] {
 /// The height of a line.
 #[must_use]
 pub fn height(line: &Line) -> f32 {
+    outline_height(line.outline())
+}
+
+/// The height of a line in outline: it follows from its kind.
+#[must_use]
+pub fn outline_height(line: Outline<'_>) -> f32 {
     match line {
-        Line::Group(_) => GROUP_HEIGHT,
-        Line::Repo(_) => ROW_HEIGHT,
+        Outline::Group(_) => GROUP_HEIGHT,
+        Outline::Repo { .. } => ROW_HEIGHT,
     }
+}
+
+/// The heights of `lines`, from the top.
+#[must_use]
+pub fn heights<L: Lines + ?Sized>(lines: &L) -> Vec<f32> {
+    (0..lines.count()).map(|index| outline_height(lines.outline(index))).collect()
 }
 
 /// The head row of the table at `rect`.
@@ -459,12 +483,12 @@ pub(crate) fn held(scroll: f32, content: f32, room: f32) -> f32 {
 
 /// The head's checkbox: on when every repository shown is ticked, off when none is (or none is shown), some
 /// otherwise.
-fn head_tick(lines: &[Line]) -> Tick {
+fn head_tick<L: Lines + ?Sized>(lines: &L) -> Tick {
     let (mut ticked, mut repos) = (0, 0);
-    for line in lines {
-        if let Line::Repo(repo) = line {
+    for index in 0..lines.count() {
+        if let Outline::Repo { ticked: on, .. } = lines.outline(index) {
             repos += 1;
-            ticked += usize::from(repo.ticked);
+            ticked += usize::from(on);
         }
     }
     match ticked {
@@ -509,18 +533,10 @@ fn repo_fill(ctx: &Context, id: Id, repo: &RepoLine, (palette, mode): (Palette, 
 }
 
 /// The key a line's tints and the highlight know it by.
-fn line_key(line: &Line) -> Id {
+fn line_key(line: Outline<'_>) -> Id {
     match line {
-        Line::Group(group) => Id::unique(("table-group", &group.key)),
-        Line::Repo(repo) => Id::unique(("table-row", &repo.key)),
-    }
-}
-
-/// Whether a line is the highlighted one.
-fn line_chosen(line: &Line) -> bool {
-    match line {
-        Line::Group(group) => group.chosen,
-        Line::Repo(repo) => repo.chosen,
+        Outline::Group(group) => Id::unique(("table-group", &group.key)),
+        Outline::Repo { key, .. } => Id::unique(("table-row", key)),
     }
 }
 
@@ -579,10 +595,10 @@ pub(crate) fn hover_tint(ctx: &Context, id: Id, hovered: bool, palette: Palette)
 /// Whether the hover is painted over a line under the pointer: not over a ticked or highlighted row, nor over a
 /// highlighted group's header, whose own fill already marks it (and the hover over it would leave its text too
 /// little contrast).
-fn takes_hover(line: &Line) -> bool {
+fn takes_hover(line: Outline<'_>) -> bool {
     match line {
-        Line::Group(group) => !group.chosen,
-        Line::Repo(repo) => !repo.ticked && !repo.chosen,
+        Outline::Group(group) => !group.chosen,
+        Outline::Repo { ticked, chosen, .. } => !ticked && !chosen,
     }
 }
 
@@ -802,15 +818,16 @@ fn draw_dots(ui: &Ui, dots: Rect, shown: Rect, key: &str, name: &str, open: bool
 /// row takes a press, inside the lines' room. `None` on a group's header, the head, the room under the last line, and
 /// outside the table.
 #[must_use]
-pub fn repo_at(rect: Rect, lines: &[Line], scroll: f32, at: Pos2) -> Option<&str> {
+pub fn repo_at<L: Lines + ?Sized>(rect: Rect, lines: &L, scroll: f32, at: Pos2) -> Option<&str> {
     let body = body_rect(rect);
     if !body.contains(at) {
         return None;
     }
-    let heights: Vec<f32> = lines.iter().map(height).collect();
-    placed(body, &heights, scroll).into_iter().find(|(_, row)| row.intersect(body).contains(at)).and_then(|(index, _)| match &lines[index] {
-        Line::Repo(repo) => Some(repo.key.as_str()),
-        Line::Group(_) => None,
+    placed(body, &heights(lines), scroll).into_iter().find(|(_, row)| row.intersect(body).contains(at)).and_then(|(index, _)| {
+        match lines.outline(index) {
+            Outline::Repo { key, .. } => Some(key),
+            Outline::Group(_) => None,
+        }
     })
 }
 
@@ -819,14 +836,11 @@ pub fn repo_at(rect: Rect, lines: &[Line], scroll: f32, at: Pos2) -> Option<&str
 /// there). A line scrolled out of view gives the nearest edge of the lines' room, with no height, so a menu for it
 /// stands at the table's top or bottom. `None` when no line has the key.
 #[must_use]
-pub fn dots_rect(rect: Rect, lines: &[Line], scroll: f32, key: &str) -> Option<Rect> {
-    let index = lines.iter().position(|line| match line {
-        Line::Group(group) => group.key == key,
-        Line::Repo(repo) => repo.key == key,
-    })?;
+pub fn dots_rect<L: Lines + ?Sized>(rect: Rect, lines: &L, scroll: f32, key: &str) -> Option<Rect> {
+    let index = (0..lines.count()).position(|index| lines.outline(index).key() == key)?;
     let body = body_rect(rect);
-    let top = body.top() + lines[..index].iter().map(height).sum::<f32>() - scroll;
-    let row = Rect::from_min_max(pos2(body.left(), top), pos2(body.right(), top + height(&lines[index])));
+    let top = body.top() + (0..index).map(|above| outline_height(lines.outline(above))).sum::<f32>() - scroll;
+    let row = Rect::from_min_max(pos2(body.left(), top), pos2(body.right(), top + outline_height(lines.outline(index))));
     let dots = cell(row, columns::columns(rect.width()).action);
     let edge = |y: f32| Rect::from_min_max(pos2(dots.left(), y), pos2(dots.right(), y));
     Some(if dots.bottom() <= body.top() {
@@ -1299,7 +1313,7 @@ mod tests {
         };
         assert_eq!(head_tick(&tick_all(true)), Tick::On);
         assert_eq!(head_tick(&tick_all(false)), Tick::Off);
-        assert_eq!(head_tick(&[]), Tick::Off);
+        assert_eq!(head_tick::<[Line]>(&[]), Tick::Off);
     }
 
     #[test]
@@ -1511,12 +1525,12 @@ mod tests {
         };
         let Some(Line::Group(group)) = lines.first().cloned() else { panic!("the demo starts with a header") };
         let repo = |ticked, chosen| Line::Repo(RepoLine { ticked, chosen, ..api.clone() });
-        assert!(takes_hover(&repo(false, false)));
-        assert!(!takes_hover(&repo(true, false)));
-        assert!(!takes_hover(&repo(false, true)));
-        assert!(!takes_hover(&repo(true, true)));
-        assert!(takes_hover(&Line::Group(GroupLine { chosen: false, ..group.clone() })));
-        assert!(!takes_hover(&Line::Group(GroupLine { chosen: true, ..group })));
+        assert!(takes_hover(repo(false, false).outline()));
+        assert!(!takes_hover(repo(true, false).outline()));
+        assert!(!takes_hover(repo(false, true).outline()));
+        assert!(!takes_hover(repo(true, true).outline()));
+        assert!(takes_hover(Line::Group(GroupLine { chosen: false, ..group.clone() }).outline()));
+        assert!(!takes_hover(Line::Group(GroupLine { chosen: true, ..group }).outline()));
     }
 
     #[test]
@@ -1976,5 +1990,41 @@ mod tests {
             }
         }
         assert!(checked > 0, "no bar was seen");
+    }
+
+    /// What one settled frame of the table at `rect` over `lines`, scrolled to `scroll`, paints: each shape as text.
+    fn painted<L: Lines + ?Sized>(lines: &L, scroll: f32) -> (Vec<String>, f32) {
+        let ctx = context();
+        let mut kept = scroll;
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WINDOW[0], WINDOW[1]))), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                show(ui, table_rect(), lines, &sheet(), theme::palette(Mode::Light), Mode::Light, &mut kept, None);
+            });
+            shapes = output.shapes.iter().map(|clipped| format!("{:?} {:?}", clipped.clip_rect, clipped.shape)).collect();
+            output.drop_without_applying_deltas();
+        }
+        (shapes, kept)
+    }
+
+    #[test]
+    fn a_table_drawn_from_the_outline_paints_what_it_paints_from_the_whole_lines_at_any_scroll() {
+        let mut repos = crate::demo::many(2_000);
+        repos.marked.push("web-30".to_owned());
+        repos.pick("api-15");
+        let check = |repos: &devassist_core::repos::state::Repos, what: &str| {
+            let (whole, outlined) = (repos_view::lines(repos), repos_view::outlined(repos));
+            let content: f32 = whole.iter().map(height).sum();
+            for scroll in [0.0, 333.0, content / 2.0, content] {
+                assert_eq!(painted(&outlined, scroll), painted(&whole, scroll), "{what}, scrolled {scroll}");
+            }
+        };
+        check(&repos, "as it opens");
+        repos.toggle_group("Work");
+        repos.toggle_sort();
+        check(&repos, "folded, attention first");
+        crate::demo::show(&mut repos, "progress").unwrap();
+        check(&repos, "a run under way");
     }
 }

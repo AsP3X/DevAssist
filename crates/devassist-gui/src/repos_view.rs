@@ -4,6 +4,7 @@
 //! Every word a row says is chosen here, from the core's own fields and methods; the core's `sync_label` is not
 //! parsed. Reading only: nothing here changes the core's state.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use devassist_core::repos::gitops::LocalRepo;
@@ -164,33 +165,170 @@ pub struct Status {
     pub path: Option<usize>,
 }
 
-/// The table's lines, in the core's order: with groups, each header and the repositories under it that are not
-/// folded away. A selected or ticked folder the core no longer lists is no line, and an empty list is no lines.
+/// A line as the table needs it for every line, the ones out of view too: a group's header whole (there are few), a
+/// repository's key and whether it is the highlighted and a ticked one. Its height follows from its kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outline<'a> {
+    /// The header of a group.
+    Group(&'a GroupLine),
+    /// A repository.
+    Repo {
+        /// The row's key in the core ([`RepoLine::key`]).
+        key: &'a str,
+        /// It is the highlighted row.
+        chosen: bool,
+        /// It is ticked.
+        ticked: bool,
+    },
+}
+
+impl Outline<'_> {
+    /// The line's key in the core.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        match self {
+            Outline::Group(group) => &group.key,
+            Outline::Repo { key, .. } => key,
+        }
+    }
+
+    /// Whether the line is the highlighted one.
+    #[must_use]
+    pub fn chosen(&self) -> bool {
+        match self {
+            Outline::Group(group) => group.chosen,
+            Outline::Repo { chosen, .. } => *chosen,
+        }
+    }
+}
+
+impl Line {
+    /// The line in outline.
+    #[must_use]
+    pub fn outline(&self) -> Outline<'_> {
+        match self {
+            Line::Group(group) => Outline::Group(group),
+            Line::Repo(repo) => Outline::Repo { key: &repo.key, chosen: repo.chosen, ticked: repo.ticked },
+        }
+    }
+}
+
+/// The table's lines as the table reads them: every line in outline, and a whole line only where one is asked for
+/// (the rows the table draws).
+pub trait Lines {
+    /// How many lines there are.
+    fn count(&self) -> usize;
+    /// The line `index` in outline.
+    fn outline(&self, index: usize) -> Outline<'_>;
+    /// The line `index` whole.
+    fn line(&self, index: usize) -> Cow<'_, Line>;
+}
+
+impl Lines for [Line] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn outline(&self, index: usize) -> Outline<'_> {
+        self[index].outline()
+    }
+
+    fn line(&self, index: usize) -> Cow<'_, Line> {
+        Cow::Borrowed(&self[index])
+    }
+}
+
+impl Lines for Vec<Line> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn outline(&self, index: usize) -> Outline<'_> {
+        self[index].outline()
+    }
+
+    fn line(&self, index: usize) -> Cow<'_, Line> {
+        Cow::Borrowed(&self[index])
+    }
+}
+
+/// The table's lines of a [`Repos`] in outline ([`outlined`]): each repository's whole line is made when it is asked
+/// for, the same line [`lines`] makes.
+pub struct Outlined<'a> {
+    repos: &'a Repos,
+    rows: Vec<Shape<'a>>,
+    known: Known<'a>,
+    shares: JobShares<'a>,
+}
+
+/// A line of [`Outlined`]: a group's header whole, or the repository it is with whether it is highlighted and ticked.
+enum Shape<'a> {
+    Group(GroupLine),
+    Repo { repo: &'a LocalRepo, chosen: bool, ticked: bool },
+}
+
+impl Lines for Outlined<'_> {
+    fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn outline(&self, index: usize) -> Outline<'_> {
+        match &self.rows[index] {
+            Shape::Group(group) => Outline::Group(group),
+            Shape::Repo { repo, chosen, ticked } => Outline::Repo { key: &repo.folder, chosen: *chosen, ticked: *ticked },
+        }
+    }
+
+    fn line(&self, index: usize) -> Cow<'_, Line> {
+        match &self.rows[index] {
+            Shape::Group(group) => Cow::Owned(Line::Group(group.clone())),
+            Shape::Repo { repo, chosen, ticked } => {
+                Cow::Owned(Line::Repo(repo_line(self.repos, repo, (&self.known, &self.shares), (*chosen, *ticked))))
+            }
+        }
+    }
+}
+
+/// The table's lines in the core's order ([`lines`]), in outline: what the core lists, walked once, with what every
+/// line asks of the core's lists found once; a repository's whole line is made only when it is asked for.
 #[must_use]
-pub fn lines(repos: &Repos) -> Vec<Line> {
+pub fn outlined(repos: &Repos) -> Outlined<'_> {
     // Which rows are watched and ticked, found once for all rows: `Repos::is_watched` and `Repos::is_marked_local` ask
     // the whole list for each row.
     let known = Known {
         watched: repos.watched.iter().map(|path| paths::compared(path)).collect(),
         marked: repos.marked.iter().map(String::as_str).collect(),
     };
-    // How far each repository of a running job is, found once for all rows.
-    let shares = repos.job_shares();
-    repos
+    let filtered = repos.list_filtering();
+    let rows = repos
         .rows()
         .into_iter()
         .map(|row| match row {
-            Row::Group { name, repos: members, incoming, collapsed } => Line::Group(GroupLine {
+            Row::Group { name, repos: members, incoming, collapsed } => Shape::Group(GroupLine {
                 chosen: repos.selected.as_deref() == Some(group_key(&name).as_str()),
                 key: group_key(&name),
                 note: group_note(&name, members, incoming),
                 name: if name.is_empty() { NO_GROUP.to_owned() } else { name },
                 collapsed,
-                filtered: repos.list_filtering(),
+                filtered,
             }),
-            Row::Repo(repo) => Line::Repo(repo_line(repos, repo, (&known, &shares))),
+            Row::Repo(repo) => Shape::Repo {
+                repo,
+                chosen: repos.selected.as_deref() == Some(repo.folder.as_str()),
+                ticked: known.marked.contains(repo.folder.as_str()),
+            },
         })
-        .collect()
+        .collect();
+    Outlined { repos, rows, known, shares: repos.job_shares() }
+}
+
+/// The table's lines, in the core's order: with groups, each header and the repositories under it that are not
+/// folded away. A selected or ticked folder the core no longer lists is no line, and an empty list is no lines.
+/// Every line whole: [`outlined`] makes a line only when it is asked for.
+#[must_use]
+pub fn lines(repos: &Repos) -> Vec<Line> {
+    let outlined = outlined(repos);
+    (0..outlined.count()).map(|index| outlined.line(index).into_owned()).collect()
 }
 
 /// What the status line shows: the core's message, and what is switched on.
@@ -227,15 +365,16 @@ struct Known<'a> {
     marked: HashSet<&'a str>,
 }
 
-/// The line of one repository, `known` the core's watched and ticked ones and `shares` the running job's items.
-fn repo_line(repos: &Repos, repo: &LocalRepo, (known, shares): (&Known<'_>, &JobShares<'_>)) -> RepoLine {
+/// The line of one repository, `known` the core's watched and ticked ones and `shares` the running job's items, the row
+/// being the highlighted one and a ticked one as `chosen` and `ticked` say.
+fn repo_line(repos: &Repos, repo: &LocalRepo, (known, shares): (&Known<'_>, &JobShares<'_>), (chosen, ticked): (bool, bool)) -> RepoLine {
     RepoLine {
         key: repo.folder.clone(),
         name: repo.folder.clone(),
         // Nothing to compare with when nothing is watched.
         watched: !known.watched.is_empty() && known.watched.contains(&paths::compared(&repo.path)),
-        ticked: known.marked.contains(repo.folder.as_str()),
-        chosen: repos.selected.as_deref() == Some(repo.folder.as_str()),
+        ticked,
+        chosen,
         folder: repo.path.display().to_string(),
         branch: repo.branch.clone(),
         changes: changes(repo),
@@ -638,6 +777,84 @@ mod tests {
         assert_eq!(by("old-blog").origin, Origin::Failed("Not found on GitHub".to_owned()));
         assert_eq!(by("sandbox").changes, Changes::Uncommitted);
         assert!(by("homelab").watched);
+    }
+
+    /// The table's lines as `lines` made them before the outline: each row asking the core's own `is_watched`,
+    /// `is_marked_local` and `job_share_of`.
+    fn lines_one_by_one(repos: &Repos) -> Vec<Line> {
+        let idle = Repos::offline(crate::demo::settings());
+        repos
+            .rows()
+            .into_iter()
+            .map(|row| match row {
+                Row::Group { name, repos: members, incoming, collapsed } => Line::Group(GroupLine {
+                    chosen: repos.selected.as_deref() == Some(group_key(&name).as_str()),
+                    key: group_key(&name),
+                    note: group_note(&name, members, incoming),
+                    name: if name.is_empty() { NO_GROUP.to_owned() } else { name },
+                    collapsed,
+                    filtered: repos.list_filtering(),
+                }),
+                Row::Repo(repo) => Line::Repo(RepoLine {
+                    key: repo.folder.clone(),
+                    name: repo.folder.clone(),
+                    watched: repos.is_watched(&repo.path),
+                    ticked: repos.is_marked_local(&repo.folder),
+                    chosen: repos.selected.as_deref() == Some(repo.folder.as_str()),
+                    folder: repo.path.display().to_string(),
+                    branch: repo.branch.clone(),
+                    changes: changes(repo),
+                    pulls: pulls(repos, repo),
+                    origin: match repos.job_share_of(&repo.folder) {
+                        Some((share, text)) => Origin::Busy { share, text },
+                        None => origin(&idle.job_shares(), repo),
+                    },
+                }),
+            })
+            .collect()
+    }
+
+    /// Whether the outline of `repos` and its whole lines agree with the lines made one by one: every line's key,
+    /// kind, height and marks, and every whole line.
+    fn agrees(repos: &Repos, what: &str) {
+        let old = lines_one_by_one(repos);
+        let outlined = outlined(repos);
+        assert_eq!(outlined.count(), old.len(), "{what}: how many lines");
+        for (index, line) in old.iter().enumerate() {
+            assert_eq!(outlined.outline(index), line.outline(), "{what}: line {index} in outline");
+            assert_eq!(crate::table::outline_height(outlined.outline(index)), crate::table::height(line), "{what}: line {index}'s height");
+            assert_eq!(outlined.line(index).as_ref(), line, "{what}: line {index}");
+        }
+        assert_eq!(lines(repos), old, "{what}: all the lines");
+    }
+
+    #[test]
+    fn the_outline_and_its_whole_lines_agree_with_the_lines_made_one_by_one() {
+        let mut repos = crate::demo::many(200);
+        agrees(&repos, "as it opens");
+        repos.marked.extend(["web-18".to_owned(), "api-15".to_owned()]);
+        repos.pick("api-15");
+        agrees(&repos, "ticked and highlighted");
+        repos.toggle_group("Work");
+        repos.toggle_group("home");
+        agrees(&repos, "two groups folded");
+        repos.toggle_sort();
+        agrees(&repos, "attention first");
+        repos.set_list_filter("api");
+        agrees(&repos, "filtered");
+        repos.toggle_sort();
+        agrees(&repos, "filtered, by name");
+        repos.set_list_filter("");
+        repos.toggle_group("Work");
+        repos.pick("group::Tools");
+        agrees(&repos, "a header highlighted");
+        // A run under way: its rows say how far they are.
+        crate::demo::show(&mut repos, "progress").unwrap();
+        assert!(lines(&repos).iter().any(|line| matches!(line, Line::Repo(RepoLine { origin: Origin::Busy { .. }, .. }))), "no row is busy");
+        agrees(&repos, "a run under way");
+        // Nothing watched.
+        repos.watched.clear();
+        agrees(&repos, "nothing watched");
     }
 
     #[test]

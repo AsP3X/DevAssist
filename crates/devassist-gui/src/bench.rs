@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
 
-use crate::repos_view::Line;
+use crate::repos_view::Lines;
 use crate::table;
 use crate::theme::{
     BENCH_AFTER_RUN as AFTER_RUN, BENCH_END, BENCH_FAST as FAST, BENCH_FORKS_STAY, BENCH_GAP, BENCH_HOLD as HOLD, BENCH_HOVER_STEP as HOVER_STEP,
@@ -165,7 +165,7 @@ pub(crate) struct Places<'a> {
     /// The sidebar button's place: the round button back while the forks show.
     pub back: Rect,
     /// The table's lines.
-    pub lines: &'a [Line],
+    pub lines: &'a dyn Lines,
     /// How far the lines are moved up.
     pub scroll: f32,
 }

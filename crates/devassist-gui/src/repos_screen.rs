@@ -16,7 +16,7 @@ use egui::{CursorIcon, Event, FontFamily, Id, Key, Modifiers, Painter, PointerBu
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::menu::{self, Anchor};
-use crate::repos_view::{self, Line, Status};
+use crate::repos_view::{self, Lines, Status};
 use crate::session::Session;
 use crate::shell::{self, Layout, Page, Wants};
 use crate::table::{self, Did};
@@ -702,32 +702,37 @@ pub fn show(
         screen.menu = None;
         return;
     };
-    let lines = repos_view::lines(repos);
-    if moved {
-        let heights: Vec<f32> = lines.iter().map(table::height).collect();
-        if let Some(index) = lines.iter().position(is_chosen) {
-            screen.scroll = follow(&heights, index, screen.scroll, table::body_rect(layout.panel).height());
+    // The lines in outline; the table makes the whole lines of the rows in view only.
+    let (did, context_dots, placed) = {
+        let lines = repos_view::outlined(repos);
+        if moved && let Some(index) = (0..lines.count()).position(|index| lines.outline(index).chosen()) {
+            screen.scroll = follow(&table::heights(&lines), index, screen.scroll, table::body_rect(layout.panel).height());
         }
-    }
-    let open = screen.menu.as_ref().filter(|_| repos.mode == CoreMode::Menu).map(|(key, ..)| key.as_str());
-    let did = table::show(ui, layout.panel, &lines, sheet, palette, mode, &mut screen.scroll, open);
-    // A right click outside the open menu closed it: on a repository's row, that row's menu opens there, as a right
-    // click on it does with no menu open (in the frame after, the menu's overlay having shown it the last time). Not
-    // when the core has gone on to something else in between (a queued run's dialog opened): the click then does nothing.
-    let did = match right_click {
-        Some(_) if repos.mode != CoreMode::List => Did::None,
-        Some(at) => table::repo_at(layout.panel, &lines, screen.scroll, at).map_or(Did::None, |key| Did::Context { key: key.to_owned(), at }),
-        None if presses => did,
-        None => Did::None,
+        let open = screen.menu.as_ref().filter(|_| repos.mode == CoreMode::Menu).map(|(key, ..)| key.as_str());
+        let did = table::show(ui, layout.panel, &lines, sheet, palette, mode, &mut screen.scroll, open);
+        // A right click outside the open menu closed it: on a repository's row, that row's menu opens there, as a right
+        // click on it does with no menu open (in the frame after, the menu's overlay having shown it the last time). Not
+        // when the core has gone on to something else in between (a queued run's dialog opened): the click then does
+        // nothing.
+        let did = match right_click {
+            Some(_) if repos.mode != CoreMode::List => Did::None,
+            Some(at) => table::repo_at(layout.panel, &lines, screen.scroll, at).map_or(Did::None, |key| Did::Context { key: key.to_owned(), at }),
+            None if presses => did,
+            None => Did::None,
+        };
+        let context_dots = match &did {
+            Did::Context { key, .. } => table::dots_rect(layout.panel, &lines, screen.scroll, key),
+            _ => None,
+        };
+        // Nothing the table said changes the core's state: the lines drawn are still its lines, and the open menu's row
+        // is placed in them.
+        let placed = (matches!(did, Did::None) && repos.mode == CoreMode::Menu)
+            .then(|| Placed(menu_place(repos, screen.menu.clone(), (layout.panel, screen.scroll), &lines)));
+        (did, context_dots, placed)
     };
-    // Nothing the table said changes the core's state: the lines drawn are still its lines.
-    let unchanged = matches!(did, Did::None);
     match did {
         Did::Menu { key, anchor } => menu_for(repos, screen, key, (Anchor::Dots, anchor)),
-        Did::Context { key, at } => {
-            let dots = table::dots_rect(layout.panel, &lines, screen.scroll, &key).unwrap_or(Rect::NOTHING);
-            menu_for(repos, screen, key, (Anchor::Point(at), dots));
-        }
+        Did::Context { key, at } => menu_for(repos, screen, key, (Anchor::Point(at), context_dots.unwrap_or(Rect::NOTHING))),
         Did::Picked(key) => repos.pick(&key),
         Did::Ticked(key) => repos.toggle_mark_of(&key),
         Did::Folded(key) => {
@@ -741,7 +746,7 @@ pub fn show(
         Did::TickedAll => repos.mark_all_visible(),
         Did::None => {}
     }
-    keep_menu(repos, layout.panel, screen, unchanged.then_some(lines.as_slice()));
+    keep_menu(repos, layout.panel, screen, placed);
 }
 
 /// Draws the controls of `plan` (the top row's "Import", "Update all", "Update all forks" and "Add repository", and,
@@ -797,24 +802,34 @@ fn menu_for(repos: &mut Repos, screen: &mut Screen, key: String, (anchor, dots):
 /// Enter, `--show menu`), its button placed again each frame; a menu under the "…" follows it, one at a right click's
 /// point stays there. When that row is no longer shown (filtered out, removed, its group folded, the list read again
 /// without it) the menu closes, wherever it stands. No menu, no row.
-/// `lines` are the table's lines when nothing changed them since they were made; else they are made again.
-fn keep_menu(repos: &mut Repos, panel: Rect, screen: &mut Screen, lines: Option<&[Line]>) {
+/// `placed` is where the menu's row is ([`menu_place`]) when nothing changed the lines since the table drew them; else
+/// it is found in the lines made again.
+fn keep_menu(repos: &mut Repos, panel: Rect, screen: &mut Screen, placed: Option<Placed>) {
     if repos.mode != CoreMode::Menu {
         screen.menu = None;
         return;
     }
-    let kept = screen.menu.take().map(|(key, anchor, _)| (key, anchor)).or_else(|| repos.selected.clone().map(|key| (key, Anchor::Dots)));
-    let made;
-    let lines = if let Some(lines) = lines {
-        lines
-    } else {
-        made = repos_view::lines(repos);
-        made.as_slice()
-    };
-    screen.menu = kept.and_then(|(key, anchor)| table::dots_rect(panel, lines, screen.scroll, &key).map(|dots| (key, anchor, dots)));
+    screen.menu =
+        placed.map_or_else(|| menu_place(repos, screen.menu.take(), (panel, screen.scroll), &repos_view::outlined(repos)), |Placed(place)| place);
     if screen.menu.is_none() {
         repos.close_menu();
     }
+}
+
+/// Where the open menu stands in the lines the table drew ([`menu_place`]): found while they were at hand.
+struct Placed(Option<(String, Anchor, Rect)>);
+
+/// Where the open menu `menu` stands in `lines` of the table at `panel` moved up by `scroll`: at the row it was
+/// opened on (the highlighted one when the screen did not open it), that row's button found again; `None` when that
+/// row is not among them.
+fn menu_place<L: Lines + ?Sized>(
+    repos: &Repos,
+    menu: Option<(String, Anchor, Rect)>,
+    (panel, scroll): (Rect, f32),
+    lines: &L,
+) -> Option<(String, Anchor, Rect)> {
+    let kept = menu.map(|(key, anchor, _)| (key, anchor)).or_else(|| repos.selected.clone().map(|key| (key, Anchor::Dots)));
+    kept.and_then(|(key, anchor)| table::dots_rect(panel, lines, scroll, &key).map(|dots| (key, anchor, dots)))
 }
 
 /// Does what `command` asks of `session`; says whether it changed what is shown.
@@ -901,14 +916,6 @@ fn has_repositories(repos: &Repos) -> bool {
     !repos.installed.is_empty()
 }
 
-/// Whether a line is the highlighted one.
-fn is_chosen(line: &Line) -> bool {
-    match line {
-        Line::Group(group) => group.chosen,
-        Line::Repo(repo) => repo.chosen,
-    }
-}
-
 /// Draws `title` in medium and `lines` in the quiet colour under it, centred on the panel at `panel`, each cut to
 /// the panel's width.
 fn draw_state(ui: &Ui, panel: Rect, title: &str, lines: &[String], palette: theme::Palette) {
@@ -937,6 +944,7 @@ mod tests {
     use egui::{Context, RawInput, Stroke, TextureId, vec2};
 
     use super::*;
+    use crate::repos_view::Line;
     use crate::theme::GROUP_HEIGHT;
     use crate::widgets::tests::context;
 

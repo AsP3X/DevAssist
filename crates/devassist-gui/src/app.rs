@@ -156,8 +156,13 @@ impl eframe::App for App {
         let size = raw_input.screen_rect.map_or_else(|| ctx.content_rect().size(), |rect| rect.size());
         let forks = self.session.repos().is_some_and(|repos| repos.forks.is_some());
         let layout = shell::layout(size, self.pages.sidebar_shown, forks || repos_screen::has_toolbar(&self.session));
-        let lines = self.session.repos().map_or_else(Vec::new, crate::repos_view::lines);
-        let places = bench::Places { panel: layout.panel, back: layout.toggle, lines: &lines, scroll: self.pages.screen.scroll() };
+        // The lines in outline: where a row is needs no whole line.
+        let (outlined, none) = (self.session.repos().map(crate::repos_view::outlined), Vec::<crate::repos_view::Line>::new());
+        let lines: &dyn crate::repos_view::Lines = match &outlined {
+            Some(outlined) => outlined,
+            None => &none,
+        };
+        let places = bench::Places { panel: layout.panel, back: layout.toggle, lines, scroll: self.pages.screen.scroll() };
         log.input(ctx, raw_input, &places, self.session.playing());
     }
 
