@@ -483,7 +483,7 @@ impl Bitmap {
         (bytes.len() == w * h * 4).then(|| Bitmap { w, h, px: bytes.as_chunks::<4>().0.iter().map(|p| p.map(|c| f32::from(c) / 255.0)).collect() })
     }
 
-    /// The bitmap as an egui picture.
+    /// The bitmap as an egui picture: each premultiplied channel at most its alpha ([`image_of_bytes`]).
     #[must_use]
     pub fn image(&self) -> ColorImage {
         let pixels = self
@@ -497,6 +497,19 @@ impl Bitmap {
             .collect();
         ColorImage::new([self.w, self.h], pixels)
     }
+}
+
+/// Premultiplied RGBA bytes of a picture `w` by `h` pixels as an egui picture, each channel at most its alpha: the
+/// same as `Bitmap::from_bytes(w, h, bytes)?.image()`, without the floats. `None` when there aren't four bytes for
+/// each pixel.
+// New code, not from Quill.
+#[must_use]
+pub fn image_of_bytes(w: usize, h: usize, bytes: &[u8]) -> Option<ColorImage> {
+    if bytes.len() != w * h * 4 {
+        return None;
+    }
+    let pixels = bytes.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a)).collect();
+    Some(ColorImage::new([w, h], pixels))
 }
 
 /// The colour of `texture` at texture coordinates `u`, `v` (0–1), mixed from the four texels around the point.
@@ -764,6 +777,16 @@ mod tests {
         assert!((at(20, 20) - 1.0).abs() < 1e-6);
         assert!((at(9, 20) - 0.44).abs() < 0.07 && at(7, 20) > 0.0 && at(7, 20) < at(9, 20));
         assert!(at(4, 20).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bytes_become_the_same_picture_with_or_without_the_floats() {
+        // Every channel against every alpha, a pixel each.
+        let bytes: Vec<u8> = (0..=255u8).flat_map(|a| (0..=255u8).flat_map(move |c| [c, 255 - c, c / 2, a])).collect();
+        let (w, h) = (256, 256);
+        let through = Bitmap::from_bytes(w, h, &bytes).unwrap().image();
+        assert_eq!(image_of_bytes(w, h, &bytes), Some(through));
+        assert!(image_of_bytes(w, h + 1, &bytes).is_none());
     }
 
     #[test]

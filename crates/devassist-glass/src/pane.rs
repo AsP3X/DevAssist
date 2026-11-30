@@ -309,13 +309,34 @@ impl Pane {
 #[must_use]
 pub fn draw(behind: &Behind<'_>, pane: &Pane) -> Option<Bitmap> {
     let size = pane.pixels(behind.picture_scale)?;
+    match shaded(behind, pane, size) {
+        Some(bytes) => Bitmap::from_bytes(size.0, size.1, &bytes),
+        None => frosted(behind, pane),
+    }
+}
+
+/// [`draw`] as an egui picture: the same pixels as `draw(behind, pane)?.image()`, without going through a
+/// [`Bitmap`] when the shader drew it.
+// New code, not from Quill.
+#[must_use]
+pub fn draw_image(behind: &Behind<'_>, pane: &Pane) -> Option<egui::ColorImage> {
+    let size = pane.pixels(behind.picture_scale)?;
+    match shaded(behind, pane, size) {
+        Some(bytes) => crate::raster::image_of_bytes(size.0, size.1, &bytes),
+        None => frosted(behind, pane).map(|bitmap| bitmap.image()),
+    }
+}
+
+/// The pane's picture of `size` pixels as premultiplied bytes drawn by the glass shader, when `params.glass`, a GPU
+/// is there and the shader has not failed; else `None`, to be drawn frosted. Its first failure is said once.
+fn shaded(behind: &Behind<'_>, pane: &Pane, size: (usize, usize)) -> Option<Vec<u8>> {
     if pane.params.glass
         && shader_allowed(&SHADER_FAILED)
         && gpu::ready()
         && let Some(program) = program()
     {
         match glass(&program, behind, pane, size) {
-            Ok(bitmap) => return Some(bitmap),
+            Ok(bytes) => return Some(bytes),
             Err(error) => {
                 if shader_gave_up(&SHADER_FAILED) {
                     log::warn!("liquid glass: {error}; drawn frosted instead, from now on");
@@ -323,7 +344,7 @@ pub fn draw(behind: &Behind<'_>, pane: &Pane) -> Option<Bitmap> {
             }
         }
     }
-    frosted(behind, pane)
+    None
 }
 
 /// The frosted picture, always on the CPU.
@@ -442,7 +463,7 @@ pub fn to_display(bitmap: &Bitmap) -> Bitmap {
 /// The glass shader run over `behind`, as a picture of `size` pixels of the pane.
 // Quill's `Builder::glass` for one rounded box that is not turned: the frame is the pane's centre in its own
 // picture, and each map turns an offset from that centre in points into a place on its backdrop picture.
-fn glass(program: &Program, behind: &Behind<'_>, pane: &Pane, size: (usize, usize)) -> Result<Bitmap, String> {
+fn glass(program: &Program, behind: &Behind<'_>, pane: &Pane, size: (usize, usize)) -> Result<Vec<u8>, String> {
     let whole = |pixels: usize| u32::try_from(pixels).map_err(|e| e.to_string());
     let params = &pane.params;
     let scale = behind.picture_scale;
@@ -489,7 +510,7 @@ fn glass(program: &Program, behind: &Behind<'_>, pane: &Pane, size: (usize, usiz
         gpu::Input { rgba: sharp, w: whole(behind.rim.w)?, h: whole(behind.rim.h)?, mirror: true, key: sharp_key },
     ];
     let bytes = gpu::run(program, (whole(size.0)?, whole(size.1)?), &block, &inputs)?;
-    Bitmap::from_bytes(size.0, size.1, &bytes).ok_or_else(|| "the GPU returned a picture of the wrong size".to_owned())
+    if bytes.len() == size.0 * size.1 * 4 { Ok(bytes) } else { Err("the GPU returned a picture of the wrong size".to_owned()) }
 }
 
 #[cfg(test)]
@@ -737,6 +758,10 @@ mod tests {
             let before = draw(&plain, &pane).unwrap().bytes();
             assert_eq!(draw(&once, &pane).unwrap().bytes(), before, "{rect:?}: first");
             assert_eq!(draw(&once, &pane).unwrap().bytes(), before, "{rect:?}: again");
+            // And as egui's picture, straight from the GPU's bytes, the same as through the floats.
+            assert_eq!(draw_image(&once, &pane), draw(&plain, &pane).map(|picture| picture.image()), "{rect:?}: picture");
+            let frost = self::pane(rect, 18.0, false);
+            assert_eq!(draw_image(&plain, &frost), draw(&plain, &frost).map(|picture| picture.image()), "{rect:?}: frosted");
         }
     }
 

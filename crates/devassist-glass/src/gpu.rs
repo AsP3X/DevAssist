@@ -368,6 +368,11 @@ impl Gpu {
         mapped.recv_timeout(PATIENCE).map_err(|_| "the GPU didn't hand the picture back")?.map_err(|e| e.to_string())?;
         let data = readback.get_mapped_range(..).map_err(|e| e.to_string())?;
         let (row, width) = (usize::try_from(row).map_err(|e| e.to_string())?, usize::try_from(size.0 * 4).map_err(|e| e.to_string())?);
-        Ok(data.chunks(row).flat_map(|line| line.get(..width).unwrap_or(&[]).iter().copied()).collect())
+        // Row by row, each cut to the picture's width: the rows of the readback are padded to `ROW_ALIGN`.
+        let mut bytes = Vec::with_capacity(width * usize::try_from(size.1).map_err(|e| e.to_string())?);
+        for line in data.chunks(row) {
+            bytes.extend_from_slice(line.get(..width).unwrap_or(&[]));
+        }
+        Ok(bytes)
     }
 }

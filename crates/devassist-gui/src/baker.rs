@@ -632,10 +632,11 @@ impl Baker {
             if let Some(kept) = self.panes.get_mut(&key) {
                 kept.wanted = self.frame;
             } else if let picture_scale = fitting_scale(scale, [pane.rect[2], pane.rect[3]], limit)
-                && let Some(picture) = draw_pane(&mut settled.prepared, &settled.wallpaper, scene, &pane, picture_scale)
+                && let Some(picture) = pane::draw_image(&behind(&mut settled.prepared, &settled.wallpaper, scene, &pane.params, picture_scale), &pane)
             {
-                let texture = ctx.load_texture(format!("glass-{}", want.id), picture.image(), TextureOptions::LINEAR);
-                let uv = uv_of(picture.w, picture.h, pane.rect[2] * picture_scale, pane.rect[3] * picture_scale);
+                let [w, h] = picture.size;
+                let texture = ctx.load_texture(format!("glass-{}", want.id), picture, TextureOptions::LINEAR);
+                let uv = uv_of(w, h, pane.rect[2] * picture_scale, pane.rect[3] * picture_scale);
                 self.panes.insert(key, Kept { texture, uv, wanted: self.frame });
                 self.counts.0 += 1;
                 #[cfg(test)]
