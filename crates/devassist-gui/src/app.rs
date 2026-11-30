@@ -948,10 +948,10 @@ mod tests {
         let rest = (window.ink(&names[0]).unwrap(), window.ink(&next).unwrap());
         assert!(head.is_some() && head != window.ink("Repository"), "the table was not on its way as the group unfolded: {head:?}");
         // The rows that came and the header that moved come in with the table, together, and never fade back.
-        let alphas = |pick: fn(&(Option<(egui::Pos2, Color32)>, Option<(egui::Pos2, Color32)>)) -> Option<(egui::Pos2, Color32)>| {
-            seen.iter().map(|look| pick(look).map_or(0, |(_, colour)| colour.a())).collect::<Vec<u8>>()
-        };
-        for (what, alphas) in [("the unfolded row", alphas(|look| look.0)), ("the next header", alphas(|look| look.1))] {
+        let alpha = |ink: Option<(egui::Pos2, Color32)>| ink.map_or(0, |(_, colour)| colour.a());
+        let rows: Vec<u8> = seen.iter().map(|look| alpha(look.0)).collect();
+        let headers: Vec<u8> = seen.iter().map(|look| alpha(look.1)).collect();
+        for (what, alphas) in [("the unfolded row", rows), ("the next header", headers)] {
             assert!(alphas.windows(2).all(|pair| pair[0] <= pair[1]), "{what} faded back: {alphas:?}");
         }
         // Once the table's arrival is over, both are whole at their places.

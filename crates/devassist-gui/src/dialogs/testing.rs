@@ -77,6 +77,7 @@ fn sheet() -> Sheet {
 pub(crate) type Between = Box<dyn FnOnce(&mut Session)>;
 
 /// The window as the app runs it: the dialog placed before the bake, the screen, then the dialog.
+#[expect(clippy::struct_excessive_bools, reason = "what the last frame did, each a flag a test reads, and whether the sidebar is shown")]
 pub(crate) struct Window {
     pub(crate) ctx: Context,
     pub(crate) session: Session,
@@ -113,6 +114,8 @@ pub(crate) struct Window {
     /// The texts the last frame painted, in their order: each one's words, where it was painted, and its colour as
     /// painted (its fade's opacity in its alpha).
     pub(crate) inks: Vec<(String, Pos2, egui::Color32)>,
+    /// Whether the window's sidebar is shown (it is, unless a test hides it).
+    pub(crate) sidebar: bool,
 }
 
 impl Window {
@@ -137,6 +140,7 @@ impl Window {
             wanted: Vec::new(),
             ghost: Vec::new(),
             inks: Vec::new(),
+            sidebar: true,
         }
     }
 
@@ -173,7 +177,7 @@ impl Window {
         let window = Rect::from_min_size(Pos2::ZERO, vec2(self.size[0], self.size[1]));
         let input = RawInput { screen_rect: Some(window), events, time, ..Default::default() };
         let (session, screen, dialogs) = (&mut self.session, &mut self.screen, &mut self.dialogs);
-        let (anchor, mut between) = (self.anchor, self.between.take());
+        let (anchor, mut between, sidebar) = (self.anchor, self.between.take(), self.sidebar);
         let (mut plan, mut baked, mut baked_side, mut painted) = (None, false, None, false);
         let (mut glass, mut wanted, mut ghost) = (self.baker.take(), Vec::new(), Vec::new());
         let scene = Scene { size: self.size, pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
@@ -187,7 +191,7 @@ impl Window {
             );
             baked = planned.is_some();
             baked_side = planned.as_ref().and_then(|plan| plan.wants().into_iter().find(|want| want.id == overlay::SUBMENU)).map(|want| want.rect);
-            let layout = shell::layout(window.size(), true, repos_screen::has_toolbar(session));
+            let layout = shell::layout(window.size(), sidebar, repos_screen::has_toolbar(session));
             let screen_plan = repos_screen::plan(ui.painter(), &layout, session);
             let keys = !overlay::is_open(&ctx);
             repos_screen::show(ui, &layout, screen_plan.as_ref(), session, Some(&sheet()), Mode::Light, screen, keys);
@@ -380,7 +384,7 @@ impl Window {
 
     /// The window's layout, as its frames lay it out.
     pub(crate) fn layout(&self) -> shell::Layout {
-        shell::layout(vec2(self.size[0], self.size[1]), true, repos_screen::has_toolbar(&self.session))
+        shell::layout(vec2(self.size[0], self.size[1]), self.sidebar, repos_screen::has_toolbar(&self.session))
     }
 
     /// The row whose menu the screen keeps open.

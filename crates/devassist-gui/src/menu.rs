@@ -3885,4 +3885,108 @@ mod tests {
         window.frame_at(Vec::new(), Some(3.6));
         assert_eq!(window.repaint_delay, Duration::MAX, "a closed side menu asked for a frame");
     }
+
+    /// Moves the pointer straight from `start` to `target` in `steps` frames `step` seconds apart from egui's clock
+    /// `time`, checking at each that the side menu stays open and no other line of `lines` takes the highlight or a
+    /// fill; gives how many of the frames had the pointer over another line.
+    fn aim(window: &mut Window, lines: &[Rect], (start, target): (Pos2, Pos2), (time, steps, step): (f64, u8, f64)) -> usize {
+        let mut crossed = 0;
+        for at_step in 1..=steps {
+            let at = start.lerp(target, f32::from(at_step) / f32::from(steps));
+            window.frame_at(vec![Event::PointerMoved(at)], Some(time + step * f64::from(at_step)));
+            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line() && line.contains(at)));
+            assert!(window.repos().migrate_highlight().is_some(), "the side menu closed at {at:?}");
+            assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate), "another line took the highlight at {at:?}");
+            assert_eq!(others_filled(window, lines), Vec::<usize>::new(), "another line was lit at {at:?}");
+        }
+        crossed
+    }
+
+    #[test]
+    fn an_approach_slower_than_the_grace_that_keeps_coming_nearer_keeps_the_side_menu_open() {
+        // The grace bounds a stop, not the way: each step comes nearer within it, so the whole way may take longer.
+        let grace = f64::from(SUBMENU_GRACE);
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        let start = on_migrate(&lines);
+        let side = rest_on(&mut window, start, 2.0);
+        let target = pos2(side.right() - 12.0, side.top() + 8.0);
+        let (steps, step) = (16u8, grace / 3.0);
+        assert!(f64::from(steps) * step > 2.0 * grace, "the way is not longer than the grace");
+        let crossed = aim(&mut window, &lines, (start, target), (3.0, steps, step));
+        assert!(crossed >= 3, "the way crossed no other line ({crossed} steps)");
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder), "the side menu's first line is not highlighted");
+    }
+
+    #[test]
+    fn a_side_menu_on_the_menus_right_opens_by_a_rest_and_stays_open_on_the_way_to_it() {
+        let mut window = moving_demo();
+        // The sidebar hidden, a menu at a point near the panel's left edge: it stands right of the point, and its side
+        // menu, with no room at its left, at its right.
+        window.sidebar = false;
+        window.frame_at(Vec::new(), Some(0.1));
+        let layout = window.layout();
+        let at = pos2(layout.panel.left() + 40.0, on_row(&window, "homelab").y);
+        right_click_at_time(&mut window, at, 0.5);
+        window.frame_at(Vec::new(), Some(1.5));
+        assert!(window.shows(Which::Menu) && window.screen_menu() == Some("homelab"));
+        let lines = rows(&window);
+        let migrate = lines[migrate_line()];
+        // At Migrate's left end, so the way to the side menu runs across the line above.
+        let start = pos2(migrate.left() + 24.0, migrate.center().y);
+        let side = rest_on(&mut window, start, 2.0);
+        let pane = window.menu_pane().unwrap();
+        assert!(side.left() >= pane.right(), "the side menu {side:?} is not at the right of {pane:?}");
+        let target = pos2(side.left() + 12.0, side.top() + 8.0);
+        let crossed = aim(&mut window, &lines, (start, target), (3.0, 16, 0.016));
+        assert!(crossed >= 3, "the way crossed no other line ({crossed} steps)");
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder));
+        // Away from it, onto a line above: it closes at once, and that line is highlighted.
+        window.frame_at(vec![Event::PointerMoved(lines[2].center())], Some(4.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Github), None));
+    }
+
+    #[test]
+    fn a_click_on_another_line_on_the_way_to_the_side_menu_runs_that_line() {
+        use devassist_core::repos::state::HeldWish;
+        let mut window = menu_on_homelab(true);
+        // The player listens: the line that runs hands its wish over, which names it.
+        window.session.repos_mut().unwrap().held_player(true);
+        let lines = rows(&window);
+        let side = rest_on(&mut window, on_migrate(&lines), 2.0);
+        let stop = on_the_way(&lines, side);
+        assert_eq!(SHOWN[migrate_line() - 1], MenuItem::AllForks);
+        window.frame_at(vec![Event::PointerMoved(stop)], Some(3.0));
+        assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), Some(MigrateItem::Folder)));
+        click_at_time(&mut window, stop, 3.1);
+        window.frame_at(Vec::new(), Some(3.2));
+        assert!(window.repos().mode == CoreMode::List && !window.open(), "the menu stayed, or a dialog opened");
+        let wish = window.session.repos_mut().unwrap().take_held_wish();
+        assert!(matches!(wish, Some(HeldWish::AllForks(_))), "not the line under the pointer ran: {wish:?}");
+    }
+
+    #[test]
+    fn a_key_that_takes_the_highlight_off_migrate_ends_a_pending_rest() {
+        let intent = f64::from(SUBMENU_INTENT);
+        let mut window = menu_on_homelab(true);
+        let lines = rows(&window);
+        window.frame_at(vec![Event::PointerMoved(on_migrate(&lines))], Some(2.0));
+        assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate));
+        // Up, before the rest is over: the highlight moves, and the rest is over with the pointer still on Migrate.
+        window.frame_at(vec![key_down(Key::ArrowUp, false)], Some(2.0 + intent / 4.0));
+        window.frame_at(vec![key_up(Key::ArrowUp)], Some(2.0 + intent / 3.0));
+        assert_eq!(window.repos().menu_highlight(), Some(MenuItem::AllForks));
+        // Down, back onto Migrate, still inside the rest's time: the rest that was pending does not open it, and the
+        // pointer, which has not moved since, starts no other.
+        window.frame_at(vec![key_down(Key::ArrowDown, false)], Some(2.0 + intent / 2.0));
+        window.frame_at(vec![key_up(Key::ArrowDown)], Some(2.0 + intent * 2.0 / 3.0));
+        assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate));
+        for time in [2.0 + intent, 2.0 + intent + 0.05, 3.0] {
+            window.frame_at(Vec::new(), Some(time));
+            assert_eq!(window.repos().migrate_highlight(), None, "the ended rest opened the side menu at {time}");
+            assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate), "the highlight moved at {time}");
+        }
+        window.frame_at(Vec::new(), Some(3.1));
+        assert_eq!(window.repaint_delay, Duration::MAX, "the menu asks for frames at rest");
+    }
 }

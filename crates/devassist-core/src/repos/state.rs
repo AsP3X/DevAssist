@@ -9689,6 +9689,101 @@ mod tests {
     }
 
     #[test]
+    fn live_runs_over_forks_end_with_their_titles_and_sentences() {
+        // A temporary folder, removed when dropped: also when the test fails.
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(scratch("forks-sentences"));
+        let root_dir = root.0.clone();
+        let commit = |dir: &Path, name: &str| {
+            std::fs::write(dir.join(name), name).unwrap();
+            git(dir, &["add", name]);
+            git(dir, &["commit", "-q", "-m", name]);
+        };
+        // The original (ada's) and one fork (bob's, with a commit of its own), and two checkouts of the original.
+        let ada = root_dir.join("ada");
+        std::fs::create_dir_all(&ada).unwrap();
+        git(&ada, &["init", "-q", "-b", "main"]);
+        commit(&ada, "one");
+        git(&root_dir, &["clone", "-q", ada.to_str().unwrap(), "bob"]);
+        let bob = root_dir.join("bob");
+        commit(&bob, "bobs");
+        let mut app = Repos::empty(test_settings());
+        for name in ["api", "web"] {
+            git(&root_dir, &["clone", "-q", ada.to_str().unwrap(), name]);
+            app.checkouts.push(root_dir.join(name));
+        }
+        // As GitHub's: a run's end reads the checkouts again, which have a folder for their origin, so before each
+        // run they are given back as the test's.
+        let as_on_github = |app: &mut Repos| {
+            app.installed = ["api", "web"]
+                .map(|name| LocalRepo {
+                    path: root_dir.join(name),
+                    ..installed("ada", name)
+                })
+                .to_vec();
+        };
+        // No GitHub: the forks are the local ones, and no token is asked of gh.
+        testing::hold_github(&mut app);
+        testing::local_forks(&mut app, &[("ada", &ada), ("bob", &bob)]);
+        testing::token_source(&mut app, || None);
+        let ended = |app: &mut Repos| {
+            let until = Instant::now() + Duration::from_secs(120);
+            while app.busy {
+                assert!(Instant::now() < until, "the run did not finish");
+                app.drain();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let job = app.job.as_ref().unwrap();
+            (
+                job.title.clone(),
+                job.result.clone().expect("a run that ended with no result"),
+            )
+        };
+        // The forks of api alone: cloned, named by its row, its folder and counts said.
+        as_on_github(&mut app);
+        app.clone_forks(&["api".to_string()]);
+        let (title, result) = ended(&mut app);
+        assert_eq!(title, "Cloning the forks of api");
+        let dest = root_dir.join("api-fork");
+        let said = result.unwrap();
+        let start = format!(
+            "Forks of api: 1 in {}, 1 fetched now, 1 with changes and a folder. ",
+            dest.display()
+        );
+        assert!(
+            said.starts_with(&start) && said.ends_with(" branches, 0 pull requests."),
+            "{said}"
+        );
+        // Both: web's are not cloned yet, so this clones; named by their count.
+        as_on_github(&mut app);
+        app.clone_forks(&["api".to_string(), "web".to_string()]);
+        let (title, result) = ended(&mut app);
+        assert_eq!(title, "Cloning the forks of 2 repositories");
+        let both = "Forks of 2 repositories: 2 in the -fork folders beside the repositories, 2 fetched now.";
+        assert_eq!(result, Ok(both.to_string()));
+        // Every fork folder there: an update of both.
+        as_on_github(&mut app);
+        app.update_all_forks();
+        let (title, result) = ended(&mut app);
+        assert_eq!(title, "Updating the forks of 2 repositories");
+        assert_eq!(result, Ok(both.to_string()));
+        // web read as no repository on GitHub (no owner): it fails, and the run says so by name.
+        as_on_github(&mut app);
+        app.installed[1].owner.clear();
+        app.clone_forks(&["api".to_string(), "web".to_string()]);
+        let (_, result) = ended(&mut app);
+        assert_eq!(
+            result,
+            Err("Forks: 1 fetched, 0 unchanged, 1 failed: web".to_string())
+        );
+    }
+
+    #[test]
     fn each_run_has_a_stamp_of_its_own() {
         let mut app = grouped_app();
         let first = app.job_stamp();

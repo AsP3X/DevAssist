@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
     }
 
     /// The top row's "Update all" pressed a third into its hover's tint, its press let go half into the press's own
-    /// fade: refused once; then, while the status line's words cross-fade, `u`: refused once more; then the pointer
+    /// fade: refused once; then, at once after the status line's words changed, `u`: refused once more; then the pointer
     /// swept to and fro over the rows faster than their tints: nothing changes.
     fn press_during_the_tints(moving: &mut Moving, update_all: egui::Pos2) {
         use crate::theme::{MOTION_PRESS, MOTION_TINT};
@@ -1112,7 +1112,8 @@ pub(crate) mod tests {
         moving.frame(0.01, Vec::new());
         moving.held("Update all pressed during its tint", Expect::Held);
         assert_eq!(moving.window.repos().status_stamp(), stamp + 1, "Update all pressed during its tint was refused other than once");
-        // The status line's words changed: they cross-fade, and `u` lands in the fade.
+        // The status line's words changed, and `u` comes at once after (this window draws no status bar: the shell's
+        // cross-fade of its words is the shell's tests'; here the press is what counts).
         moving.frame(0.01, vec![key_event(Key::U, Modifiers::NONE, true), Event::Text("u".to_owned())]);
         moving.frame(0.02, vec![key_event(Key::U, Modifiers::NONE, false)]);
         moving.held("u during the status line's fade", Expect::Held);
@@ -1143,8 +1144,10 @@ pub(crate) mod tests {
         moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
         let pane = moving.window.menu_pane().unwrap();
         let stamp = moving.window.repos().status_stamp();
+        let under = screen_under(&moving.window);
         moving.click(line_of(pane, MenuItem::Update));
         moving.held("the menu's Update a third into its opening", Expect::Held);
+        assert_eq!(screen_under(&moving.window), under, "the menu's Update also acted on the table under it");
         assert_eq!(moving.window.repos().status_stamp(), stamp + 1, "Update a third into the opening was refused other than once");
         assert!(!moving.window.open(), "the menu stayed after its Update");
         moving.click(line_of(pane, MenuItem::Group));
@@ -1164,8 +1167,10 @@ pub(crate) mod tests {
         let groups = moving.window.repos().groups();
         let buttons = moving.window.buttons();
         let place = |words: &str| buttons.iter().find(|(_, said)| said == words).map(|(place, _)| place.center()).unwrap();
+        let under = screen_under(&moving.window);
         moving.click(place("Cancel"));
         moving.held("the group dialog's Cancel a third into its opening", Expect::Free);
+        assert_eq!(screen_under(&moving.window), under, "the group dialog's Cancel also acted on the table under it");
         assert!(!moving.window.open(), "Cancel a third into the opening left the group dialog open");
         moving.click(place("Move"));
         assert!(moving.window.ghosted(), "the click did not land during the group dialog's ghost");
@@ -1229,11 +1234,77 @@ pub(crate) mod tests {
             crate::repos_view::Line::Repo(repo) => repo.key.clone(),
             crate::repos_view::Line::Group(_) => panic!("no row in the group home"),
         };
+        let name = match &lines[header + 1] {
+            crate::repos_view::Line::Repo(repo) => repo.name.clone(),
+            crate::repos_view::Line::Group(_) => unreachable!(),
+        };
         assert!(moving.window.repaint, "the unfolded rows' arrival asks for no frame");
         moving.frame(f64::from(MOTION_ARRIVE) / 3.0 - 0.06, Vec::new());
+        // The click's press comes two hundredths later: the row is still on its way in then.
+        let arriving = moving.window.ink(&name).expect("the arriving row is not drawn").1;
         moving.click(moving.on_row(&first));
         moving.held("a click on a row a third into its arrival", Expect::Free);
         assert_eq!(moving.window.repos().selected.as_deref(), Some(first.as_str()), "the click on the arriving row did not highlight it");
+        moving.later();
+        let whole = moving.window.ink(&name).expect("the row is not drawn").1;
+        assert!(arriving.a() < whole.a(), "the click did not land in the row's arrival: {arriving:?}, then {whole:?}");
+    }
+
+    /// The row's menu on api, a click on Migrate: its side menu opens, and on its way open its first line (Move) is clicked:
+    /// the Move dialog opens, once; its Cancel closes it.
+    fn press_while_the_side_menu_opens(moving: &mut Moving) {
+        moving.fresh();
+        moving.click(moving.dots("api"));
+        moving.later();
+        let pane = moving.window.menu_pane().expect("no menu on api");
+        moving.click(menu::migrate_line_rect(pane).center());
+        let side = crate::overlay::submenu_part();
+        let mut opening = None;
+        for _ in 0..6 {
+            opening = crate::overlay::shown(&moving.window.ctx, side).map(|shown| shown.opacity).filter(|opacity| *opacity > 0.0 && *opacity < 1.0);
+            if opening.is_some() {
+                break;
+            }
+            moving.frame(0.02, Vec::new());
+        }
+        assert!(opening.is_some(), "the side menu is not on its way open");
+        let pane = moving.window.submenu_pane().expect("the side menu is not drawn");
+        moving.click(menu::side_line_rects(pane)[0].center());
+        moving.held("the side menu's Move during its opening", Expect::Free);
+        for _ in 0..3 {
+            moving.frame(0.02, Vec::new());
+        }
+        assert!(moving.window.shows(Which::Folder), "the side menu's Move during its opening opened no Move dialog");
+        moving.later();
+        let cancel = moving.window.buttons().into_iter().find(|(_, words)| words == "Cancel").expect("the Move dialog has no Cancel").0;
+        moving.click(cancel.center());
+        moving.later();
+        assert!(!moving.window.open(), "Cancel left the Move dialog open");
+        moving.held("Cancel on the Move dialog", Expect::Free);
+    }
+
+    /// The remove dialog on api from its menu, its Cancel a third into its opening: closed, the table under it as it was;
+    /// a click at once where its Forget stood, on its ghost: nothing is forgotten, nothing opens.
+    fn press_while_the_remove_dialog_opens_and_closes(moving: &mut Moving) {
+        moving.fresh();
+        moving.click(moving.dots("api"));
+        moving.later();
+        let pane = moving.window.menu_pane().expect("no menu on api");
+        let remove = menu::line_rects(pane)[menu::shown().iter().position(|shown| *shown == MenuItem::Remove).unwrap()].center();
+        moving.click(remove);
+        moving.land_in_the_opening(Which::Remove, 1.0 / 3.0);
+        let buttons = moving.window.buttons();
+        let place = |words: &str| buttons.iter().find(|(_, said)| said == words).map(|(place, _)| place.center()).unwrap();
+        let under = screen_under(&moving.window);
+        moving.click(place("Cancel"));
+        moving.held("the remove dialog's Cancel a third into its opening", Expect::Free);
+        assert!(!moving.window.open(), "Cancel a third into the opening left the remove dialog open");
+        assert_eq!(screen_under(&moving.window), under, "the remove dialog's Cancel also acted on the table under it");
+        moving.click(place("Forget"));
+        assert!(moving.window.ghosted(), "the click did not land during the remove dialog's ghost");
+        moving.frame(0.01, Vec::new());
+        moving.held("a click on the remove dialog's ghost", Expect::Free);
+        assert!(!moving.window.open(), "a click on the remove dialog's ghost opened something");
     }
 
     #[test]
@@ -1250,14 +1321,153 @@ pub(crate) mod tests {
         press_while_the_menu_and_a_dialog_open_and_close(&mut moving);
         reverse_the_menu_fast(&mut moving);
         press_during_an_arrival(&mut moving);
-        // Past every animation's time: nothing is left on its way, no ghost, no overlay, and no frame is asked for.
+        press_while_the_side_menu_opens(&mut moving);
+        press_while_the_remove_dialog_opens_and_closes(&mut moving);
+        // The side menu by rest and aim, with motion on: its own clock, from egui's.
+        let before = moving.before;
+        rest_and_aim_toward_the_side_menu(&mut moving.window, before);
+        moving.fresh();
+        // Past every animation's time: nothing is left on its way, no ghost, no overlay, and no frame is asked for. (The
+        // pointer leaving takes the hover's tint off the row it was on: past that too.)
         moving.frame(1.0, vec![Event::PointerGone]);
+        moving.frame(1.0, Vec::new());
         for _ in 0..3 {
             moving.frame(0.1, Vec::new());
         }
         assert!(!moving.window.ghosted() && !moving.window.open(), "a ghost or an overlay stayed");
         assert_eq!(moving.window.repaint_delay, std::time::Duration::MAX, "the still window asks for a frame");
         moving.held("the end of the walk with motion on", Expect::Free);
+    }
+
+    /// One frame of `win` `after` seconds after its last, then its frames a `step` apart again.
+    fn win_after(win: &mut Win, after: f64, events: Vec<Event>) {
+        let step = win.step;
+        win.step = after;
+        win.frame(events);
+        win.step = step;
+    }
+
+    /// The forks of api opened from the table by `f`: a right click on mkoenig's row while they arrive opens mkoenig's
+    /// menu there, and Esc closes it; back to the table by Esc, a click on homelab's row while the table arrives
+    /// highlights homelab.
+    fn press_while_the_forks_and_the_table_arrive(win: &mut Win, before: [usize; 5]) {
+        let owner = "mkoenig";
+        fresh_win(win, |repos| one_chosen(repos, FORKS_OF));
+        win.step = 0.01;
+        win.letter('f');
+        assert!(win.plan.is_some() && win.repaint_delay.is_zero(), "the forks did not open, or their arrival asks for no frame");
+        let cell = format!("{owner}/api");
+        let arriving = win.ink(&cell).expect("mkoenig's row is not drawn");
+        right_click_on(win, win.row(owner).center());
+        fork_menu_open(win, "a right click on mkoenig's row while the forks arrive", owner, before);
+        win.key(Key::Escape, None);
+        win_after(win, 1.0, Vec::new());
+        win.frame(Vec::new());
+        assert!(!crate::overlay::is_open(&win.ctx), "Esc left the fork menu open");
+        let whole = win.ink(&cell).expect("mkoenig's row is not drawn");
+        assert!(arriving.a() < whole.a(), "the right click did not land in the forks' arrival: {arriving:?}, then {whole:?}");
+        // Back: the table comes from the left; a third in, a click on homelab's row.
+        win.key(Key::Escape, None);
+        assert!(win.plan.is_none() && win.drew(TABLE_HEAD), "Esc did not go back to the table");
+        assert!(win.repaint_delay.is_zero(), "the table's arrival asks for no frame");
+        let arriving = win.ink(TABLE_HEAD).expect("the table's head is not drawn");
+        let at = win.dots("homelab").center() - egui::vec2(400.0, 0.0);
+        win.click(at);
+        held_in(win.repos(), "a click on homelab's row while the table arrives", Expect::Free, before);
+        said_in(win.repos(), "a click on homelab's row while the table arrives", Says::HeldOrNothing);
+        assert_eq!(win.repos().selected.as_deref(), Some("homelab"), "the click on the arriving table did not highlight homelab");
+        win_after(win, 1.0, Vec::new());
+        let whole = win.ink(TABLE_HEAD).expect("the table's head is not drawn");
+        assert!(arriving.a() < whole.a(), "the click did not land in the table's arrival: {arriving:?}, then {whole:?}");
+    }
+
+    /// bob's fork menu, its "Open on GitHub" clicked a third into its opening: refused once, bob highlighted, the menu
+    /// closed; bob's menu again, closed by Esc, and a click at once where its "Open on GitHub" stood, on its ghost: the
+    /// ghost takes nothing (no line runs, nothing opens; the forks under it take the click, as the ruling has it).
+    fn press_while_the_fork_menu_opens_and_closes(win: &mut Win, before: [usize; 5]) {
+        let part = crate::dialogs::part_id(Which::ForkMenu);
+        fresh_forks(win);
+        win.step = 0.02;
+        let was = forks_now(win).unwrap();
+        right_click_on(win, win.row(FORK_HIGHLIGHTED).center());
+        let opened = crate::overlay::shown(&win.ctx, part).map_or(1.0, |shown| shown.opacity);
+        assert!(opened > 0.0 && opened < 1.0, "the fork menu is not on its way open: {opened}");
+        let github = menu::fork_line_rects(win.menu.expect("the fork menu is not drawn"), win.repos())[1].center();
+        win.step = 0.01;
+        win.click(github);
+        // The status bar's words cross-fade: past it, so the bar says the new words alone.
+        win_after(win, 1.0, Vec::new());
+        forks_left(win, "the fork menu's Open on GitHub a third into its opening", &OnForks::HeldOn(FORK_HIGHLIGHTED.to_owned()), &was, before);
+        // Again, closed by Esc, and a click on its ghost.
+        fresh_forks(win);
+        win.step = 0.02;
+        right_click_on(win, win.row(FORK_HIGHLIGHTED).center());
+        win_after(win, 1.0, Vec::new());
+        let github = menu::fork_line_rects(win.menu.expect("the fork menu is not drawn"), win.repos())[1].center();
+        let stamp = win.repos().status_stamp();
+        win.step = 0.01;
+        win.key(Key::Escape, None);
+        win.frame(vec![Event::PointerMoved(github)]);
+        assert!(!crate::overlay::ghosts(&win.ctx).is_empty(), "the click does not land during the fork menu's ghost");
+        win.click(github);
+        win.frame(Vec::new());
+        let what = "a click on the fork menu's ghost";
+        held_in(win.repos(), what, Expect::Free, before);
+        assert!(!crate::overlay::is_open(&win.ctx) && win.repos().fork_menu().is_none(), "{what}: something opened");
+        assert_eq!(win.repos().status_stamp(), stamp, "{what}: a line ran");
+    }
+
+    /// The sidebar hidden, then shown: a third into its rows' arrival, a click on Docker's row goes to that page.
+    fn press_while_the_sidebar_arrives(win: &mut Win, before: [usize; 5]) {
+        use crate::shell::Page;
+        fresh_win(win, unchanged);
+        win.step = 0.02;
+        let toggle = win.pages_layout().toggle.center();
+        win.click(toggle);
+        win_after(win, 1.0, Vec::new());
+        assert!(!win.pages.sidebar_shown, "the sidebar did not hide");
+        // Without the sidebar the button stands where that layout puts it.
+        let hidden = crate::shell::layout(egui::vec2(win.size[0], win.size[1]), false, true).toggle.center();
+        win.click(hidden);
+        assert!(
+            win.pages.sidebar_shown && win.repaint_delay.is_zero(),
+            "the sidebar did not show, or its rows' arrival asks for no frame: {} {:?}",
+            win.pages.sidebar_shown,
+            win.repaint_delay
+        );
+        let arriving = win.ink(Page::Docker.name()).expect("the sidebar's Docker is not drawn");
+        let docker = crate::shell::page_rows(win.pages_layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
+        win.step = 0.01;
+        win.click(docker.center());
+        win.frame(Vec::new());
+        let what = "a click on Docker while the sidebar's rows arrive";
+        held_in(win.repos(), what, Expect::Free, before);
+        said_in(win.repos(), what, Says::HeldOrNothing);
+        assert_eq!(win.pages.page, Page::Docker, "{what}: not on Docker");
+        win_after(win, 1.0, Vec::new());
+        let whole = win.ink(Page::Docker.name()).expect("the sidebar's Docker is not drawn");
+        assert!(arriving.a() < whole.a(), "{what}: it did not land in the arrival: {arriving:?}, then {whole:?}");
+    }
+
+    #[test]
+    fn a_demo_with_motion_on_runs_nothing_pressed_mid_animation_on_the_forks_and_the_sidebar_and_then_asks_for_no_frame() {
+        let _live = crate::session::tests::live_git();
+        let before = reached_now();
+        let mut win = Win::new(crate::session::Session::demo(repos()));
+        crate::motion::set_on(&win.ctx, true);
+        press_while_the_forks_and_the_table_arrive(&mut win, before);
+        press_while_the_fork_menu_opens_and_closes(&mut win, before);
+        press_while_the_sidebar_arrives(&mut win, before);
+        // Past every animation's time: nothing on its way, no ghost, no overlay, and no frame asked for (past the hover
+        // tint the pointer's leaving takes off, too).
+        win_after(&mut win, 1.0, vec![Event::PointerGone]);
+        win_after(&mut win, 1.0, Vec::new());
+        for _ in 0..3 {
+            win_after(&mut win, 0.1, Vec::new());
+        }
+        assert!(crate::overlay::ghosts(&win.ctx).is_empty() && !crate::overlay::is_open(&win.ctx), "a ghost or an overlay stayed");
+        assert_eq!(win.repaint_delay, std::time::Duration::MAX, "the still window asks for a frame");
+        held_in(win.repos(), "the end of the forks' walk with motion on", Expect::Free, before);
     }
 
     /// A run a demo plays: its name, what asks for it, and its title and end among [`play_ends`].
@@ -1426,6 +1636,45 @@ pub(crate) mod tests {
             }
         }
         panic!("the demo never stopped playing");
+    }
+
+    #[test]
+    fn a_playing_demo_with_motion_on_plays_a_run_and_a_queued_one_and_then_asks_for_no_frame() {
+        let _live = crate::session::tests::live_git();
+        let before = reached_now();
+        let mut window = Window::new(crate::session::Session::playing_demo(repos()));
+        crate::motion::set_on(&window.ctx, true);
+        window.restart(crate::session::Session::playing_demo(repos()));
+        let [_, (_, three, three_end), _, _, (_, all_forks, forks_end), _] = played_asks();
+        let mut words = words_of(&three_end(play_ends()));
+        words.extend(words_of(&forks_end(play_ends())));
+        let waiting = devassist_core::repos::state::Queued::Forks(vec![FORKS_OF.to_owned()]).label();
+        words.push((devassist_core::repos::state::queued_words(&waiting, 1), false));
+        // The update of three plays, its bars easing; Update all forks, asked meanwhile, waits its turn.
+        three(window.session.repos_mut().unwrap());
+        let mut now = std::time::Duration::ZERO;
+        let mut eased = false;
+        for step in 0..6 {
+            now += window.session.tick_at(now);
+            window.frame(Vec::new());
+            eased |= window.repaint;
+            still_playing(window.repos(), &format!("the update of three with motion on, step {step}"), &words, before);
+        }
+        assert!(eased, "the played run with motion on asked for no frame");
+        all_forks(window.session.repos_mut().unwrap());
+        still_playing(window.repos(), "Update all forks asked while the update of three plays", &words, before);
+        play_out_on(&mut window, &mut now, &words, before);
+        assert!(!window.session.playing(), "the demo plays on");
+        let last = window.repos().job.as_ref().map(|job| (job.title.clone(), job.result.clone()));
+        let (title, end) = forks_end(play_ends());
+        assert_eq!(last, Some((title, Some(end))), "the queued fetch of the forks did not play to its end");
+        // At rest: whatever it shows, no frame is asked for.
+        let time = window.ctx.input(|input| input.time);
+        for (index, after) in [1.0, 2.0, 2.1, 2.2, 2.3].into_iter().enumerate() {
+            window.frame_at(if index == 0 { vec![Event::PointerGone] } else { Vec::new() }, Some(time + after));
+        }
+        assert_eq!(window.repaint_delay, std::time::Duration::MAX, "the window asks for frames after the played runs");
+        still_playing(window.repos(), "the end of the played runs with motion on", &words, before);
     }
 
     #[test]
@@ -2367,6 +2616,14 @@ pub(crate) mod tests {
         says_held_or_nothing(window, "the menu again");
     }
 
+    /// What a press on the Repositories table of `window` could change, but for the core's line: the highlight, the
+    /// ticks, the lines shown, the sort and the filter.
+    fn screen_under(window: &Window) -> String {
+        let repos = window.repos();
+        let sorted = repos.sort == devassist_core::repos::state::SortMode::Name;
+        format!("{:?} {:?} {} {sorted} {:?}", repos.selected, repos.marked, crate::repos_view::lines(repos).len(), repos.list_filter)
+    }
+
     /// What the Repositories screen of `window` shows that a press could change, but for the overlay: the highlight,
     /// the ticks, the lines shown, the sort, the filter, who has the keyboard, the core's line and how often it spoke.
     fn table_now(window: &Window) -> String {
@@ -2533,8 +2790,8 @@ pub(crate) mod tests {
     }
 
     /// The row's menu on the ticked api (for api and web), its side menu opened by the pointer resting on Migrate
-    /// (not before its time, at it), then kept open by a straight move toward it across the line above, lighting none
-    /// of them, and its first line (Move) clicked on the way's end: the Move dialog opens. Nothing runs, is written or
+    /// (not before its time, at it), then kept open by a straight move toward it across the line above Migrate (the way
+    /// is checked to cross other lines), lighting none of them, and its first line (Move) clicked on the way's end: the Move dialog opens. Nothing runs, is written or
     /// reaches out at any step.
     fn rest_and_aim_toward_the_side_menu(window: &mut Window, before: [usize; 5]) {
         use crate::theme::SUBMENU_INTENT;
@@ -2558,11 +2815,25 @@ pub(crate) mod tests {
         let side = window.submenu_pane().expect("the side menu is not drawn after the rest");
         still_held(window, "a rest on Migrate", Expect::Free, before);
         says_held_or_nothing(window, "a rest on Migrate");
-        // A straight move to the side menu's first line, a step every hundredth of a second.
-        let target = menu::side_line_rects(side)[0].center();
+        // Along Migrate to near its far end from the side menu, then a straight move to near the side menu's top corner,
+        // a step every hundredth of a second: over the rule and the line above Migrate, through the gap.
+        let lines_of_menu = menu::line_rects(window.menu_pane().unwrap());
+        let start = if side.center().x < migrate.center().x {
+            migrate.right_center() - egui::vec2(24.0, 0.0)
+        } else {
+            migrate.left_center() + egui::vec2(24.0, 0.0)
+        };
+        frame_after(window, &mut time, 0.02, vec![Event::PointerMoved(start)]);
+        let corner = if side.center().x < migrate.center().x {
+            egui::pos2(side.right() - 12.0, side.top() + 8.0)
+        } else {
+            egui::pos2(side.left() + 12.0, side.top() + 8.0)
+        };
+        let mut crossed = 0;
         for step in 1..=16u8 {
-            let at = migrate.center().lerp(target, f32::from(step) / 16.0);
+            let at = start.lerp(corner, f32::from(step) / 16.0);
             frame_after(window, &mut time, 0.01, vec![Event::PointerMoved(at)]);
+            crossed += usize::from(lines_of_menu.iter().any(|line| *line != migrate && line.contains(at)));
             let what = format!("step {step} of the aim at the side menu");
             assert_eq!(
                 (window.repos().menu_highlight(), window.submenu_pane().is_some()),
@@ -2571,6 +2842,10 @@ pub(crate) mod tests {
             );
             still_held(window, &what, Expect::Free, before);
         }
+        assert!(crossed >= 3, "the aim crossed no other line of the menu ({crossed} steps)");
+        // In the side menu, onto its first line.
+        let target = menu::side_line_rects(side)[0].center();
+        frame_after(window, &mut time, 0.01, vec![Event::PointerMoved(target)]);
         let button = |pressed| Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         frame_after(window, &mut time, 0.02, vec![button(true)]);
         frame_after(window, &mut time, 0.02, vec![button(false)]);

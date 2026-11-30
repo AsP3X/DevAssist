@@ -832,6 +832,40 @@ mod tests {
     }
 
     #[test]
+    fn real_updates_of_one_of_two_and_of_all_end_with_the_cores_titles_and_sentences() {
+        let _live = crate::session::tests::live_git();
+        let (root, settings) = behind("sentences", &["api", "docs", "web"]);
+        let mut window = live(settings, 3);
+        let ended = |window: &mut Window, start: &dyn Fn(&mut Repos)| {
+            start(window.session.repos_mut().unwrap());
+            until(window, "the run ended", |window| !window.repos().busy && window.repos().job.as_ref().is_some_and(|job| !job.running()));
+            let job = window.job();
+            (job.title.clone(), job.result.clone().expect("a run that ended with no result"))
+        };
+        // docs alone: the run is named by its row, and says it was updated.
+        let one = ended(&mut window, &|repos: &mut Repos| {
+            repos.clear_marks();
+            repos.pick("docs");
+            repos.update_chosen();
+        });
+        assert_eq!(one, ("Updating docs".to_owned(), Ok("Updated docs.".to_owned())));
+        // api and web ticked: named by their count.
+        let two = ended(&mut window, &|repos: &mut Repos| {
+            repos.clear_marks();
+            repos.toggle_mark_of("api");
+            repos.toggle_mark_of("web");
+            repos.update_chosen();
+        });
+        assert_eq!(two, ("Updating 2 repositories".to_owned(), Ok("Updated 2.".to_owned())));
+        assert!(["api", "docs", "web"].iter().all(|name| root.0.join(name).join("two").exists()), "not all were updated");
+        // Everything up to date now: "Update all" says so, whether it runs or not.
+        window.session.repos_mut().unwrap().update_all();
+        until(&mut window, "the run ended", |window| !window.repos().busy && window.repos().job.as_ref().is_none_or(|job| !job.running()));
+        assert_eq!(window.repos().status, "All 3 repositories are up to date.");
+        window.session.close();
+    }
+
+    #[test]
     fn cancel_stops_a_real_update_and_reads_cancelling_until_it_has() {
         let _live = crate::session::tests::live_git();
         // Enough checkouts that the run is still going when Cancel is pressed.

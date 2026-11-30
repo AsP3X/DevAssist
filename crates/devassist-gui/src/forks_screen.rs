@@ -1249,6 +1249,8 @@ pub(crate) mod tests {
         texts: Vec<(String, Rect, Color32)>,
         /// The filled rectangles the last frame painted.
         fills: Vec<(Rect, Color32)>,
+        /// How long after the last frame it asked for the next (`Duration::MAX` when it asked for none).
+        pub(crate) repaint_delay: std::time::Duration,
     }
 
     impl Win {
@@ -1266,6 +1268,7 @@ pub(crate) mod tests {
                 controls: Vec::new(),
                 texts: Vec::new(),
                 fills: Vec::new(),
+                repaint_delay: std::time::Duration::MAX,
             };
             win.frame(Vec::new());
             win
@@ -1345,8 +1348,15 @@ pub(crate) mod tests {
                     _ => None,
                 })
                 .collect();
+            self.repaint_delay =
+                output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
             output.drop_without_applying_deltas();
             (self.plan, self.controls, self.menu) = (plan, controls, menu);
+        }
+
+        /// The colour the last frame painted the text `words` in, the last time it painted it.
+        pub(crate) fn ink(&self, words: &str) -> Option<Color32> {
+            self.texts.iter().rev().find(|(said, ..)| said == words).map(|(_, _, colour)| *colour)
         }
 
         /// A key pressed in one frame and let go in the next, typing `text` when it is some.

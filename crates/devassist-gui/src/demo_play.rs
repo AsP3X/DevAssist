@@ -851,7 +851,14 @@ pub(crate) mod tests {
         }
         assert_eq!(behind(&session), [Some(0), Some(0), Some(2)]);
         // Cancelled while web plays: api stays updated, web and DevAssist as they were.
-        while of(&session).job.as_ref().is_some_and(|job| job.items[1].state != ItemState::Running) {
+        // Until web runs; the run ending first, or never getting there, is a failure here, not later.
+        for ticks in 0.. {
+            let job = of(&session).job.as_ref().expect("the run went before web ran");
+            if job.items[1].state == ItemState::Running {
+                break;
+            }
+            assert!(job.running(), "the run ended before web ran: {:?}", job.items.iter().map(|item| item.state).collect::<Vec<_>>());
+            assert!(ticks < 10_000, "web never ran in {ticks} ticks");
             tick(&mut session, &mut now);
         }
         of_mut(&mut session).cancel_work();
