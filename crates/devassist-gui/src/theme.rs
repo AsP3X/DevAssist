@@ -595,6 +595,9 @@ pub const MOTION_GLIDE: f32 = 0.22;
 /// How long a thing that comes into a list or a screen takes to fade in and slide [`ARRIVE_SLIDE`] into its
 /// place, in seconds.
 pub const MOTION_ARRIVE: f32 = 0.20;
+/// How long a page takes to swap with another in its place, in seconds: the old one slides [`PAGE_SLIDE`] away and
+/// fades out (eased in) as the next slides in by as much from the other side and fades in (eased out).
+pub const MOTION_PAGE: f32 = 0.28;
 /// The size, as a share of its own, a menu or a side menu opens from.
 pub const MENU_OPEN_SCALE: f32 = 0.5;
 /// The size, as a share of its own, a dialog opens from.
@@ -611,6 +614,8 @@ pub const OPEN_OVERSHOOT: f32 = 1.04;
 pub const OPEN_FADE_SHARE: f32 = 0.5;
 /// How far a thing that arrives slides into its place, in points.
 pub const ARRIVE_SLIDE: f32 = 8.0;
+/// How far a page slides as it leaves, and as the next comes in its place, in points ([`MOTION_PAGE`]).
+pub const PAGE_SLIDE: f32 = 32.0;
 /// How far from its new place a row that glides after a fold starts, at most, in points, however far it really
 /// moved: a fold of many rows glides the rows below it this far, not across the table.
 pub const GLIDE_REACH: f32 = 64.0;

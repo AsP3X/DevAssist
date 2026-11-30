@@ -1188,31 +1188,75 @@ pub(crate) fn within_arrival(ctx: &Context) -> bool {
 /// nothing, and two arrivals never stack: a part that arrives inside one that is arriving takes the outer's alone.
 /// Gives back what `contents` returned.
 pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, rooms: &[Rect], contents: impl FnOnce() -> R) -> R {
-    if arrival.whole() || within_arrival(ctx) {
-        return contents();
+    arriving_in(ctx, layer, Arriving { area: Rect::NOTHING, page: arrival, rest: arrival, keep: false }, rooms, contents).0
+}
+
+/// How [`arriving_in`] paints what is drawn: what lies in `area` as `page` and the rest as `rest`, and whether the
+/// picture of what lies in `area` is kept.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Arriving {
+    /// The page's area: a shape whose middle lies in it is the page's.
+    pub area: Rect,
+    /// How the page's shapes are painted.
+    pub page: Arrival,
+    /// How the other shapes are painted.
+    pub rest: Arrival,
+    /// Whether the page's shapes are given back as painted, for a ghost.
+    pub keep: bool,
+}
+
+/// [`arriving`], with each shape whose middle lies in `how.area` painted as `how.page` and the rest as `how.rest`.
+/// With `how.keep`, also gives back the page's shapes (no pane among them) as they were painted, each cut to the room
+/// it lies in and to the area: the page's last picture, which a ghost repaints when another page comes in its place.
+pub(crate) fn arriving_in<R>(
+    ctx: &Context,
+    layer: egui::LayerId,
+    how: Arriving,
+    rooms: &[Rect],
+    contents: impl FnOnce() -> R,
+) -> (R, Vec<egui::epaint::ClippedShape>) {
+    let moving = (!how.page.whole() || !how.rest.whole()) && !within_arrival(ctx);
+    if !moving && !how.keep {
+        return (contents(), Vec::new());
     }
     let start = shapes_on(ctx, layer);
-    ctx.data_mut(|data| data.insert_temp(within_id(), Within));
+    if moving {
+        ctx.data_mut(|data| data.insert_temp(within_id(), Within));
+    }
     let inner = contents();
-    ctx.data_mut(|data| data.remove::<Within>(within_id()));
+    if moving {
+        ctx.data_mut(|data| data.remove::<Within>(within_id()));
+    }
     let end = shapes_on(ctx, layer);
+    let mut kept = Vec::new();
     ctx.graphics_mut(|layers| {
         let list = layers.entry(layer);
         let mut sheet = None;
         for index in start..end {
             list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
-                if !pane_part(&clipped.shape, &mut sheet) {
-                    let at = clipped.shape.visual_bounding_rect().center();
-                    if let Some(room) = rooms.iter().find(|room| room.contains(at)) {
+                if pane_part(&clipped.shape, &mut sheet) {
+                    return;
+                }
+                let at = clipped.shape.visual_bounding_rect().center();
+                let room = rooms.iter().find(|room| room.contains(at));
+                let inside = how.area.contains(at);
+                if moving {
+                    let arrival = if inside { how.page } else { how.rest };
+                    if let Some(room) = room {
                         clipped.clip_rect = clipped.clip_rect.intersect(*room);
                     }
                     clipped.shape.translate(arrival.offset);
                     crate::overlay::faded(&mut clipped.shape, arrival.opacity);
                 }
+                if how.keep && inside {
+                    let mut copy = clipped.clone();
+                    copy.clip_rect = room.map_or(copy.clip_rect, |room| copy.clip_rect.intersect(*room)).intersect(how.area);
+                    kept.push(copy);
+                }
             });
         }
     });
-    inner
+    (inner, kept)
 }
 
 #[cfg(test)]

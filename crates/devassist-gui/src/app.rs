@@ -19,6 +19,7 @@ use crate::repos_view::Status;
 use crate::screenshot;
 use crate::session::Session;
 use crate::shell::{self, Page, Shown};
+use crate::swap::{Swap, Way};
 use crate::theme::{self, ARRIVE_SLIDE, Mode, NOTICE_TIME, RESIZE_SETTLE, Surface};
 use crate::widgets;
 
@@ -228,12 +229,14 @@ pub(crate) struct Pages {
     screen: Screen,
     /// What the forks screen keeps between frames.
     forks: forks_screen::Screen,
+    /// The swap of the table and the forks in the screen's place: the page that went and the page that comes.
+    swap: Swap<On>,
 }
 
 impl Default for Pages {
     /// As the window starts: on the Repositories page, the sidebar shown.
     fn default() -> Pages {
-        Pages { page: Page::default(), sidebar_shown: true, screen: Screen::default(), forks: forks_screen::Screen::default() }
+        Pages { page: Page::default(), sidebar_shown: true, screen: Screen::default(), forks: forks_screen::Screen::default(), swap: Swap::default() }
     }
 }
 
@@ -328,23 +331,31 @@ impl Pages {
         let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
-        // The screen that comes in another's place fades in and slides from the side it comes from: the forks from the
-        // right, the table back from the left. Its glass is whole at once; what was there goes.
+        // The page that comes in another's place (the toolbar's and the panel's contents) swaps with it as a pair
+        // (`swap`): the forks come from the right as the table's ghost leaves to the left, the table back from the left
+        // as the forks' leave to the right. What the screen draws elsewhere (in the top row, in the status bar) fades in
+        // and slides a little from the same side. Its glass is whole at once.
         let key = match &planned.forks {
             Some(_) => On::Forks(session.repos().and_then(|repos| repos.forks.as_ref()).map_or_default(|view| view.repo.clone())),
             None if planned.on_repositories => On::Table,
             None => On::Elsewhere,
         };
-        let arrival = match (widgets::came(&ctx, screen_arrival(), key.clone()), &key) {
-            (Some((since, _)), On::Forks(_)) => widgets::arrive(&ctx, screen_arrival().with(since), vec2(ARRIVE_SLIDE, 0.0)),
-            (Some((since, On::Forks(_))), On::Table) => widgets::arrive(&ctx, screen_arrival().with(since), vec2(-ARRIVE_SLIDE, 0.0)),
+        let came = widgets::came(&ctx, screen_arrival(), key.clone());
+        let rest = match (&came, &key) {
+            (Some((since, _)), On::Forks(_)) => widgets::arrive(&ctx, screen_arrival().with(*since), vec2(ARRIVE_SLIDE, 0.0)),
+            (Some((since, On::Forks(_))), On::Table) => widgets::arrive(&ctx, screen_arrival().with(*since), vec2(-ARRIVE_SLIDE, 0.0)),
             _ => widgets::Arrival::WHOLE,
         };
+        let swap = came.as_ref().and_then(|(since, from)| way(from, &key).map(|way| (*since, way)));
+        let page = self.swap.page(&ctx, &key, swap).unwrap_or(rest);
         let layer = ui.layer_id();
         // What comes stays inside the glass it is drawn on: the top row's and the toolbar's capsules, the panel.
         let mut rooms: Vec<egui::Rect> = planned.wants().as_slice().iter().map(|want| want.rect).collect();
         rooms.push(planned.layout.panel);
-        widgets::arriving(&ctx, layer, arrival, &rooms, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
+        let area = planned.layout.toolbar.union(planned.layout.panel);
+        let how = widgets::Arriving { area, page, rest, keep: motion::on(&ctx) };
+        let ((), kept) = widgets::arriving_in(&ctx, layer, how, &rooms, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
+        self.swap.after(&ctx, layer, (&key, page), kept, area);
         // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
         // their filter has no keyboard.
         if !session.repos().is_some_and(forks_screen::shown) {
@@ -391,6 +402,17 @@ enum On {
     Forks(String),
     Table,
     Elsewhere,
+}
+
+/// Which way the screen's place swaps pages when it comes to show `to` in place of `from`: deeper from the table to a
+/// repository's forks, back from the forks to the table; `None` for any other change, which is no swap: the pages the
+/// sidebar chooses besides Repositories are one placeholder, which comes at once.
+fn way(from: &On, to: &On) -> Option<Way> {
+    match (from, to) {
+        (On::Table, On::Forks(_)) => Some(Way::Deeper),
+        (On::Forks(_), On::Table) => Some(Way::Back),
+        _ => None,
+    }
 }
 
 /// The place of the window's screen, as it notes which screen it shows ([`widgets::came`]) and names its arrival.
@@ -777,24 +799,186 @@ mod tests {
         assert_eq!(window.pages.page, Page::Docker, "the click on Docker's place missed it");
     }
 
+    /// What one frame of a [`Running`] window showed in a swap: each word's place and colour, how the swap's ghost was
+    /// painted, whether a frame was asked for, the glass wanted and the panes painted.
+    type Swapped = (Vec<Option<(egui::Pos2, Color32)>>, Option<widgets::Arrival>, bool, Vec<crate::baker::Want>, Vec<egui::Rect>);
+
+    /// The frames of a swap: the last before it, those up to the one its time starts in, and five after.
+    type SwapFrames = (Swapped, Vec<Swapped>, [Swapped; 5]);
+
+    /// How the last frame of `window` showed `words`.
+    fn swapped(window: &Running, words: &[&str]) -> Swapped {
+        let inks = words.iter().map(|words| window.ink(words)).collect();
+        (inks, window.pages.swap.ghost(), window.repaint, window.wanted.clone(), window.panes.clone())
+    }
+
+    /// The frames of the swap `change` makes in `window`, each as it showed `words`: the last frame before it (after
+    /// `change`, which may draw frames of its own); the frames up to the one its time starts in (its first, and the
+    /// next when the first baked glass, with motion on); then half its time later, just before its end, just past it,
+    /// and two more.
+    fn swap_frames(window: &mut Running, change: impl FnOnce(&mut Running), words: &[&str]) -> SwapFrames {
+        change(window);
+        let before = swapped(window, words);
+        let bakes = crate::baker::bakes();
+        window.frame(0.01, Vec::new());
+        let mut first = vec![swapped(window, words)];
+        if crate::baker::bakes() > bakes && motion::on(&window.ctx) {
+            window.frame(0.01, Vec::new());
+            first.push(swapped(window, words));
+        }
+        let page = f64::from(theme::MOTION_PAGE);
+        let later = [page / 2.0, page / 2.0 - 0.002, 0.003, 0.1, 0.1].map(|after| {
+            window.frame(after, Vec::new());
+            swapped(window, words)
+        });
+        (before, first, later)
+    }
+
+    /// A swap `way` seen with motion off (`still`) and on (`moving`), from [`swap_frames`], of a word of the page that
+    /// comes (`new`) and of the page that goes (`old`): without motion the new page is whole at its place at once and the
+    /// old is gone, no ghost; with motion the new page starts from nothing, [`theme::PAGE_SLIDE`] off its place on the
+    /// side `way` comes from, while the ghost of the old is whole where it was; half its time later both are seven
+    /// eighths of the way (the new eased out, the ghost slid away and faded eased in); just before the end the ghost is
+    /// still painted; just past it the ghost is gone and the new page is whole at its place; at rest no frame is asked
+    /// for. The glass wanted and the panes painted are the still window's throughout.
+    fn a_swap(still: &SwapFrames, moving: &SwapFrames, way: Way, (new, old): (usize, usize)) {
+        let (_, still_first, still) = still;
+        let (before, first, moving) = moving;
+        let (place, ink) = still[4].0[new].unwrap_or_else(|| panic!("word {new} is not painted at rest"));
+        let (was, was_ink) = before.0[old].unwrap_or_else(|| panic!("word {old} was not painted before the swap"));
+        for (frame, look) in still_first.iter().chain(still.iter()).enumerate() {
+            assert_eq!((look.0[new], look.0[old], look.1), (Some((place, ink)), None, None), "still frame {frame}");
+        }
+        assert!(!still[4].2, "a still window asks for frames at rest");
+        let rest = (&still[4].3, &still[4].4);
+        for (frame, look) in first.iter().chain(moving.iter()).enumerate() {
+            assert_eq!((&look.3, &look.4), rest, "frame {frame}: the glass wanted or the panes painted");
+        }
+        let close =
+            |at: egui::Pos2, to: egui::Pos2, colour: Color32, alpha: f32| (at - to).length() < 1e-3 && (f32::from(colour.a()) - alpha).abs() <= 2.0;
+        for (frame, look) in first.iter().enumerate() {
+            let (at, colour) = look.0[new].unwrap();
+            assert!(close(at, place + way.from(), colour, 0.0), "start frame {frame}: the new page at {at:?} {colour:?}, not from {:?}", way.from());
+            assert_eq!(look.0[old], Some((was, was_ink)), "start frame {frame}: the ghost is not where the old page was");
+            assert_eq!(look.1, Some(widgets::Arrival::WHOLE), "start frame {frame}");
+            assert!(look.2, "start frame {frame}: the swap asks for no frame");
+        }
+        let half = &moving[0];
+        let (at, colour) = half.0[new].unwrap();
+        assert!(close(at, place + way.from() * 0.125, colour, f32::from(ink.a()) * 0.875), "half: the new page at {at:?} {colour:?}");
+        let (at, colour) = half.0[old].unwrap();
+        assert!(close(at, was + way.away() * 0.125, colour, f32::from(was_ink.a()) * 0.875), "half: the ghost at {at:?} {colour:?}");
+        let ghost = half.1.expect("no ghost half way");
+        assert!((ghost.opacity - 0.875).abs() < 1e-3 && (ghost.offset - way.away() * 0.125).length() < 1e-3, "half: {ghost:?}");
+        assert!(moving[1].1.is_some() && moving[1].0[old].is_some(), "the ghost went before its time");
+        assert_eq!((moving[2].0[new], moving[2].0[old], moving[2].1), (Some((place, ink)), None, None), "just past its time");
+        assert_eq!(moving[4].0, still[4].0, "at rest");
+        assert!(!moving[4].2, "at rest a frame was asked for");
+    }
+
     #[test]
-    fn the_forks_come_from_the_right_and_the_table_back_from_the_left_and_no_glass_moves_or_bakes_more() {
-        let words = ["Fork", "Repository", "Repositories"];
+    fn a_page_slides_out_as_the_next_slides_in_and_back_the_other_way_and_no_glass_moves_or_bakes_more() {
+        // The forks table's head, the Repositories table's head, and a row of the sidebar, which never moves.
+        let words = ["Fork", "Repository", "Docker"];
         let open = |window: &mut Running| demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
         let back = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
         let mut seen = Vec::new();
         for motion in [false, true] {
             let (mut window, before) = at_rest(motion, true);
-            let forks = after_change(&mut window, open, &arrival_frames(), &words[..1]);
-            let table = after_change(&mut window, back, &arrival_frames(), &words[1..]);
+            let sidebar = window.ink("Docker");
+            let forks = swap_frames(&mut window, open, &words);
+            let table = swap_frames(&mut window, back, &words);
             assert!(window.session.repos().unwrap().forks.is_none());
+            for (frame, look) in forks.1.iter().chain(&forks.2).chain(&table.1).chain(&table.2).enumerate() {
+                assert_eq!(look.0[2], sidebar, "frame {frame}: the sidebar's row moved");
+            }
             seen.push((forks, table, crate::baker::bakes() - before));
         }
         let [(still_forks, still_table, still_bakes), (moving_forks, moving_table, moving_bakes)] = &seen[..] else { unreachable!() };
         assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
-        an_arrival(still_forks, moving_forks, &[true], egui::vec2(theme::ARRIVE_SLIDE, 0.0));
-        // The sidebar's rows are the shell's: there at once.
-        an_arrival(still_table, moving_table, &[true, false], egui::vec2(-theme::ARRIVE_SLIDE, 0.0));
+        // The forks' toolbar is new glass: the swap's first frame bakes it, and its time starts in the next.
+        assert_eq!(moving_forks.1.len(), 2, "the forks' first frame baked no glass, or its time did not wait for it");
+        a_swap(still_forks, moving_forks, Way::Deeper, (0, 1));
+        a_swap(still_table, moving_table, Way::Back, (1, 0));
+    }
+
+    #[test]
+    fn a_click_during_a_swap_lands_on_the_new_page_at_its_final_place_and_never_on_the_ghost() {
+        let open = |window: &mut Running| demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        let (mut still, _) = at_rest(false, true);
+        open(&mut still);
+        still.frame(0.01, Vec::new());
+        let forks = still.session.repos().unwrap().forks.as_ref().unwrap();
+        // A fork painted on the screen, not the one highlighted.
+        let chosen = forks.chosen().map(|fork| fork.owner.clone());
+        let (owner, words) = forks
+            .forks
+            .iter()
+            .map(|fork| (fork.owner.clone(), format!("{}/{}", fork.owner, fork.name)))
+            .filter(|(owner, words)| still.ink(words).is_some() && Some(owner) != chosen.as_ref())
+            .nth(1)
+            .expect("too few forks painted");
+        let (place, _) = still.ink(&words).unwrap();
+        let (mut window, _) = at_rest(true, true);
+        open(&mut window);
+        for after in [0.01, 0.01, 0.05] {
+            window.frame(after, Vec::new());
+        }
+        let (painted, _) = window.ink(&words).unwrap();
+        assert!(painted.x > place.x + 1.0, "the forks are not on their way in: {painted:?} for {place:?}");
+        assert!(window.pages.swap.ghost().is_some(), "no ghost of the table");
+        let picked = window.session.repos().unwrap().selected.clone();
+        window.click(place + egui::vec2(4.0, 6.0), 0.01);
+        assert!(window.pages.swap.ghost().is_some(), "the click came after the swap");
+        let repos = window.session.repos().unwrap();
+        let forks = repos.forks.as_ref().expect("the click closed the forks");
+        assert_eq!(forks.chosen().map(|fork| fork.owner.clone()), Some(owner.clone()), "the click on {owner}'s final place missed it");
+        assert_eq!(repos.selected, picked, "the click landed on the table's ghost");
+    }
+
+    #[test]
+    fn a_swap_back_midway_turns_from_where_both_pages_are_and_never_jumps() {
+        let words = ["Fork", "Repository"];
+        let (mut window, _) = at_rest(true, true);
+        demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        for after in [0.01, 0.01, 0.07] {
+            window.frame(after, Vec::new());
+        }
+        // Back: its press's last frame still draws the forks on their way in, over the table's ghost.
+        window.click(window.layout().toggle.center(), 0.01);
+        assert!(window.session.repos().unwrap().forks.is_none(), "back closed nothing");
+        let was = words.map(|words| window.ink(words).unwrap_or_else(|| panic!("{words} is not painted before the swap back")));
+        let ghost = window.pages.swap.ghost().expect("no ghost of the table before the swap back");
+        assert!(ghost.opacity < 1.0 && was[0].1.a() < 250, "the swap was not under way: {ghost:?} {was:?}");
+        // The swap back, in the same instant: both are where they were.
+        window.frame(0.0, Vec::new());
+        for (index, words) in words.iter().enumerate() {
+            let (at, colour) = window.ink(words).unwrap_or_else(|| panic!("{words} is gone in the swap back"));
+            assert!(
+                (at - was[index].0).length() < 1e-3 && colour.a().abs_diff(was[index].1.a()) <= 1,
+                "{words} jumped from {:?} to {:?}",
+                was[index],
+                (at, colour)
+            );
+        }
+        // Then the table comes on from the left and the forks' ghost goes on to the right, never back.
+        let mut seen = vec![words.map(|words| window.ink(words))];
+        for _ in 0..20 {
+            window.frame(0.02, Vec::new());
+            seen.push(words.map(|words| window.ink(words)));
+        }
+        let x = |ink: Option<(egui::Pos2, Color32)>| ink.map(|(at, _)| at.x);
+        let alpha = |ink: Option<(egui::Pos2, Color32)>| ink.map_or(0, |(_, colour)| colour.a());
+        for pair in seen.windows(2) {
+            assert!(x(pair[0][1]) <= x(pair[1][1]) && alpha(pair[0][1]) <= alpha(pair[1][1]), "the table went back: {pair:?}");
+            assert!(alpha(pair[0][0]) >= alpha(pair[1][0]), "the forks' ghost came back: {pair:?}");
+            if let (Some(a), Some(b)) = (x(pair[0][0]), x(pair[1][0])) {
+                assert!(a <= b, "the forks' ghost went left: {pair:?}");
+            }
+        }
+        assert!(seen.last().unwrap()[0].is_none() && window.pages.swap.ghost().is_none(), "the forks' ghost stayed");
+        window.frame(0.1, Vec::new());
+        assert!(!window.repaint, "at rest a frame was asked for");
     }
 
     #[test]

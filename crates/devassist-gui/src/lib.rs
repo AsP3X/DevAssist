@@ -20,6 +20,7 @@ pub mod repos_view;
 pub mod screenshot;
 pub mod session;
 pub mod shell;
+pub mod swap;
 pub mod table;
 pub mod theme;
 pub mod widgets;
