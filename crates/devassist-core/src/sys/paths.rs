@@ -22,8 +22,8 @@ pub fn same_path(left: &Path, right: &Path) -> bool {
 /// without a trailing one, and on Windows in lower case. Two paths are the
 /// same path when these are equal, so a set of them finds a path at once.
 pub fn compared(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let text = text.trim_end_matches('/').to_string();
+    let mut text = path.to_string_lossy().replace('\\', "/");
+    text.truncate(text.trim_end_matches('/').len());
     if cfg!(windows) {
         text.to_lowercase()
     } else {

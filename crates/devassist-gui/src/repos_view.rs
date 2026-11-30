@@ -230,7 +230,8 @@ fn repo_line(repos: &Repos, repo: &LocalRepo, known: &Known<'_>) -> RepoLine {
     RepoLine {
         key: repo.folder.clone(),
         name: repo.folder.clone(),
-        watched: known.watched.contains(&paths::compared(&repo.path)),
+        // Nothing to compare with when nothing is watched.
+        watched: !known.watched.is_empty() && known.watched.contains(&paths::compared(&repo.path)),
         ticked: known.marked.contains(repo.folder.as_str()),
         chosen: repos.selected.as_deref() == Some(repo.folder.as_str()),
         folder: repo.path.display().to_string(),
