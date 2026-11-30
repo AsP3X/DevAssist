@@ -17,19 +17,10 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
 
 use crate::repos_view::Line;
 use crate::table;
-
-/// A frame slower than this misses a display at 120 frames a second.
-const FAST: Duration = Duration::from_micros(8_333);
-/// A frame slower than this misses a display at 60 frames a second.
-const SLOW: Duration = Duration::from_micros(16_667);
-/// The longest the script waits for the played update to end before it ends the log anyway.
-const MOST_WAIT: f64 = 90.0;
-/// How long after the played update ended the log goes on: the dialog's last frames, then its closing.
-const AFTER_RUN: f64 = 1.5;
-/// How far the pointer moves over the table between two of its steps, and so how often it steps, in seconds.
-const HOVER_STEP: f64 = 0.06;
-/// The time between a press and its letting go, in seconds.
-const HOLD: f64 = 0.06;
+use crate::theme::{
+    BENCH_AFTER_RUN as AFTER_RUN, BENCH_END, BENCH_FAST as FAST, BENCH_FORKS_STAY, BENCH_GAP, BENCH_HOLD as HOLD, BENCH_HOVER_STEP as HOVER_STEP,
+    BENCH_MOST_WAIT as MOST_WAIT, BENCH_SHORT, BENCH_SLOW as SLOW, BENCH_START, BENCH_TYPING, BENCH_WHEEL, BENCH_WHEEL_TURNS,
+};
 
 /// When the process started, as near as the program can tell: the first thing `main` does is [`mark_start`].
 static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -41,7 +32,7 @@ pub fn mark_start() {
 
 /// Where a step of the script acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
+pub(crate) enum Target {
     /// The middle of the row of the repository with this key, as the table places it now.
     Row(&'static str),
     /// The middle of the table's panel.
@@ -52,7 +43,7 @@ pub enum Target {
 
 /// One step of the script.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step {
+pub(crate) enum Step {
     /// The pointer moves to the target.
     Move(Target),
     /// A pointer button goes down at the target.
@@ -76,7 +67,7 @@ pub enum Step {
 /// A step, due this many seconds after the window's first frame (after the run ended, for the steps after
 /// [`Step::AwaitRun`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Scripted {
+pub(crate) struct Scripted {
     /// When it is due, in seconds.
     pub at: f64,
     /// What it does.
@@ -88,9 +79,9 @@ const HOVERED: [&str; 8] = ["dotfiles", "homelab", "recipes", "api", "customer-p
 
 /// The fixed script, in order of time; the times after [`Step::AwaitRun`] count from the end of the played update.
 #[must_use]
-pub fn script() -> Vec<Scripted> {
+pub(crate) fn script() -> Vec<Scripted> {
     let mut steps = Vec::new();
-    let mut at = 1.0;
+    let mut at = BENCH_START;
     let mut add = |at: f64, step: Step| steps.push(Scripted { at, step });
     // The pointer over the rows, down and back up.
     for row in HOVERED.iter().chain(HOVERED.iter().rev()) {
@@ -99,60 +90,60 @@ pub fn script() -> Vec<Scripted> {
     }
     // The row's menu by a right click on api, closed by Esc.
     let api = Target::Row("api");
-    at += 0.5;
+    at += BENCH_SHORT;
     for (offset, step) in click(api, PointerButton::Secondary) {
         add(at + offset, step);
     }
-    at += 1.0;
+    at += BENCH_GAP;
     for (offset, step) in key(Key::Escape) {
         add(at + offset, step);
     }
     // api picked by a click, the Remove dialog by Delete, closed by Esc.
-    at += 1.0;
+    at += BENCH_GAP;
     for (offset, step) in click(api, PointerButton::Primary) {
         add(at + offset, step);
     }
-    at += 0.5;
+    at += BENCH_SHORT;
     for (offset, step) in key(Key::Delete) {
         add(at + offset, step);
     }
-    at += 1.0;
+    at += BENCH_GAP;
     for (offset, step) in key(Key::Escape) {
         add(at + offset, step);
     }
     // The forks of the highlighted api (f), and back by the round button.
-    at += 1.0;
+    at += BENCH_GAP;
     add(at, Step::Type("f"));
-    at += 1.5;
+    at += BENCH_FORKS_STAY;
     for (offset, step) in click(Target::Back, PointerButton::Primary) {
         add(at + offset, step);
     }
     // The table scrolled down and up again.
-    at += 1.0;
+    at += BENCH_GAP;
     add(at, Step::Move(Target::Panel));
-    for turn in 0..60 {
-        at += 1.0 / 60.0;
-        add(at, Step::Wheel(if turn < 30 { -20.0 } else { 20.0 }));
+    for turn in 0..BENCH_WHEEL_TURNS {
+        at += 1.0 / f64::from(BENCH_WHEEL_TURNS);
+        add(at, Step::Wheel(if turn < BENCH_WHEEL_TURNS / 2 { -BENCH_WHEEL } else { BENCH_WHEEL }));
     }
     // The filter: "/" to type into it, "api" a letter at a time, Esc to clear it.
-    at += 0.5;
+    at += BENCH_SHORT;
     add(at, Step::Type("/"));
     for letter in ["a", "p", "i"] {
-        at += 0.2;
+        at += BENCH_TYPING;
         add(at, Step::Type(letter));
     }
-    at += 0.5;
+    at += BENCH_SHORT;
     for (offset, step) in key(Key::Escape) {
         add(at + offset, step);
     }
     // A played update of all (U), waited for; its dialog closed by Esc once it has ended.
-    at += 1.0;
+    at += BENCH_GAP;
     add(at, Step::Type("U"));
     add(at + HOLD, Step::AwaitRun);
     for (offset, step) in key(Key::Escape) {
         add(AFTER_RUN + offset, step);
     }
-    add(AFTER_RUN + 1.0, Step::End);
+    add(AFTER_RUN + BENCH_END, Step::End);
     steps
 }
 
@@ -168,7 +159,7 @@ fn key(key: Key) -> [(f64, Step); 2] {
 
 /// Where the script's targets are in this frame: the table's panel, the shell's button back, the table's lines and how
 /// far they are scrolled.
-pub struct Places<'a> {
+pub(crate) struct Places<'a> {
     /// The table's panel.
     pub panel: Rect,
     /// The sidebar button's place: the round button back while the forks show.
@@ -183,7 +174,7 @@ impl Places<'_> {
     /// The point of `target`: the middle of the row of a repository (across the table's middle, at its row's height),
     /// the panel's or the button's middle. A row that is not in the table is the panel's middle.
     #[must_use]
-    pub fn point(&self, target: Target) -> Pos2 {
+    pub(crate) fn point(&self, target: Target) -> Pos2 {
         match target {
             Target::Row(key) => table::dots_rect(self.panel, self.lines, self.scroll, key)
                 .map_or(self.panel.center(), |dots| Pos2::new(self.panel.center().x, dots.center().y)),
@@ -195,7 +186,7 @@ impl Places<'_> {
 
 /// The input events `step` gives, at `places`.
 #[must_use]
-pub fn events(step: Step, places: &Places<'_>) -> Vec<Event> {
+pub(crate) fn events(step: Step, places: &Places<'_>) -> Vec<Event> {
     let button = |target, button, pressed| Event::PointerButton { pos: places.point(target), button, pressed, modifiers: Modifiers::NONE };
     let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
     match step {
@@ -218,7 +209,7 @@ pub fn events(step: Step, places: &Places<'_>) -> Vec<Event> {
 
 /// One frame as the log keeps it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Frame {
+pub(crate) struct Frame {
     /// When it started, since the window's first frame.
     pub at: Duration,
     /// The CPU time from the input hook to the end of the window's update.
@@ -233,7 +224,7 @@ pub struct Frame {
 
 /// What the log says of all its frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Summary {
+pub(crate) struct Summary {
     /// How many frames.
     pub frames: usize,
     /// The median, the 95th percentile and the worst of the frames' update time.
@@ -255,7 +246,7 @@ pub struct Summary {
 /// The median, the 95th percentile (the value below which 95 of 100 lie, the nearest rank) and the largest of
 /// `values`; zeros for none.
 #[must_use]
-pub fn spread(mut values: Vec<Duration>) -> [Duration; 3] {
+pub(crate) fn spread(mut values: Vec<Duration>) -> [Duration; 3] {
     if values.is_empty() {
         return [Duration::ZERO; 3];
     }
@@ -266,7 +257,7 @@ pub fn spread(mut values: Vec<Duration>) -> [Duration; 3] {
 
 /// The summary of `frames`, the first of which ended `first_frame` after the process started.
 #[must_use]
-pub fn summary(frames: &[Frame], first_frame: Option<Duration>) -> Summary {
+pub(crate) fn summary(frames: &[Frame], first_frame: Option<Duration>) -> Summary {
     let updates: Vec<Duration> = frames.iter().map(|frame| frame.update).collect();
     let baked: Vec<Duration> = frames.iter().filter_map(|frame| frame.bake).collect();
     Summary {
@@ -288,7 +279,7 @@ fn micros(duration: Duration) -> u128 {
 
 /// The log's text: the summary, then one line per frame.
 #[must_use]
-pub fn text(frames: &[Frame], summary: &Summary) -> String {
+pub(crate) fn text(frames: &[Frame], summary: &Summary) -> String {
     let three =
         |[median, p95, worst]: [Duration; 3]| format!("median {} us, 95th percentile {} us, worst {} us", micros(median), micros(p95), micros(worst));
     let mut out = String::new();
@@ -326,7 +317,7 @@ pub fn text(frames: &[Frame], summary: &Summary) -> String {
 
 /// The frame log of a window started with `--bench`: where it is written, the script's steps still to come, and the
 /// frames so far.
-pub struct Log {
+pub(crate) struct Log {
     path: PathBuf,
     steps: std::collections::VecDeque<Scripted>,
     frames: Vec<Frame>,
@@ -345,14 +336,14 @@ pub struct Log {
 impl Log {
     /// A log for `path`, at the start of the script.
     #[must_use]
-    pub fn new(path: PathBuf) -> Log {
+    pub(crate) fn new(path: PathBuf) -> Log {
         Log { path, steps: script().into(), frames: Vec::new(), first: None, began: None, run_ended: None, over: false, done: false }
     }
 
     /// In the input hook: notes the frame's start and adds the events of the steps that are due to `input`, their
     /// targets at `places`; `playing` is whether the played update is still running. Asks for the next frame while the
     /// script goes on.
-    pub fn input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput, places: &Places<'_>, playing: bool) {
+    pub(crate) fn input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput, places: &Places<'_>, playing: bool) {
         let now = Instant::now();
         self.began = Some(now);
         let first = *self.first.get_or_insert(now);
@@ -390,7 +381,7 @@ impl Log {
     /// At the end of the window's update: notes the frame, with the time `bake` the baker took in it and what eframe
     /// measured of the frame before (`eframe`, seconds). When the script is over, writes the log and asks the window to
     /// close.
-    pub fn end(&mut self, ctx: &egui::Context, bake: Option<Duration>, eframe: Option<f32>) {
+    pub(crate) fn end(&mut self, ctx: &egui::Context, bake: Option<Duration>, eframe: Option<f32>) {
         let (Some(first), Some(began)) = (self.first, self.began.take()) else { return };
         let at = began.duration_since(first);
         let gap = self.frames.last().map(|last| at.saturating_sub(last.at));

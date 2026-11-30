@@ -107,20 +107,19 @@ pub struct Screen {
     menu: Option<(String, Anchor, Rect)>,
 }
 
-#[cfg(test)]
 impl Screen {
     /// The key of the row the open menu belongs to.
+    #[cfg(test)]
     pub(crate) fn menu_row(&self) -> Option<&str> {
         self.menu.as_ref().map(|(key, ..)| key.as_str())
     }
 
     /// What the open menu stands at.
+    #[cfg(test)]
     pub(crate) fn menu_at(&self) -> Option<Anchor> {
         self.menu.as_ref().map(|(_, anchor, _)| *anchor)
     }
-}
 
-impl Screen {
     /// How far the table's lines are moved up.
     pub(crate) fn scroll(&self) -> f32 {
         self.scroll

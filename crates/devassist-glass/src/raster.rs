@@ -504,7 +504,7 @@ impl Bitmap {
 /// each pixel.
 // New code, not from Quill.
 #[must_use]
-pub fn image_of_bytes(w: usize, h: usize, bytes: &[u8]) -> Option<ColorImage> {
+pub(crate) fn image_of_bytes(w: usize, h: usize, bytes: &[u8]) -> Option<ColorImage> {
     if bytes.len() != w * h * 4 {
         return None;
     }

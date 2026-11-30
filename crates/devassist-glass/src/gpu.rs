@@ -36,8 +36,9 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ROW_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 /// How long to wait for the GPU to hand a picture back.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// How many inputs with a key the device keeps as textures: the newest; a window's panes share two.
-const INPUTS_KEPT: usize = 4;
+/// How many inputs with a key the device keeps as textures, the last used: two for each blur of glass a window's panes
+/// use (their body and their rim), with room to spare.
+const INPUTS_KEPT: usize = 8;
 
 /// The window's GPU device, with what has been built on it for shaders.
 struct Gpu {
@@ -48,8 +49,10 @@ struct Gpu {
     pipelines: Mutex<HashMap<u64, Arc<Built>>>,
     /// Held while one picture is drawn and read back.
     busy: Mutex<()>,
-    /// The textures of the last inputs that came with a key, newest last: each key, its size and its texture.
+    /// The textures of the last inputs that came with a key, the last used last: each key, its size and its texture.
     inputs: Mutex<Vec<KeptInput>>,
+    /// The two samplers inputs are read with: mirroring past their edges, and repeating their edge pixels.
+    samplers: [wgpu::Sampler; 2],
 }
 
 /// An input's texture kept on the device: its key, its size and the texture.
@@ -81,7 +84,18 @@ pub fn install(device: wgpu::Device, queue: wgpu::Queue) {
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(VERTEX)),
     });
     // A second call would only find the same device already kept.
-    let _ = GPU.set(Gpu { device, queue, vertex, pipelines: Mutex::default(), busy: Mutex::default(), inputs: Mutex::default() });
+    let sampler = |address| {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shader effect sampler"),
+            address_mode_u: address,
+            address_mode_v: address,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        })
+    };
+    let samplers = [sampler(wgpu::AddressMode::MirrorRepeat), sampler(wgpu::AddressMode::ClampToEdge)];
+    let _ = GPU.set(Gpu { device, queue, vertex, pipelines: Mutex::default(), busy: Mutex::default(), inputs: Mutex::default(), samplers });
 }
 
 /// Whether there is a GPU device to run shaders on.
@@ -260,13 +274,18 @@ impl Gpu {
     }
 
     /// The texture of `input`: the one kept under its key when it has one of that size, else made of its bytes now
-    /// (and kept under its key, the oldest kept going when there are more than [`INPUTS_KEPT`]).
+    /// (and kept under its key, the one used longest ago going when there are more than [`INPUTS_KEPT`]). One found is
+    /// the last used now.
     fn input_texture(&self, input: &Input<'_>) -> wgpu::Texture {
         let size = (input.w, input.h);
-        if let Some(key) = input.key
-            && let Some((.., texture)) = lock(&self.inputs).iter().find(|(kept, at, _)| *kept == key && *at == size)
-        {
-            return texture.clone();
+        if let Some(key) = input.key {
+            let mut kept = lock(&self.inputs);
+            if let Some(at) = kept.iter().position(|(other, at, _)| *other == key && *at == size) {
+                let found = kept.remove(at);
+                let texture = found.2.clone();
+                kept.push(found);
+                return texture;
+            }
         }
         let texture = self.texture(size, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
         self.queue.write_texture(
@@ -283,6 +302,12 @@ impl Gpu {
             kept.drain(..over);
         }
         texture
+    }
+
+    /// The keys of the inputs kept, the one used longest ago first.
+    #[cfg(test)]
+    fn kept_keys(&self) -> Vec<u64> {
+        lock(&self.inputs).iter().map(|(key, ..)| *key).collect()
     }
 
     fn draw(&self, program: &Program, size: (u32, u32), block: &[u8], inputs: &[Input<'_>]) -> Result<Vec<u8>, String> {
@@ -303,15 +328,7 @@ impl Gpu {
             }
             let texture = self.input_texture(input);
             views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
-            let address = if input.mirror { wgpu::AddressMode::MirrorRepeat } else { wgpu::AddressMode::ClampToEdge };
-            samplers.push(self.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("shader effect sampler"),
-                address_mode_u: address,
-                address_mode_v: address,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            }));
+            samplers.push(&self.samplers[usize::from(!input.mirror)]);
         }
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }];
         for (index, (view, sampler)) in (0_u32..).zip(views.iter().zip(&samplers)) {
@@ -374,5 +391,37 @@ impl Gpu {
             bytes.extend_from_slice(line.get(..width).unwrap_or(&[]));
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inputs_kept_are_the_last_used_and_no_more() {
+        if !crate::gpu::install_own_device() {
+            return;
+        }
+        let Some(gpu) = GPU.get() else { return };
+        let bytes = [0_u8; 16];
+        let input = |key| Input { rgba: &bytes, w: 2, h: 2, mirror: true, key: Some(key) };
+        let keys: Vec<u64> = (0..=INPUTS_KEPT).map(|_| new_key()).collect();
+        // Other tests may share the device: only these keys are looked at.
+        let ours = |gpu: &Gpu| gpu.kept_keys().into_iter().filter(|key| keys.contains(key)).collect::<Vec<u64>>();
+        for key in &keys[..INPUTS_KEPT] {
+            gpu.input_texture(&input(*key));
+        }
+        // The first is used again: it is the last used now, so the next new one pushes out the second.
+        gpu.input_texture(&input(keys[0]));
+        gpu.input_texture(&input(keys[INPUTS_KEPT]));
+        let kept = ours(gpu);
+        assert!(kept.len() <= INPUTS_KEPT, "{kept:?}");
+        assert!(!kept.contains(&keys[1]), "the one used longest ago stayed: {kept:?}");
+        assert!(kept.contains(&keys[0]) && kept.contains(&keys[INPUTS_KEPT]), "{kept:?}");
+        // A key of another size is another picture.
+        let large = [0_u8; 64];
+        gpu.input_texture(&Input { rgba: &large, w: 4, h: 4, mirror: true, key: Some(keys[0]) });
+        assert_eq!(lock(&gpu.inputs).iter().filter(|(key, ..)| *key == keys[0]).map(|(_, size, _)| *size).collect::<Vec<_>>(), [(4, 4)]);
     }
 }

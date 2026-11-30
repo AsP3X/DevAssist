@@ -347,6 +347,14 @@ fn shaded(behind: &Behind<'_>, pane: &Pane, size: (usize, usize)) -> Option<Vec<
     None
 }
 
+/// Whether [`draw`] would run the glass shader for a glass pane now: there is a GPU device and the shader has not
+/// failed. Bytes made only for the shader ([`encode`]) are wasted otherwise.
+// New code, not from Quill.
+#[must_use]
+pub fn shader_usable() -> bool {
+    shader_allowed(&SHADER_FAILED) && gpu::ready()
+}
+
 /// The frosted picture, always on the CPU.
 #[must_use]
 pub fn frosted(behind: &Behind<'_>, pane: &Pane) -> Option<Bitmap> {
@@ -735,7 +743,6 @@ mod tests {
         ready
     }
 
-    // After Quill's test of the same name, over the photo instead of a checkerboard.
     #[test]
     fn a_pane_over_a_backdrop_encoded_once_is_the_same_picture_byte_for_byte() {
         // The shader's own encoding is what was done at each pane before.
@@ -765,6 +772,7 @@ mod tests {
         }
     }
 
+    // After Quill's test of the same name, over the photo instead of a checkerboard.
     #[test]
     fn the_rim_bends_what_is_behind_it_and_the_middle_does_not() {
         if !shader_runs() {

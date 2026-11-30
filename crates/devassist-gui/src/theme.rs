@@ -890,6 +890,35 @@ pub fn params(surface: Surface, mode: Mode, size: (f32, f32)) -> Params {
     material.resolve(size, mode == Mode::Dark, &Lookup { number: &no_number, color: &no_colour })
 }
 
+/// The frame log (`--demo --bench`, `crate::bench`): a frame slower than this misses a display at 120 frames a second.
+pub const BENCH_FAST: Duration = Duration::from_micros(8_333);
+/// The frame log: a frame slower than this misses a display at 60 frames a second.
+pub const BENCH_SLOW: Duration = Duration::from_micros(16_667);
+/// The frame log: the longest its script waits for the played update to end, in seconds.
+pub const BENCH_MOST_WAIT: f64 = 90.0;
+/// The frame log: how long after the played update ended it goes on, in seconds (the dialog's last frames, then Esc).
+pub const BENCH_AFTER_RUN: f64 = 1.5;
+/// The frame log: the time between two steps of the pointer over the rows, in seconds.
+pub const BENCH_HOVER_STEP: f64 = 0.06;
+/// The frame log: the time between a press and its letting go, in seconds.
+pub const BENCH_HOLD: f64 = 0.06;
+/// The frame log: when its script starts, in seconds after the first frame.
+pub const BENCH_START: f64 = 1.0;
+/// The frame log: a short wait between two steps, in seconds.
+pub const BENCH_SHORT: f64 = 0.5;
+/// The frame log: the usual wait between two steps, in seconds (a menu or dialog is open this long).
+pub const BENCH_GAP: f64 = 1.0;
+/// The frame log: how long the forks are shown before the way back, in seconds.
+pub const BENCH_FORKS_STAY: f64 = 1.5;
+/// The frame log: how many turns of the wheel, half down and half up, one a sixtieth of a second.
+pub const BENCH_WHEEL_TURNS: u8 = 60;
+/// The frame log: how far one turn of the wheel moves, in points.
+pub const BENCH_WHEEL: f32 = 20.0;
+/// The frame log: the time between two letters typed into the filter, in seconds.
+pub const BENCH_TYPING: f64 = 0.2;
+/// The frame log: how long it goes on after its last step, in seconds.
+pub const BENCH_END: f64 = 1.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -153,7 +153,7 @@ fn known_backdrop(key: &str) -> &str {
 
 /// The photo of the backdrop `key` (the default one for an unknown key), decoded; `None`, said in the log,
 /// when it does not decode.
-fn decode(key: &str) -> Option<RgbaImage> {
+pub(crate) fn decode(key: &str) -> Option<RgbaImage> {
     let key = known_backdrop(key);
     let bytes = assets::backdrop(key)?;
     match image::load_from_memory(bytes) {
@@ -344,15 +344,21 @@ fn prepare_all(wallpaper: &Wallpaper, scene: &Scene, needs: &[(f32, bool)]) -> H
     let copies: Vec<(f32, bool)> =
         blurs.iter().flat_map(|&(blur, glass)| std::iter::once((blur, false)).chain(glass.then_some((blur, true)))).collect();
     let radius = |(blur, rim): (f32, bool)| if rim { blur * RIM_BLUR } else { blur };
-    let made: Vec<(Bitmap, f32)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = copies.iter().map(|&copy| scope.spawn(move || prepare_coarse(wallpaper, scene, radius(copy)))).collect();
-        // A thread that panicked is prepared here instead.
-        threads
-            .into_iter()
-            .zip(&copies)
-            .map(|(thread, &copy)| thread.join().unwrap_or_else(|_| prepare_coarse(wallpaper, scene, radius(copy))))
-            .collect()
-    });
+    // No more threads at once than the processor runs side by side.
+    let at_once = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut made: Vec<(Bitmap, f32)> = Vec::with_capacity(copies.len());
+    for batch in copies.chunks(at_once) {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = batch
+                .iter()
+                .map(|&copy| std::thread::Builder::new().spawn_scoped(scope, move || prepare_coarse(wallpaper, scene, radius(copy))).ok())
+                .collect();
+            // A thread the system did not give, or one that panicked, is prepared here instead.
+            made.extend(threads.into_iter().zip(batch).map(|(thread, &copy)| {
+                thread.and_then(|thread| thread.join().ok()).unwrap_or_else(|| prepare_coarse(wallpaper, scene, radius(copy)))
+            }));
+        });
+    }
     let mut prepared: HashMap<u32, Prepared> = HashMap::new();
     for ((blur, rim), (bitmap, scale)) in copies.into_iter().zip(made) {
         if rim {
@@ -369,6 +375,18 @@ fn prepare_all(wallpaper: &Wallpaper, scene: &Scene, needs: &[(f32, bool)]) -> H
 /// The wallpaper as panes drawn with `params` at `picture_scale` pixels per point see it, from the ones
 /// `prepared` already, or prepared now and kept.
 fn behind<'a>(prepared: &'a mut HashMap<u32, Prepared>, wallpaper: &Wallpaper, scene: &Scene, params: &Params, picture_scale: f32) -> Behind<'a> {
+    behind_with(prepared, wallpaper, scene, (params, picture_scale), true)
+}
+
+/// [`behind`], with the copies encoded for the glass shader only when `shader` and the shader can run: a pane drawn
+/// frosted never reads them.
+fn behind_with<'a>(
+    prepared: &'a mut HashMap<u32, Prepared>,
+    wallpaper: &Wallpaper,
+    scene: &Scene,
+    (params, picture_scale): (&Params, f32),
+    shader: bool,
+) -> Behind<'a> {
     let kept = prepared.entry(params.blur.to_bits()).or_insert_with(|| {
         let (soft, scale) = prepare_coarse(wallpaper, scene, params.blur);
         Prepared { soft, scale, rim: None, encoded: None }
@@ -376,9 +394,10 @@ fn behind<'a>(prepared: &'a mut HashMap<u32, Prepared>, wallpaper: &Wallpaper, s
     if params.glass && kept.rim.is_none() {
         kept.rim = Some(prepare_coarse(wallpaper, scene, params.blur * RIM_BLUR));
     }
-    // Only the glass shader reads them, and it runs only with a GPU device.
+    // Only the glass shader reads them, and it runs only with a GPU device, until it has failed.
     if params.glass
-        && gpu::ready()
+        && shader
+        && pane::shader_usable()
         && kept.encoded.is_none()
         && let Some((rim, _)) = &kept.rim
     {
@@ -424,7 +443,7 @@ pub fn pane_picture(wallpaper: &Wallpaper, scene: &Scene, want: &Want) -> Option
 pub fn frosted_pane_picture(wallpaper: &Wallpaper, scene: &Scene, want: &Want) -> Option<Bitmap> {
     scene.pixels()?;
     let pane = pane_of(scene, want)?;
-    pane::frosted(&behind(&mut HashMap::new(), wallpaper, scene, &pane.params, scene.pixels_per_point), &pane)
+    pane::frosted(&behind_with(&mut HashMap::new(), wallpaper, scene, (&pane.params, scene.pixels_per_point), false), &pane)
 }
 
 /// The sheet of the frosted `surface` over `wallpaper` (from [`wallpaper`] for the same `scene`), with the copies
@@ -570,7 +589,10 @@ impl Baker {
         for key in keys.iter().map(|key| known_backdrop(key)) {
             if baker.decoding.iter().all(|(known, _)| known != key) {
                 let owned = key.to_owned();
-                baker.decoding.push((key.to_owned(), std::thread::spawn(move || decode(&owned))));
+                // A thread the system does not give leaves the photo to the frame that needs it.
+                if let Ok(thread) = std::thread::Builder::new().spawn(move || decode(&owned)) {
+                    baker.decoding.push((key.to_owned(), thread));
+                }
             }
         }
         baker
@@ -636,6 +658,16 @@ impl Baker {
     #[must_use]
     pub fn counts(&self) -> (usize, usize) {
         self.counts
+    }
+
+    /// Waits for the photos [`Baker::decoding`] started, and keeps them: for measuring a first frame whose photo is
+    /// ready.
+    #[cfg(test)]
+    pub(crate) fn wait_for_photos(&mut self) {
+        let keys: Vec<String> = self.decoding.iter().map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            self.photo(&key);
+        }
     }
 
     /// How many pane pictures, prepared copies of the wallpaper and photos the baker keeps: for the tests that watch
@@ -1386,6 +1418,60 @@ mod tests {
                 let rim = |prepared: &Prepared| prepared.rim.as_ref().map(|(rim, scale)| (rim.px.clone(), *scale));
                 assert_eq!(rim(made), rim(kept), "the rim of {key}");
             }
+        }
+    }
+
+    /// The keys the glass shader's copies of `baker`'s backdrop are kept under on the GPU.
+    fn gpu_keys(baker: &Baker) -> Vec<u64> {
+        let prepared = baker.settled.as_ref().map(|settled| settled.prepared.values().filter_map(|kept| kept.encoded.as_ref()));
+        prepared.into_iter().flatten().flat_map(|[soft, rim]| [soft.1, rim.1]).collect()
+    }
+
+    /// The picture `baker` bakes of `want` over its settled backdrop, as its frames bake one.
+    fn baked(baker: &mut Baker, scene: &Scene, want: &Want) -> Option<egui::ColorImage> {
+        let settled = baker.settled.as_mut()?;
+        let pane = pane_of(scene, want)?;
+        pane::draw_image(&behind(&mut settled.prepared, &settled.wallpaper, scene, &pane.params, scene.pixels_per_point), &pane)
+    }
+
+    /// One frame of `baker` over `scene`, wanting `want`, at `now`.
+    fn bake_frame(baker: &mut Baker, scene: &Scene, want: &Want, now: Duration) {
+        let ctx = crate::widgets::tests::bare();
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            baker.frame(ctx, scene, std::slice::from_ref(want), now);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_changed_backdrop_theme_or_size_is_baked_over_the_new_backdrop_not_the_one_kept_on_the_gpu() {
+        if !devassist_glass::gpu::install_own_device() {
+            return;
+        }
+        let want =
+            Want { id: crate::overlay::MENU, rect: Rect::from_min_size(pos2(100.0, 80.0), vec2(240.0, 200.0)), radius: 12.0, surface: Surface::Menu };
+        let base = scene(SIZE);
+        let changes = [
+            Scene { backdrop: "night".to_owned(), ..base.clone() },
+            Scene { mode: Mode::Dark, ..base.clone() },
+            Scene { size: [700.0, 500.0], ..base.clone() },
+        ];
+        for changed in changes {
+            let mut baker = Baker::new();
+            bake_frame(&mut baker, &base, &want, at(0));
+            let before = gpu_keys(&baker);
+            assert!(!before.is_empty(), "the glass shader's copies were not encoded");
+            let old = baked(&mut baker, &base, &want);
+            // A new size is baked once it has settled.
+            bake_frame(&mut baker, &changed, &want, at(1));
+            bake_frame(&mut baker, &changed, &want, at(1000));
+            let after = gpu_keys(&baker);
+            assert!(!after.is_empty() && after.iter().all(|key| !before.contains(key)), "{changed:?}: a key kept on: {before:?} {after:?}");
+            let mut fresh = Baker::new();
+            bake_frame(&mut fresh, &changed, &want, at(0));
+            let new = baked(&mut baker, &changed, &want);
+            assert!(new.is_some() && new == baked(&mut fresh, &changed, &want), "{changed:?}: not the new backdrop's picture");
+            assert_ne!(new, old, "{changed:?}: the picture did not change");
         }
     }
 
