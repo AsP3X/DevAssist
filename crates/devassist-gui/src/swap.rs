@@ -1,9 +1,10 @@
 //! How a page swaps with the next one in its place, as a pair a person sees: the Repositories table and a
 //! repository's forks. The old page's last picture is kept as a ghost that takes no input (paint only, like an
 //! overlay's [`crate::overlay::Ghost`], and repainted with the same helpers); over [`MOTION_PAGE`] it slides
-//! [`PAGE_SLIDE`] away and fades out (eased in), cut to the page's area, while the new page slides in by as much from
-//! the other side and fades in (eased out). Going deeper (the table to the forks) moves leftward; going back moves
-//! rightward. Only paint moves: the glass panes stay where they are and are baked as they are, and the new page's
+//! [`PAGE_SLIDE`] away and fades out over its first [`PAGE_OUT_SHARE`] (both eased in), cut to the page's area, while
+//! the new page slides in by as much from the other side and fades in from [`PAGE_IN_FROM`] of the time on (both eased
+//! out): the two are never both more than half there, so the pair reads as one page leaving and the next coming, not
+//! as two pages blurred into one. Going deeper (the table to the forks) moves leftward; going back moves rightward. Only paint moves: the glass panes stay where they are and are baked as they are, and the new page's
 //! controls answer at their final places from its first frame.
 //!
 //! The swap's time starts in its first frame, or in the frame after it when that first frame baked glass (a slow
@@ -18,7 +19,7 @@ use egui::{Context, Id, LayerId, Rect, Vec2, vec2};
 use crate::baker;
 use crate::motion::{self, Ease, ease};
 use crate::overlay;
-use crate::theme::{MOTION_PAGE, PAGE_SLIDE};
+use crate::theme::{MOTION_PAGE, PAGE_IN_FROM, PAGE_OUT_SHARE, PAGE_SLIDE};
 use crate::widgets::Arrival;
 
 /// Which way a swap goes.
@@ -54,24 +55,31 @@ pub fn start(way: Way) -> Arrival {
 }
 
 /// How the page that comes is painted `t` of [`MOTION_PAGE`] into its swap (0 to 1, clamped), starting from `from`
-/// (its [`start`], or where its ghost was when it comes back): faded in and slid to its place, both eased out.
-/// Exactly `from` at 0 and exactly [`Arrival::WHOLE`] at 1.
+/// (its [`start`], or where its ghost was when it comes back): slid to its place over the whole time, and faded in from
+/// [`PAGE_IN_FROM`] of the time to its end, once the page that goes is mostly gone; both eased out. Exactly `from` at 0
+/// and exactly [`Arrival::WHOLE`] at 1.
 #[must_use]
 pub fn coming(from: Arrival, t: f32) -> Arrival {
     if t >= 1.0 {
         return Arrival::WHOLE;
     }
-    let came = ease(Ease::Out, t);
-    Arrival { opacity: from.opacity + (1.0 - from.opacity) * came, offset: from.offset * (1.0 - came) }
+    let shown = ease(Ease::Out, (t - PAGE_IN_FROM) / (1.0 - PAGE_IN_FROM));
+    Arrival { opacity: from.opacity + (1.0 - from.opacity) * shown, offset: from.offset * (1.0 - ease(Ease::Out, t)) }
 }
 
 /// How the page that goes is painted `t` of [`MOTION_PAGE`] into its swap (0 to 1, clamped), last painted as `last`
-/// (whole for a page at rest): slid `away` further and faded out, both eased in. Exactly `last` at 0, and nothing
+/// (whole for a page at rest): slid `away` further over the whole time, and faded out over the first
+/// [`PAGE_OUT_SHARE`] of it, before the page that comes is half there; both eased in. Exactly `last` at 0, and nothing
 /// (opacity 0, `away` past `last`) at 1.
 #[must_use]
 pub fn leaving(last: Arrival, away: Vec2, t: f32) -> Arrival {
-    let gone = ease(Ease::In, t);
-    Arrival { opacity: last.opacity * (1.0 - gone), offset: last.offset + away * gone }
+    Arrival { opacity: last.opacity * kept(t), offset: last.offset + away * ease(Ease::In, t) }
+}
+
+/// How much of its opacity the page that goes keeps `t` of [`MOTION_PAGE`] into its swap: all at 0, none from
+/// [`PAGE_OUT_SHARE`] on, eased in.
+fn kept(t: f32) -> f32 {
+    1.0 - ease(Ease::In, t / PAGE_OUT_SHARE)
 }
 
 /// The last picture of the page shown, with motion on: the pass it was painted in, what it showed, how it was
@@ -158,8 +166,8 @@ impl<K: Clone + PartialEq> Swap<K> {
             self.ghost = None;
             return;
         }
-        let gone = ease(Ease::In, t);
-        let (by, opacity) = (ghost.way.away() * gone, 1.0 - gone);
+        // Its shapes are painted as it was last: from there, the rest of the way.
+        let (by, opacity) = (ghost.way.away() * ease(Ease::In, t), kept(t));
         ghost.now = leaving(ghost.last, ghost.way.away(), t);
         ctx.graphics_mut(|layers| {
             let list = layers.entry(layer);
@@ -214,38 +222,71 @@ mod tests {
         assert_eq!(start(Way::Deeper), Arrival { opacity: 0.0, offset: vec2(PAGE_SLIDE, 0.0) });
     }
 
+    /// The page that comes, `t` into the swap from its start going `way`, as the swap's rule says: faded in from
+    /// [`PAGE_IN_FROM`] of the time to its end and slid in over the whole time, both eased out.
+    fn comes_at(from: Arrival, t: f32) -> Arrival {
+        let shown = ease(Ease::Out, (t - PAGE_IN_FROM) / (1.0 - PAGE_IN_FROM));
+        Arrival { opacity: from.opacity + (1.0 - from.opacity) * shown, offset: from.offset * (1.0 - ease(Ease::Out, t)) }
+    }
+
     #[test]
-    fn the_page_that_comes_fades_in_and_slides_eased_out_from_where_it_starts_to_exactly_whole() {
+    fn the_page_that_comes_slides_in_eased_out_and_fades_in_from_a_quarter_of_the_way_to_exactly_whole() {
+        assert!((PAGE_IN_FROM - 0.25).abs() < f32::EPSILON);
         for way in [Way::Deeper, Way::Back] {
             let from = start(way);
             assert_eq!(coming(from, 0.0), from);
-            // Eased out: seven eighths of the way at half time.
+            // Unseen until a quarter of the way, though it slides from the start.
+            let quarter = coming(from, PAGE_IN_FROM);
+            assert!(near(quarter, Arrival { opacity: 0.0, offset: way.from() * (1.0 - ease(Ease::Out, PAGE_IN_FROM)) }), "{way:?}: {quarter:?}");
+            // At half time: slid seven eighths of the way, and faded in a third of its fade's time, eased out.
             let half = coming(from, 0.5);
-            assert!(near(half, Arrival { opacity: 0.875, offset: way.from() * 0.125 }), "{way:?}: {half:?}");
+            assert!(near(half, Arrival { opacity: 19.0 / 27.0, offset: way.from() * 0.125 }), "{way:?}: {half:?}");
+            assert!(near(half, comes_at(from, 0.5)));
             assert_eq!(coming(from, 1.0), Arrival::WHOLE);
             assert_eq!(coming(from, 1.5), Arrival::WHOLE);
         }
         // From where a ghost was: it goes on from there.
         let back = Arrival { opacity: 0.6, offset: vec2(-10.0, 0.0) };
         assert_eq!(coming(back, 0.0), back);
-        assert!(near(coming(back, 0.5), Arrival { opacity: 0.6 + 0.4 * 0.875, offset: vec2(-1.25, 0.0) }));
+        assert!(near(coming(back, 0.5), Arrival { opacity: 0.6 + 0.4 * 19.0 / 27.0, offset: vec2(-1.25, 0.0) }));
         assert_eq!(coming(back, 1.0), Arrival::WHOLE);
     }
 
     #[test]
-    fn the_page_that_goes_slides_away_and_fades_out_eased_in_from_how_it_was_painted() {
+    fn the_page_that_goes_slides_away_over_the_whole_time_and_is_gone_after_its_share_both_eased_in() {
+        assert!((PAGE_OUT_SHARE - 0.45).abs() < f32::EPSILON);
         for way in [Way::Deeper, Way::Back] {
             assert_eq!(leaving(Arrival::WHOLE, way.away(), 0.0), Arrival::WHOLE);
-            // Eased in: an eighth of the way at half time.
+            // Half its fade's time: an eighth faded, and slid an eighth of its share's cube of the way.
+            let early = leaving(Arrival::WHOLE, way.away(), PAGE_OUT_SHARE / 2.0);
+            let slid = ease(Ease::In, PAGE_OUT_SHARE / 2.0);
+            assert!(near(early, Arrival { opacity: 0.875, offset: way.away() * slid }), "{way:?}: {early:?}");
+            // Gone once its share is over, while it still slides: an eighth of the way at half time.
+            let gone = leaving(Arrival::WHOLE, way.away(), PAGE_OUT_SHARE);
+            assert_eq!(gone.opacity.to_bits(), 0.0f32.to_bits(), "{way:?}: {gone:?}");
             let half = leaving(Arrival::WHOLE, way.away(), 0.5);
-            assert!(near(half, Arrival { opacity: 0.875, offset: way.away() * 0.125 }), "{way:?}: {half:?}");
+            assert!(near(half, Arrival { opacity: 0.0, offset: way.away() * 0.125 }), "{way:?}: {half:?}");
             let end = leaving(Arrival::WHOLE, way.away(), 1.0);
             assert!(near(end, Arrival { opacity: 0.0, offset: way.away() }), "{way:?}: {end:?}");
         }
         // A page that goes while it still came: from how it was painted.
         let last = Arrival { opacity: 0.5, offset: vec2(8.0, 0.0) };
         assert_eq!(leaving(last, Way::Back.away(), 0.0), last);
-        assert!(near(leaving(last, Way::Back.away(), 0.5), Arrival { opacity: 0.4375, offset: vec2(12.0, 0.0) }));
+        assert!(near(leaving(last, Way::Back.away(), PAGE_OUT_SHARE / 2.0), Arrival { opacity: 0.4375, offset: vec2(8.0 + 32.0 * ease(Ease::In, PAGE_OUT_SHARE / 2.0), 0.0) }));
         assert!(near(leaving(last, Way::Back.away(), 1.0), Arrival { opacity: 0.0, offset: vec2(40.0, 0.0) }));
+    }
+
+    #[test]
+    fn at_no_time_of_a_swap_are_both_pages_more_than_half_there() {
+        for way in [Way::Deeper, Way::Back] {
+            for step in 0..=1000u16 {
+                let t = f32::from(step) / 1000.0;
+                let (comes, goes) = (coming(start(way), t), leaving(Arrival::WHOLE, way.away(), t));
+                assert!(comes.opacity.min(goes.opacity) <= 0.5, "at {t} both show: {comes:?} {goes:?}");
+                // Each moves one way only: the one that comes never fades back, the one that goes never comes back.
+                let (came, went) = (coming(start(way), t + 1e-3), leaving(Arrival::WHOLE, way.away(), t + 1e-3));
+                assert!(came.opacity >= comes.opacity && went.opacity <= goes.opacity, "at {t}");
+            }
+        }
     }
 }
