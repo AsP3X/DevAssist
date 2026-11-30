@@ -602,12 +602,14 @@ impl ForksView {
             })
             .collect();
         let name = |fork: &gitops::ForkInfo| fork.owner.to_lowercase();
+        // Each key is worked out once, not at every comparison; both sorts
+        // are stable, so the order is the same.
         match self.sort {
-            ForkSort::Name => rows.sort_by_key(|fork| name(fork)),
+            ForkSort::Name => rows.sort_by_cached_key(|fork| name(fork)),
             ForkSort::Newest => {
-                rows.sort_by_key(|fork| (std::cmp::Reverse(fork.date), name(fork)));
+                rows.sort_by_cached_key(|fork| (std::cmp::Reverse(fork.date), name(fork)));
             }
-            ForkSort::Changed => rows.sort_by_key(|fork| {
+            ForkSort::Changed => rows.sort_by_cached_key(|fork| {
                 (
                     !fork.folder,
                     std::cmp::Reverse(if fork.folder { fork.ahead } else { None }),
@@ -1200,16 +1202,20 @@ impl Repos {
 
     /// The installed repositories the filter lets through, sorted.
     fn sorted_matches(&self) -> Vec<&LocalRepo> {
+        let filter = self.list_filter.trim().to_lowercase();
         let mut repos: Vec<&LocalRepo> = self
             .installed
             .iter()
-            .filter(|repo| list_matches(repo, &self.list_filter))
+            .filter(|repo| list_matches(repo, &filter))
             .collect();
         if self.sort == SortMode::NeedsUpdate {
-            repos.sort_by(|a, b| {
-                gitops::attention_rank(b)
-                    .cmp(&gitops::attention_rank(a))
-                    .then(a.folder.to_lowercase().cmp(&b.folder.to_lowercase()))
+            // Each key is worked out once, not at every comparison; the
+            // sort is stable either way, so the order is the same.
+            repos.sort_by_cached_key(|repo| {
+                (
+                    std::cmp::Reverse(gitops::attention_rank(repo)),
+                    repo.folder.to_lowercase(),
+                )
             });
         }
         repos
@@ -5880,17 +5886,17 @@ fn pull_one(
     Ok(!updated.changed())
 }
 
+/// Whether `repo` matches the list's filter, `filter` being the filter
+/// trimmed and in lower case.
 fn list_matches(repo: &LocalRepo, filter: &str) -> bool {
-    let filter = filter.trim();
     if filter.is_empty() {
         return true;
     }
-    let filter = filter.to_lowercase();
-    repo.folder.to_lowercase().contains(&filter)
-        || repo.repo.to_lowercase().contains(&filter)
-        || repo.owner.to_lowercase().contains(&filter)
-        || repo.branch.to_lowercase().contains(&filter)
-        || repo.path.to_string_lossy().to_lowercase().contains(&filter)
+    repo.folder.to_lowercase().contains(filter)
+        || repo.repo.to_lowercase().contains(filter)
+        || repo.owner.to_lowercase().contains(filter)
+        || repo.branch.to_lowercase().contains(filter)
+        || repo.path.to_string_lossy().to_lowercase().contains(filter)
 }
 
 /// Tidies a typed group name. Empty means "no group".

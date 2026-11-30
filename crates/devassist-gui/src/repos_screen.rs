@@ -721,6 +721,8 @@ pub fn show(
         None if presses => did,
         None => Did::None,
     };
+    // Nothing the table said changes the core's state: the lines drawn are still its lines.
+    let unchanged = matches!(did, Did::None);
     match did {
         Did::Menu { key, anchor } => menu_for(repos, screen, key, (Anchor::Dots, anchor)),
         Did::Context { key, at } => {
@@ -740,7 +742,7 @@ pub fn show(
         Did::TickedAll => repos.mark_all_visible(),
         Did::None => {}
     }
-    keep_menu(repos, layout.panel, screen);
+    keep_menu(repos, layout.panel, screen, unchanged.then_some(lines.as_slice()));
 }
 
 /// Draws the controls of `plan` (the top row's "Import", "Update all", "Update all forks" and "Add repository", and,
@@ -796,14 +798,21 @@ fn menu_for(repos: &mut Repos, screen: &mut Screen, key: String, (anchor, dots):
 /// Enter, `--show menu`), its button placed again each frame; a menu under the "…" follows it, one at a right click's
 /// point stays there. When that row is no longer shown (filtered out, removed, its group folded, the list read again
 /// without it) the menu closes, wherever it stands. No menu, no row.
-fn keep_menu(repos: &mut Repos, panel: Rect, screen: &mut Screen) {
+/// `lines` are the table's lines when nothing changed them since they were made; else they are made again.
+fn keep_menu(repos: &mut Repos, panel: Rect, screen: &mut Screen, lines: Option<&[Line]>) {
     if repos.mode != CoreMode::Menu {
         screen.menu = None;
         return;
     }
     let kept = screen.menu.take().map(|(key, anchor, _)| (key, anchor)).or_else(|| repos.selected.clone().map(|key| (key, Anchor::Dots)));
-    let lines = repos_view::lines(repos);
-    screen.menu = kept.and_then(|(key, anchor)| table::dots_rect(panel, &lines, screen.scroll, &key).map(|dots| (key, anchor, dots)));
+    let made;
+    let lines = if let Some(lines) = lines {
+        lines
+    } else {
+        made = repos_view::lines(repos);
+        made.as_slice()
+    };
+    screen.menu = kept.and_then(|(key, anchor)| table::dots_rect(panel, lines, screen.scroll, &key).map(|dots| (key, anchor, dots)));
     if screen.menu.is_none() {
         repos.close_menu();
     }

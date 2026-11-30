@@ -15,16 +15,20 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// Windows does not tell `C:\Dev` from `c:\dev\`.
 pub fn same_path(left: &Path, right: &Path) -> bool {
-    let plain = |path: &Path| {
-        let text = path.to_string_lossy().replace('\\', "/");
-        let text = text.trim_end_matches('/').to_string();
-        if cfg!(windows) {
-            text.to_lowercase()
-        } else {
-            text
-        }
-    };
-    plain(left) == plain(right)
+    compared(left) == compared(right)
+}
+
+/// The text of `path` that [`same_path`] compares: its slashes all one way,
+/// without a trailing one, and on Windows in lower case. Two paths are the
+/// same path when these are equal, so a set of them finds a path at once.
+pub fn compared(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
 }
 
 /// `path` with its `.` and `..` worked out by the text alone, the way

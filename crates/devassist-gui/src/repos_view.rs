@@ -4,8 +4,11 @@
 //! Every word a row says is chosen here, from the core's own fields and methods; the core's `sync_label` is not
 //! parsed. Reading only: nothing here changes the core's state.
 
+use std::collections::HashSet;
+
 use devassist_core::repos::gitops::LocalRepo;
 use devassist_core::repos::state::{Repos, Row, group_key};
+use devassist_core::sys::paths;
 
 use crate::assets::Icon;
 
@@ -165,6 +168,12 @@ pub struct Status {
 /// folded away. A selected or ticked folder the core no longer lists is no line, and an empty list is no lines.
 #[must_use]
 pub fn lines(repos: &Repos) -> Vec<Line> {
+    // Which rows are watched and ticked, found once for all rows: `Repos::is_watched` and `Repos::is_marked_local` ask
+    // the whole list for each row.
+    let known = Known {
+        watched: repos.watched.iter().map(|path| paths::compared(path)).collect(),
+        marked: repos.marked.iter().map(String::as_str).collect(),
+    };
     repos
         .rows()
         .into_iter()
@@ -177,7 +186,7 @@ pub fn lines(repos: &Repos) -> Vec<Line> {
                 collapsed,
                 filtered: repos.list_filtering(),
             }),
-            Row::Repo(repo) => Line::Repo(repo_line(repos, repo)),
+            Row::Repo(repo) => Line::Repo(repo_line(repos, repo, &known)),
         })
         .collect()
 }
@@ -209,13 +218,20 @@ fn group_note(name: &str, members: usize, incoming: usize) -> String {
     }
 }
 
-/// The line of one repository.
-fn repo_line(repos: &Repos, repo: &LocalRepo) -> RepoLine {
+/// What every line of a table asks of the core's lists, found once: the watched checkouts (as `paths::same_path`
+/// compares them) and the ticked folders.
+struct Known<'a> {
+    watched: HashSet<String>,
+    marked: HashSet<&'a str>,
+}
+
+/// The line of one repository, `known` the core's watched and ticked ones.
+fn repo_line(repos: &Repos, repo: &LocalRepo, known: &Known<'_>) -> RepoLine {
     RepoLine {
         key: repo.folder.clone(),
         name: repo.folder.clone(),
-        watched: repos.is_watched(&repo.path),
-        ticked: repos.is_marked_local(&repo.folder),
+        watched: known.watched.contains(&paths::compared(&repo.path)),
+        ticked: known.marked.contains(repo.folder.as_str()),
         chosen: repos.selected.as_deref() == Some(repo.folder.as_str()),
         folder: repo.path.display().to_string(),
         branch: repo.branch.clone(),
