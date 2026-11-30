@@ -1416,7 +1416,8 @@ And 4 more."
         window.baker = Some(crate::baker::Baker::new());
         let before = crate::baker::bakes();
         let mut time = 10.0;
-        for after in [0.0, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
+        // Its first frame bakes its glass, so its opening's time starts with the second.
+        for after in [0.0, 0.01, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
             time += after;
             window.frame_at(Vec::new(), Some(time));
         }

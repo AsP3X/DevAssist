@@ -1436,10 +1436,16 @@ mod tests {
             bars[0].width()
         };
         // The dialog's first frame: it fades in from nothing (its bar is drawn, at opacity 0), so its fill is read
-        // the moment it has opened, before a glide could have ended: a bar seen first is at its fill at once.
+        // the moment the dialog is solid (it still springs to its size: the bar is read at the dialog's scale), before
+        // a glide could have ended: a bar seen first is at its fill at once.
         window.frame_at(Vec::new(), Some(0.0));
-        let first = width(&mut window, f64::from(crate::theme::MOTION_OPEN) + 0.001);
-        assert!(f64::from(crate::theme::MOTION_OPEN) + 0.001 < f64::from(MOTION_GLIDE));
+        let solid = f64::from(crate::theme::MOTION_OPEN * crate::theme::OPEN_FADE_SHARE) + 0.001;
+        let first = width(&mut window, solid);
+        assert!(solid < f64::from(MOTION_GLIDE));
+        let scale = crate::overlay::shown(&window.ctx, crate::dialogs::part_id(Which::Progress)).expect("not shown").scale;
+        assert!((first / scale - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{first} at the scale {scale}");
+        // Once it has opened, at its size.
+        let first = width(&mut window, f64::from(crate::theme::MOTION_OPEN));
         assert!((first - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{first}");
         let quarter = width(&mut window, 0.5);
         assert!((quarter - (TASK_BAR * 0.25).round()).abs() < 1e-3, "{quarter}");
@@ -1463,7 +1469,8 @@ mod tests {
         window.baker = Some(crate::baker::Baker::new());
         let before = crate::baker::bakes();
         let mut time = 10.0;
-        for after in [0.0, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
+        // Its first frame bakes its glass, so its opening's time starts with the second.
+        for after in [0.0, 0.01, f64::from(crate::theme::MOTION_OPEN) + 0.05, 0.1] {
             time += after;
             window.frame_at(Vec::new(), Some(time));
         }

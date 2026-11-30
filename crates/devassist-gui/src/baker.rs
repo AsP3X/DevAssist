@@ -454,6 +454,19 @@ pub(crate) fn bakes() -> u64 {
     BAKES.with(std::cell::Cell::get)
 }
 
+/// Where egui keeps the last pass in which a baker made a picture.
+fn baked_id() -> egui::Id {
+    egui::Id::unique("baker-baked")
+}
+
+/// Whether a baker made a picture (a wallpaper or a pane's glass) on `ctx` in this pass: a frame slowed by the bake,
+/// whose time an animation that starts in it does not count ([`crate::overlay::part`]).
+#[must_use]
+pub fn baked_now(ctx: &Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<u64>(baked_id())) == Some(now)
+}
+
 /// Makes and keeps the window's pictures.
 #[derive(Default)]
 pub struct Baker {
@@ -590,6 +603,8 @@ impl Baker {
         self.panes.retain(|_, kept| frame - kept.wanted < PICTURE_KEEP_FRAMES);
         self.by_id.retain(|_, key| self.panes.contains_key(key));
         if fresh || made > 0 {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|data| data.insert_temp(baked_id(), pass));
             log::info!("baked {made} panes in {} ms", start.elapsed().as_millis());
         }
     }

@@ -582,19 +582,33 @@ pub const PLAY_SECOND: Duration = Duration::from_secs(1);
 pub const MOTION_TINT: f32 = 0.12;
 /// How long a control takes to sink as it is pressed, and to come back as it is let go, in seconds.
 pub const MOTION_PRESS: f32 = 0.08;
-/// How long a menu or dialog takes to open: to fade in and grow from [`OPEN_SCALE`] to its size, in seconds.
-pub const MOTION_OPEN: f32 = 0.18;
-/// How long a menu or dialog takes to close: its last picture fades out where it stood, at the size it had, in
-/// seconds.
-pub const MOTION_CLOSE: f32 = 0.12;
+/// How long a menu or dialog takes to open, in seconds: it grows from its opening scale ([`MENU_OPEN_SCALE`],
+/// [`DIALOG_OPEN_SCALE`]) past its size and springs back to it ([`OPEN_OVERSHOOT`]), and is solid after the first
+/// [`OPEN_FADE_SHARE`] of this time.
+pub const MOTION_OPEN: f32 = 0.26;
+/// How long a menu or dialog takes to close, in seconds: its last picture shrinks from the scale it had towards its
+/// closing scale ([`MENU_CLOSE_SCALE`], [`DIALOG_CLOSE_SCALE`]) while it fades out.
+pub const MOTION_CLOSE: f32 = 0.16;
 /// How long a mark that moves from one place to another (the chosen page's tint, a selection) takes to glide
 /// there, in seconds.
 pub const MOTION_GLIDE: f32 = 0.22;
 /// How long a thing that comes into a list or a screen takes to fade in and slide [`ARRIVE_SLIDE`] into its
 /// place, in seconds.
 pub const MOTION_ARRIVE: f32 = 0.20;
-/// The size, as a share of its own, a menu or dialog opens from.
-pub const OPEN_SCALE: f32 = 0.97;
+/// The size, as a share of its own, a menu or a side menu opens from.
+pub const MENU_OPEN_SCALE: f32 = 0.5;
+/// The size, as a share of its own, a dialog opens from.
+pub const DIALOG_OPEN_SCALE: f32 = 0.86;
+/// The size, as a share of its own, a menu or a side menu shrinks towards as it closes.
+pub const MENU_CLOSE_SCALE: f32 = 0.8;
+/// The size, as a share of its own, a dialog shrinks towards as it closes.
+pub const DIALOG_CLOSE_SCALE: f32 = 0.94;
+/// The tension of the spring a menu or dialog opens with (`motion::Ease::Spring`, a back-out curve): its way runs
+/// past its end by `4c³ / (27 (c + 1)²)` of the way, about 4% at 1.04, and settles exactly on it. A menu, which grows
+/// half its size, so peaks at a scale of about 1.02.
+pub const OPEN_OVERSHOOT: f32 = 1.04;
+/// The share of [`MOTION_OPEN`] over which a menu or dialog fades in (eased out): it is solid while it still grows.
+pub const OPEN_FADE_SHARE: f32 = 0.5;
 /// How far a thing that arrives slides into its place, in points.
 pub const ARRIVE_SLIDE: f32 = 8.0;
 /// How far from its new place a row that glides after a fold starts, at most, in points, however far it really

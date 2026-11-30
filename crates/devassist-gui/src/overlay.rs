@@ -25,14 +25,19 @@
 //! chooses the first control, never the last.
 //!
 //! How an overlay moves ([`crate::motion`]): each of its parts (a dialog, a menu, a menu's side menu) is drawn in
-//! [`part`], which fades it in from nothing and grows it from [`OPEN_SCALE`] to its size about a point (its
-//! [`Shown`]) over [`MOTION_OPEN`], from the first frame it is drawn in after it opened; a dialog's scrim fades in
-//! with it. Only the picture moves: the part's glass is baked at its final place from its first frame (its want is
-//! never changed), and every control answers at its final place from that frame on, at any point of the fade. A
-//! part that is no longer drawn leaves its last picture behind, a [`Ghost`] that takes no input at all and fades out
-//! over [`MOTION_CLOSE`] under whatever overlay is open ([`fade_out`]); what is under it is kept from the press that
-//! closed it by [`settle`], as it always was. With motion off, nothing moves and no ghost is kept: a part is whole in
-//! its first frame and gone in the frame it closes.
+//! [`part`], which morphs it open over [`MOTION_OPEN`] (its [`Shown`]): it springs from its opening scale (a menu's
+//! [`MENU_OPEN_SCALE`], a dialog's [`DIALOG_OPEN_SCALE`]) a little past its size and back about a point, its anchor (a
+//! menu's corner nearest what opened it, a side menu's edge facing its menu, for a dialog the press that opened it or
+//! its centre: [`dialog_origin`]), and fades in over the first [`OPEN_FADE_SHARE`] of that time, so it is solid while
+//! it still grows; a menu's lines come just behind its pane. A dialog's scrim fades in with it. Its time counts from
+//! its first frame, or from the frame after it when that first frame baked glass (a slow frame): it is drawn at its
+//! start in that frame. Only the picture moves: the part's glass is baked at its final place from its first frame (its
+//! want is never changed), and every control answers at its final place from that frame on, at any point of the
+//! morph. A part that is no longer drawn leaves its last picture behind, a [`Ghost`] that takes no input at all and,
+//! over [`MOTION_CLOSE`], shrinks about the same anchor towards its closing scale ([`MENU_CLOSE_SCALE`],
+//! [`DIALOG_CLOSE_SCALE`]) while it fades out, from the scale and opacity it had, under whatever overlay is open
+//! ([`fade_out`]); what is under it is kept from the press that closed it by [`settle`], as it always was. With motion
+//! off, nothing moves and no ghost is kept: a part is whole in its first frame and gone in the frame it closes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,11 +51,11 @@ use egui::{
     Sense, Ui, Vec2, pos2, vec2,
 };
 
-use crate::baker::{Drawn, Want};
-use crate::motion::{self, Ease};
+use crate::baker::{self, Drawn, Want};
+use crate::motion::{self, Ease, ease};
 use crate::theme::{
-    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_MARGIN, DIALOG_RADIUS, MENU_GAP, MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_SCALE, Palette, SUBMENU_GAP,
-    Surface,
+    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_CLOSE_SCALE, DIALOG_MARGIN, DIALOG_OPEN_SCALE, DIALOG_RADIUS, MENU_CLOSE_SCALE, MENU_GAP, MENU_OPEN_SCALE,
+    MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_FADE_SHARE, Palette, SUBMENU_GAP, Surface,
 };
 
 /// The glass pane of a dialog.
@@ -203,6 +208,56 @@ struct Opening {
     /// The keys that were down the last time it was shown: when it closes, the screen under it hears none of them
     /// until it comes up ([`settle`]).
     down: Vec<Key>,
+    /// Where the pointer pressed the primary button to open it, when such a press opened it ([`opened_by`]).
+    from: Option<Pos2>,
+}
+
+/// The last press (or release) of the primary pointer button the overlay saw: the pass it came in, and where.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    pass: u64,
+    at: Pos2,
+}
+
+/// Where egui keeps the [`Press`].
+fn press_id() -> Id {
+    Id::unique("overlay-press")
+}
+
+/// Notes this pass's last press or release of the primary pointer button, if any, as the overlay's last [`Press`].
+fn note_press(ctx: &Context) {
+    let at = ctx.input(|input| {
+        input.events.iter().rev().find_map(|event| match event {
+            Event::PointerButton { pos, button: PointerButton::Primary, .. } => Some(*pos),
+            _ => None,
+        })
+    });
+    if let Some(at) = at {
+        let press = Press { pass: ctx.cumulative_pass_nr(), at };
+        ctx.data_mut(|data| data.insert_temp(press_id(), press));
+    }
+}
+
+/// Where the press that opened an overlay in the pass `opened` was, given the last press of the primary pointer button
+/// (its pass and point): a press in that pass (a click on a button that opens a dialog) or in the one before (a click
+/// on a menu's line, whose dialog opens in the next pass) opened it; an older one, or none, did not (a key did).
+#[must_use]
+pub fn opened_by(press: Option<(u64, Pos2)>, opened: u64) -> Option<Pos2> {
+    press.filter(|(pass, _)| *pass <= opened && pass.saturating_add(1) >= opened).map(|(_, at)| at)
+}
+
+/// The point a dialog at `pane` grows from as it opens and shrinks towards as it closes: `from`, where the press that
+/// opened it was ([`opened_from`]), or its centre when no press opened it.
+#[must_use]
+pub fn dialog_origin(pane: Rect, from: Option<Pos2>) -> Pos2 {
+    from.unwrap_or_else(|| pane.center())
+}
+
+/// Where the press that opened the open overlay was, when a press of the primary pointer button opened it in its
+/// pass or the one before ([`opened_by`]).
+#[must_use]
+pub fn opened_from(ctx: &Context) -> Option<Pos2> {
+    opening(ctx).and_then(|opening| opening.from)
 }
 
 /// Where egui keeps the [`Opening`].
@@ -232,7 +287,10 @@ pub fn open(ctx: &Context, focus: Option<Id>) {
         input.events.retain(|event| !matches!(event, Event::Key { key: Key::Enter | Key::Space, pressed: true, .. }));
         (PRESS_KEYS.into_iter().filter(|key| input.key_down(*key)).collect(), input.keys_down.iter().copied().collect())
     });
-    let opened = Opening { pass: ctx.cumulative_pass_nr(), shown: None, held, typing, presses: 0, down: Vec::new() };
+    note_press(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    let from = opened_by(ctx.data(|data| data.get_temp::<Press>(press_id())).map(|press| (press.pass, press.at)), pass);
+    let opened = Opening { pass, shown: None, held, typing, presses: 0, down: Vec::new(), from };
     ctx.data_mut(|data| data.insert_temp(opening_id(), opened));
     // A menu that closed while a key that closed its side menu was down leaves that key to no later overlay; what is
     // left of the gesture that closed the last overlay is this one's to keep from itself, as above.
@@ -270,6 +328,7 @@ fn show_layer<R>(ctx: &Context, contents: impl FnOnce(&mut Ui) -> R) -> R {
     if !is_open(ctx) {
         open(ctx, None);
     }
+    note_press(ctx);
     let now = ctx.cumulative_pass_nr();
     let mut opened = opening(ctx).unwrap_or_default();
     ctx.input_mut(|input| {
@@ -341,31 +400,89 @@ fn area<R>(ctx: &Context, layer: LayerId, rect: Rect, contents: impl FnOnce(&mut
         .inner
 }
 
-/// How a part of the overlay is drawn in a frame: how opaque (0 to 1), how large against its size (from
-/// [`OPEN_SCALE`] to 1), and the point it is scaled about, which stays where it is.
+/// How a part of the overlay morphs: as a menu (a menu or a side menu) or as a dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Morph {
+    /// A menu or a menu's side menu: from [`MENU_OPEN_SCALE`], towards [`MENU_CLOSE_SCALE`]; its lines come just
+    /// behind its pane.
+    Menu,
+    /// A dialog: from [`DIALOG_OPEN_SCALE`], towards [`DIALOG_CLOSE_SCALE`].
+    Dialog,
+}
+
+impl Morph {
+    /// The size, as a share of its own, it opens from.
+    #[must_use]
+    pub fn open_scale(self) -> f32 {
+        match self {
+            Morph::Menu => MENU_OPEN_SCALE,
+            Morph::Dialog => DIALOG_OPEN_SCALE,
+        }
+    }
+
+    /// The size, as a share of its own, it shrinks towards as it closes from its size.
+    #[must_use]
+    pub fn close_scale(self) -> f32 {
+        match self {
+            Morph::Menu => MENU_CLOSE_SCALE,
+            Morph::Dialog => DIALOG_CLOSE_SCALE,
+        }
+    }
+}
+
+/// How a part of the overlay is drawn in a frame: how opaque its pane is (0 to 1), how opaque what it paints over its
+/// pane is (a menu's lines come just behind the pane), how large it is against its size, and the point it is scaled
+/// about, which stays where it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
-    /// How opaque it is drawn: 0 for not at all, 1 for whole.
+    /// How opaque its pane (its glass) is drawn: 0 for not at all, 1 for whole.
     pub opacity: f32,
-    /// How large it is drawn against its size: 1 once it has opened.
+    /// How opaque the rest of it is drawn: as its pane for a dialog, just behind it for a menu.
+    pub content: f32,
+    /// How large it is drawn against its size: from its opening scale past 1 and back to exactly 1 once it has
+    /// opened.
     pub scale: f32,
     /// The point it is scaled about.
     pub anchor: Pos2,
 }
 
 impl Shown {
-    /// A part `open` of its way in (0 to 1), about `anchor`: as opaque as it is open, and grown from [`OPEN_SCALE`] in
-    /// the same share; exactly whole at 1.
+    /// A part `t` of [`MOTION_OPEN`] into its opening (0 to 1, clamped), morphing as `morph`, about `anchor`: grown
+    /// from its opening scale by the spring ([`Ease::Spring`]), its pane faded in over the first [`OPEN_FADE_SHARE`]
+    /// of the time (eased out), a menu's lines over the whole time (eased out), a dialog's with its pane. Exactly
+    /// whole at 1.
     #[must_use]
-    pub fn at(open: f32, anchor: Pos2) -> Shown {
-        let open = open.clamp(0.0, 1.0);
-        Shown { opacity: open, scale: 1.0 - (1.0 - OPEN_SCALE) * (1.0 - open), anchor }
+    pub fn at(t: f32, morph: Morph, anchor: Pos2) -> Shown {
+        let t = t.clamp(0.0, 1.0);
+        let start = morph.open_scale();
+        let opacity = ease(Ease::Out, t / OPEN_FADE_SHARE);
+        let content = match morph {
+            Morph::Menu => ease(Ease::Out, t),
+            Morph::Dialog => opacity,
+        };
+        Shown { opacity, content, scale: start + (1.0 - start) * ease(Ease::Spring, t), anchor }
     }
 
-    /// Whether it is drawn as it was painted, whole and at its size: then nothing of it is changed.
+    /// A part last shown as `self`, `t` of [`MOTION_CLOSE`] into its close (0 to 1, clamped), morphing as `morph`:
+    /// from its scale towards its closing scale of the size it had (exactly the closing scale from a part at its size
+    /// or past it) and from its opacities to nothing, both eased in, about its anchor. Exactly `self` at 0.
+    #[must_use]
+    pub fn closing(self, morph: Morph, t: f32) -> Shown {
+        let gone = ease(Ease::In, t);
+        let end = morph.close_scale() * self.scale.min(1.0);
+        Shown {
+            opacity: self.opacity * (1.0 - gone),
+            content: self.content * (1.0 - gone),
+            scale: self.scale + (end - self.scale) * gone,
+            anchor: self.anchor,
+        }
+    }
+
+    /// Whether it is drawn as it was painted, whole and at its size, its opening ended (a part past its size,
+    /// springing back, is not whole): then nothing of it is changed.
     #[must_use]
     pub fn whole(self) -> bool {
-        self.opacity >= 1.0 && self.scale >= 1.0
+        self.opacity >= 1.0 && self.content >= 1.0 && self.scale.to_bits() == 1.0f32.to_bits()
     }
 
     /// The transform that scales a picture about the anchor.
@@ -374,13 +491,17 @@ impl Shown {
     }
 }
 
-/// A part of the overlay, drawn in [`part`]: what names it, the point it grows from, and a dialog's scrim.
+/// A part of the overlay, drawn in [`part`]: what names it, how it morphs, the point it grows from, and a dialog's
+/// scrim.
 #[derive(Clone, Copy, Debug)]
 pub struct Part {
     /// What names it: the same in every frame it is shown, another for another dialog. A part has one ghost at most.
     pub id: Id,
-    /// The point it grows from as it opens: the corner of a menu nearest what it opened from ([`menu_origin`]), the
-    /// edge of a side menu facing its menu ([`side_origin`]), a dialog's centre.
+    /// How it morphs open and shut: as a menu (a menu, a side menu) or as a dialog.
+    pub morph: Morph,
+    /// The point it grows from as it opens and shrinks towards as it closes: the corner of a menu nearest what it
+    /// opened from ([`menu_origin`]), the edge of a side menu facing its menu ([`side_origin`]), a dialog's
+    /// [`dialog_origin`].
     pub anchor: Pos2,
     /// The colour of the scrim laid over the window under it, for a dialog; a menu has none.
     pub scrim: Option<Color32>,
@@ -390,8 +511,8 @@ pub struct Part {
 }
 
 /// A part's last picture, left behind as it is no longer shown: the shapes it painted in its last frame (its glass
-/// among them, its fade as it stood) and its scrim, painted fading out over [`MOTION_CLOSE`] and then dropped
-/// ([`fade_out`]). It takes no input: it is paint only.
+/// among them, its morph as it stood) and its scrim, painted shrinking and fading out over [`MOTION_CLOSE`] and then
+/// dropped ([`fade_out`]). It takes no input: it is paint only.
 #[derive(Clone)]
 pub struct Ghost {
     /// The part's name.
@@ -402,6 +523,10 @@ pub struct Ghost {
     shapes: Vec<ClippedShape>,
     /// Its scrim, a dialog's.
     scrim: Option<Scrim>,
+    /// How the part was shown in its last frame (its shapes are painted so), and how it morphs.
+    last: (Shown, Morph),
+    /// How it is shown in the last frame it was painted in, for the tests.
+    now: Shown,
 }
 
 /// A dialog's scrim: where, in what colour before its fade, and how opaque it was painted.
@@ -412,11 +537,12 @@ struct Scrim {
     opacity: f32,
 }
 
-/// A part drawn in a pass: the shapes of the overlay's layer it painted, and how it is shown.
+/// A part drawn in a pass: the shapes of the overlay's layer it painted, how it is shown, and how it morphs.
 struct Region {
     id: Id,
     shapes: std::ops::Range<usize>,
     shown: Shown,
+    morph: Morph,
     scrim: Option<Scrim>,
 }
 
@@ -426,6 +552,8 @@ struct Picture {
     pass: u64,
     shapes: Vec<ClippedShape>,
     scrim: Option<Scrim>,
+    /// How it was shown, and how it morphs.
+    last: (Shown, Morph),
 }
 
 /// What the overlay's parts painted, how they were shown, and their ghosts.
@@ -433,8 +561,13 @@ struct Picture {
 struct Fades {
     /// The parts drawn in the pass `pass`, in the order they ended.
     regions: Vec<Region>,
-    /// The pass of `regions`.
+    /// The shapes of the overlay's layer that are panes' glass in the pass `pass` ([`glass`], [`submenu_glass`]).
+    panes: Vec<std::ops::Range<usize>>,
+    /// The pass of `regions` and `panes`.
     pass: u64,
+    /// The opening whose time runs for each part (its flag's id), and the last pass it was drawn in: a part not here
+    /// for its opening has not started its time yet ([`part`]).
+    begun: HashMap<Id, (Id, u64)>,
     /// How each part was shown, and in which pass.
     shown: HashMap<Id, (u64, Shown)>,
     /// The last picture of each part shown, with motion on.
@@ -443,6 +576,17 @@ struct Fades {
     ghosts: Vec<Ghost>,
     /// The pass the scrim was last painted in, and how opaque.
     scrim: Option<(u64, f32)>,
+}
+
+impl Fades {
+    /// Starts the pass `now` afresh the first time it is called in it: no part drawn yet, no glass painted.
+    fn in_pass(&mut self, now: u64) {
+        if self.pass != now {
+            self.regions.clear();
+            self.panes.clear();
+            self.pass = now;
+        }
+    }
 }
 
 /// The store as kept in the context's data, changed under its own lock.
@@ -481,12 +625,13 @@ pub(crate) fn faded(shape: &mut egui::Shape, opacity: f32) {
 }
 
 /// Draws `contents`, the part `part` of the overlay in `ui` (from [`show`]), and gives back what it returned: a dialog
-/// (its scrim first), a menu, a menu's side menu. With motion on it fades in and grows about its anchor over
-/// [`MOTION_OPEN`] from the frame it opened in ([`Shown`]); its places, and so its glass's want and where its controls
-/// answer, are its final ones throughout, and it answers from its first frame. A part drawn again while its ghost
-/// fades drops the ghost at once, and opens from nothing. A dialog's scrim is as opaque as the dialog, but never less
-/// than the scrim was in the frame before: a dialog that comes as another goes takes the scrim over as it stood, so
-/// it never thins between the two. Each part is drawn once a frame at most; a side menu is drawn inside its menu.
+/// (its scrim first), a menu, a menu's side menu. With motion on it morphs open about its anchor over [`MOTION_OPEN`]
+/// ([`Shown::at`]), from its first frame, or from the frame after it when its first frame baked glass
+/// (see `opening_time`); its places, and so its glass's want and where its controls answer, are its final ones
+/// throughout, and it answers from its first frame. A part drawn again while its ghost fades drops the ghost at once,
+/// and opens from nothing. A dialog's scrim is as opaque as the dialog's pane, but never less than the scrim was in
+/// the frame before: a dialog that comes as another goes takes the scrim over as it stood, so it never thins between
+/// the two. Each part is drawn once a frame at most; a side menu is drawn inside its menu.
 pub fn part<R>(ui: &mut Ui, part: Part, contents: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let now = ctx.cumulative_pass_nr();
@@ -495,8 +640,7 @@ pub fn part<R>(ui: &mut Ui, part: Part, contents: impl FnOnce(&mut Ui) -> R) -> 
     } else {
         opening(&ctx).map(|opened| opened.pass)
     };
-    let open = motion::flag_from(&ctx, part.id.with(("open", since.unwrap_or(now))), true, false, MOTION_OPEN, Ease::Out);
-    let shown = Shown::at(open, part.anchor);
+    let shown = Shown::at(opening_time(&ctx, part.id, since.unwrap_or(now)), part.morph, part.anchor);
     let store = fades(&ctx);
     let floor = {
         let mut fades = store.lock();
@@ -519,17 +663,32 @@ pub fn part<R>(ui: &mut Ui, part: Part, contents: impl FnOnce(&mut Ui) -> R) -> 
     let inner = contents(ui);
     let end = shapes_on(&ctx, layer);
     let mut fades = store.lock();
-    if fades.pass != now {
-        fades.regions.clear();
-        fades.pass = now;
-    }
-    fades.regions.push(Region { id: part.id, shapes: start..end, shown, scrim });
+    fades.in_pass(now);
+    fades.regions.push(Region { id: part.id, shapes: start..end, shown, morph: part.morph, scrim });
     inner
 }
 
+/// How far into its opening (0 to 1 of [`MOTION_OPEN`]) the part `id`, opened in the pass `since`, is in this pass.
+/// Its time starts in the first frame it is drawn in; when that frame baked glass (a slow frame: the bake blocks), it
+/// is drawn at its start in it and its time starts in the next frame, which is asked for, so a long first frame costs
+/// the opening nothing. With motion off it is open at once.
+fn opening_time(ctx: &Context, id: Id, since: u64) -> f32 {
+    let now = ctx.cumulative_pass_nr();
+    let key = id.with(("open", since));
+    let store = fades(ctx);
+    let begun = store.lock().begun.get(&id).is_some_and(|(known, _)| *known == key);
+    if !begun && motion::on(ctx) && baker::baked_now(ctx) {
+        ctx.request_repaint();
+        return 0.0;
+    }
+    store.lock().begun.insert(id, (key, now));
+    motion::flag_from(ctx, key, true, false, MOTION_OPEN, Ease::Linear)
+}
+
 /// After the overlay's layer is drawn: fades and scales what each part painted as its [`Shown`] says (a part inside
-/// another as its own, the rest of the outer one as the outer's), and with motion on keeps each part's picture for its
-/// ghost. A part drawn whole is not touched: its shapes are exactly as painted.
+/// another as its own, the rest of the outer one as the outer's; a pane's glass as the part's pane, the rest as its
+/// content), and with motion on keeps each part's picture for its ghost. A part drawn whole is not touched: its shapes
+/// are exactly as painted.
 fn finish(ctx: &Context) {
     let now = ctx.cumulative_pass_nr();
     let keep = motion::on(ctx);
@@ -542,6 +701,7 @@ fn finish(ctx: &Context) {
     if !keep && regions.iter().all(|region| region.shown.whole()) {
         return;
     }
+    let panes = std::mem::take(&mut fades.panes);
     let pictures: Vec<(Id, Picture)> = ctx.graphics_mut(|layers| {
         let list = layers.entry(layer());
         let mut done = vec![false; list.next_idx().0];
@@ -554,17 +714,18 @@ fn finish(ctx: &Context) {
                         Some(seen) if !*seen => *seen = true,
                         _ => continue,
                     }
+                    let pane = panes.iter().any(|range| range.contains(&index));
                     list.mutate_shape(ShapeIdx(index), |clipped| {
                         if !region.shown.whole() {
                             clipped.transform(region.shown.transform());
-                            faded(&mut clipped.shape, region.shown.opacity);
+                            faded(&mut clipped.shape, if pane { region.shown.opacity } else { region.shown.content });
                         }
                         if keep {
                             shapes.push(clipped.clone());
                         }
                     });
                 }
-                (region.id, Picture { pass: now, shapes, scrim: region.scrim })
+                (region.id, Picture { pass: now, shapes, scrim: region.scrim, last: (region.shown, region.morph) })
             })
             .collect()
     });
@@ -575,16 +736,18 @@ fn finish(ctx: &Context) {
 
 /// Once a frame, after the overlay was drawn or not (`dialogs::after`): a part shown in the last frame but not in this
 /// one leaves its last picture behind as a [`Ghost`] (in place of an older ghost of it), and every ghost is painted on
-/// the [`ghost_layer`], fading out over [`MOTION_CLOSE`]; under them the scrim of a dialog that went, fading out with
-/// it from how it was painted last, while no dialog shows its own (a dialog that comes takes the scrim over as it
-/// stood, see [`part`], so it never thins between two). A ghost that has faded out is dropped and asks for no frame
-/// more. With motion off there are no ghosts.
+/// the [`ghost_layer`], shrinking about its anchor and fading out over [`MOTION_CLOSE`] from how it was last shown
+/// ([`Shown::closing`]); under them the scrim of a dialog that went, fading out (eased out) from how it was painted
+/// last, while no dialog shows its own (a dialog that comes takes the scrim over as it stood, see [`part`], so it
+/// never thins between two). A ghost whose time is over is dropped and asks for no frame more. With motion off there
+/// are no ghosts.
 pub fn fade_out(ctx: &Context) {
     let now = ctx.cumulative_pass_nr();
     let moving = motion::on(ctx);
     let store = fades(ctx);
     let mut fades = store.lock();
     fades.shown.retain(|_, (pass, _)| *pass + 1 >= now);
+    fades.begun.retain(|_, (_, pass)| pass.saturating_add(2) >= now);
     let gone: Vec<Id> = fades.pictures.iter().filter(|(_, picture)| picture.pass != now).map(|(id, _)| *id).collect();
     for id in gone {
         if let Some(picture) = fades.pictures.remove(&id)
@@ -592,7 +755,7 @@ pub fn fade_out(ctx: &Context) {
             && picture.pass + 1 == now
         {
             fades.ghosts.retain(|ghost| ghost.id != id);
-            fades.ghosts.push(Ghost { id, since: now, shapes: picture.shapes, scrim: picture.scrim });
+            fades.ghosts.push(Ghost { id, since: now, shapes: picture.shapes, scrim: picture.scrim, last: picture.last, now: picture.last.0 });
         }
     }
     if !moving {
@@ -605,19 +768,29 @@ pub fn fade_out(ctx: &Context) {
     // The baker drops its pictures with a new theme or backdrop: a ghost's glass whose texture went is not painted.
     let textures = ctx.tex_manager();
     let (mut paint, mut left, mut scrim) = (Vec::new(), Vec::new(), None::<(Scrim, f32)>);
-    for ghost in &fades.ghosts {
-        let opacity = motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), false, true, MOTION_CLOSE, Ease::Out);
-        if opacity <= 0.0 {
+    for ghost in &mut fades.ghosts {
+        let t = motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), true, false, MOTION_CLOSE, Ease::Linear);
+        if t >= 1.0 {
             continue;
         }
         left.push(ghost.id);
-        // Of the scrims that go, the most opaque, fading with its ghost from how it was painted last.
+        let (last, morph) = ghost.last;
+        ghost.now = last.closing(morph, t);
+        // Its shapes are painted as it was last shown: from there, the rest of the way.
+        let opacity = 1.0 - ease(Ease::In, t);
+        let scale = ghost.now.scale / last.scale;
+        let shrink = TSTransform::new(last.anchor.to_vec2() * (1.0 - scale), scale);
+        // Of the scrims that go, the most opaque, fading from how it was painted last.
+        let thinned = 1.0 - ease(Ease::Out, t);
         if let Some(gone) = ghost.scrim.filter(|_| !live_scrim)
-            && scrim.is_none_or(|(_, most)| gone.opacity * opacity > most)
+            && scrim.is_none_or(|(_, most)| gone.opacity * thinned > most)
         {
-            scrim = Some((gone, gone.opacity * opacity));
+            scrim = Some((gone, gone.opacity * thinned));
         }
         paint.extend(ghost.shapes.iter().filter(|clipped| !gone_picture(&textures, &clipped.shape)).cloned().map(|mut clipped| {
+            if scale.to_bits() != 1.0f32.to_bits() {
+                clipped.transform(shrink);
+            }
             faded(&mut clipped.shape, opacity);
             clipped
         }));
@@ -656,6 +829,12 @@ pub fn shown(ctx: &Context, id: Id) -> Option<Shown> {
 #[cfg(test)]
 pub(crate) fn ghosts(ctx: &Context) -> Vec<(Id, u64)> {
     fades(ctx).lock().ghosts.iter().map(|ghost| (ghost.id, ghost.since)).collect()
+}
+
+/// How the ghost of the part `id` was painted in the last frame that painted it, while it has one.
+#[cfg(test)]
+pub(crate) fn ghost_shown(ctx: &Context, id: Id) -> Option<Shown> {
+    fades(ctx).lock().ghosts.iter().find(|ghost| ghost.id == id).map(|ghost| ghost.now)
 }
 
 /// The corner of a menu at `menu` nearest the point `from` it opened from (the centre of the row's button): the
@@ -995,12 +1174,22 @@ pub fn submenu_glass(ui: &Ui, drawn: &[Drawn]) {
     paint_panes(ui, drawn, |id| id == SUBMENU);
 }
 
-/// Paints the pictures among `drawn` whose id `which` takes.
+/// Paints the pictures among `drawn` whose id `which` takes; on the overlay's layer they are noted as panes' glass, which
+/// a part fades as its pane ([`finish`]).
 fn paint_panes(ui: &Ui, drawn: &[Drawn], which: impl Fn(&str) -> bool) {
+    let (ctx, on) = (ui.ctx(), ui.layer_id());
+    let start = shapes_on(ctx, on);
     for pane in drawn.iter().filter(|drawn| which(drawn.id)) {
         let mut mesh = Mesh::with_texture(pane.texture);
         mesh.add_rect_with_uv(pane.rect, pane.uv, Color32::WHITE);
         ui.painter().add(mesh);
+    }
+    let end = shapes_on(ctx, on);
+    if on == layer() && end > start {
+        let store = fades(ctx);
+        let mut fades = store.lock();
+        fades.in_pass(ctx.cumulative_pass_nr());
+        fades.panes.push(start..end);
     }
 }
 
@@ -1128,21 +1317,150 @@ mod tests {
         }
     }
 
+    /// The point in its opening (0 to 1) where a part's spring peaks, and the scale it peaks at, for `morph`.
+    fn peak(morph: Morph) -> (f32, f32) {
+        let c = theme::OPEN_OVERSHOOT;
+        let at = 1.0 - 2.0 * c / (3.0 * (c + 1.0));
+        (at, morph.open_scale() + (1.0 - morph.open_scale()) * (1.0 + 4.0 * c.powi(3) / (27.0 * (c + 1.0).powi(2))))
+    }
+
     #[test]
-    fn a_part_is_shown_from_nothing_and_small_to_exactly_whole() {
+    fn a_part_springs_from_its_opening_scale_past_its_size_to_exactly_whole_and_is_solid_halfway() {
         let at = pos2(10.0, 20.0);
-        let start = super::Shown::at(0.0, at);
-        assert_eq!((start.opacity.to_bits(), start.scale.to_bits(), start.anchor), (0.0f32.to_bits(), OPEN_SCALE.to_bits(), at));
-        assert!(!start.whole());
-        let end = super::Shown::at(1.0, at);
-        assert_eq!((end.opacity.to_bits(), end.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()));
-        assert!(end.whole() && super::Shown::at(2.0, at).whole());
-        let half = super::Shown::at(0.5, at);
-        assert!((half.scale - f32::midpoint(OPEN_SCALE, 1.0)).abs() < 1e-6 && !half.whole());
-        // Scaled about its anchor: the anchor stays, a point away from it comes nearer by the scale.
-        let transform = half.transform();
-        assert!((transform * at - at).length() < 1e-4);
-        assert!((transform * pos2(110.0, 20.0) - pos2(10.0 + 100.0 * half.scale, 20.0)).length() < 1e-3);
+        for (morph, start, top) in [(Morph::Menu, theme::MENU_OPEN_SCALE, 1.02), (Morph::Dialog, theme::DIALOG_OPEN_SCALE, 1.005)] {
+            assert_eq!(morph.open_scale().to_bits(), start.to_bits());
+            // At 0: nothing of it, at its opening scale, about its anchor.
+            let first = super::Shown::at(0.0, morph, at);
+            assert_eq!(
+                (first.opacity.to_bits(), first.content.to_bits(), first.scale.to_bits(), first.anchor),
+                (0.0f32.to_bits(), 0.0f32.to_bits(), start.to_bits(), at),
+                "{morph:?}"
+            );
+            assert!(!first.whole() && !super::Shown::at(-1.0, morph, at).whole());
+            // At the fade's share: its pane solid, still growing towards its size.
+            let solid = super::Shown::at(theme::OPEN_FADE_SHARE, morph, at);
+            assert_eq!(solid.opacity.to_bits(), 1.0f32.to_bits(), "{morph:?}");
+            assert!(solid.scale > start && !solid.whole(), "{morph:?}: {solid:?}");
+            // A quarter of the way: its pane further in than its lines, a menu's lines just behind it.
+            let early = super::Shown::at(0.25, morph, at);
+            assert!(early.opacity > 0.0 && early.opacity < 1.0 && early.scale > start && early.scale < 1.0, "{morph:?}: {early:?}");
+            match morph {
+                Morph::Menu => assert!(early.content > 0.0 && early.content < early.opacity && solid.content < 1.0, "{early:?} {solid:?}"),
+                Morph::Dialog => assert_eq!(early.content.to_bits(), early.opacity.to_bits()),
+            }
+            // At its peak: past its size, about 1.02 for a menu, a little for a dialog, and not whole.
+            let (when, most) = peak(morph);
+            let springing = super::Shown::at(when, morph, at);
+            assert!((springing.scale - most).abs() < 1e-5 && springing.scale > 1.0 && !springing.whole(), "{morph:?}: {springing:?}");
+            assert!((springing.scale - top).abs() < 0.005, "{morph:?} peaks at {}", springing.scale);
+            // Never past the peak, rising to it and falling from it.
+            let mut last = 0.0;
+            for step in 0..=200u8 {
+                let t = f32::from(step) / 200.0;
+                let shown = super::Shown::at(t, morph, at);
+                assert!(shown.scale <= most + 1e-6 && shown.opacity >= last, "{morph:?} at {t}: {shown:?}");
+                last = shown.opacity;
+            }
+            // At 1, and after: exactly whole, so nothing of it is changed.
+            let end = super::Shown::at(1.0, morph, at);
+            assert_eq!((end.opacity.to_bits(), end.content.to_bits(), end.scale.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits(), 1.0f32.to_bits()));
+            assert!(end.whole() && super::Shown::at(2.0, morph, at).whole());
+            // Scaled about its anchor: the anchor stays, a point away from it comes nearer by the scale.
+            let transform = early.transform();
+            assert!((transform * at - at).length() < 1e-4);
+            assert!((transform * pos2(110.0, 20.0) - pos2(10.0 + 100.0 * early.scale, 20.0)).length() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_ghost_shrinks_towards_its_closing_scale_and_fades_from_how_it_was_shown() {
+        let at = pos2(300.0, 40.0);
+        for (morph, end) in [(Morph::Menu, theme::MENU_CLOSE_SCALE), (Morph::Dialog, theme::DIALOG_CLOSE_SCALE)] {
+            assert_eq!(morph.close_scale().to_bits(), end.to_bits());
+            // From a part at rest: exactly itself at 0, smaller and fainter at half (eased in: little of the way yet),
+            // at its closing scale and gone at the end.
+            let whole = super::Shown::at(1.0, morph, at);
+            assert_eq!(whole.closing(morph, 0.0), whole, "{morph:?}");
+            let half = whole.closing(morph, 0.5);
+            let gone = motion::ease(Ease::In, 0.5);
+            assert!((half.scale - (1.0 + (end - 1.0) * gone)).abs() < 1e-6, "{morph:?}: {half:?}");
+            assert!((half.opacity - (1.0 - gone)).abs() < 1e-6 && (half.content - half.opacity).abs() < 1e-6, "{morph:?}: {half:?}");
+            assert!(half.scale < 1.0 && half.scale > end && half.anchor == at, "{morph:?}: {half:?}");
+            let last = whole.closing(morph, 1.0);
+            assert_eq!((last.opacity.to_bits(), last.content.to_bits(), last.scale.to_bits()), (0.0f32.to_bits(), 0.0f32.to_bits(), end.to_bits()));
+            // Shrinking and fading all the way, never growing back.
+            let mut before = whole;
+            for step in 1..=50u8 {
+                let now = whole.closing(morph, f32::from(step) / 50.0);
+                assert!(now.scale <= before.scale && now.opacity <= before.opacity, "{morph:?} at {step}");
+                before = now;
+            }
+            // From a part closed half way into its opening: from the opacity and scale it had, no jump; from a part
+            // springing past its size, to the closing scale itself.
+            let opening = super::Shown::at(0.25, morph, at);
+            let from = opening.closing(morph, 0.0);
+            assert_eq!(
+                (from.opacity.to_bits(), from.content.to_bits(), from.scale.to_bits()),
+                (opening.opacity.to_bits(), opening.content.to_bits(), opening.scale.to_bits())
+            );
+            let halfway = opening.closing(morph, 0.5);
+            assert!(halfway.scale < opening.scale && halfway.opacity < opening.opacity, "{morph:?}: {halfway:?}");
+            assert!((opening.closing(morph, 1.0).scale - end * opening.scale).abs() < 1e-6, "{morph:?}");
+            let springing = super::Shown::at(peak(morph).0, morph, at);
+            assert_eq!(springing.closing(morph, 1.0).scale.to_bits(), end.to_bits(), "{morph:?}");
+        }
+    }
+
+    #[test]
+    fn a_dialog_grows_from_the_press_that_opened_it_in_its_pass_or_the_one_before_else_from_its_centre() {
+        let pane = Rect::from_min_size(pos2(480.0, 300.0), vec2(480.0, 240.0));
+        let at = pos2(1300.0, 80.0);
+        // A click on a button that opens it: the press in the pass it opened in.
+        assert_eq!(opened_by(Some((40, at)), 40), Some(at));
+        // A click on a menu's line: its dialog opens in the next pass.
+        assert_eq!(opened_by(Some((39, at)), 40), Some(at));
+        // An older press, or none: a key opened it.
+        assert_eq!(opened_by(Some((38, at)), 40), None);
+        assert_eq!(opened_by(None, 40), None);
+        // A press after it opened is not what opened it.
+        assert_eq!(opened_by(Some((41, at)), 40), None);
+        assert_eq!(opened_by(Some((0, at)), 0), Some(at));
+        assert_eq!(dialog_origin(pane, Some(at)), at);
+        assert_eq!(dialog_origin(pane, None), pane.center());
+    }
+
+    #[test]
+    fn the_press_that_opens_an_overlay_is_where_it_was_opened_from_and_a_key_has_none() {
+        let ctx = context();
+        let at = pos2(200.0, 120.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let frame = |events: Vec<Event>, opens: bool, shown: bool| {
+            let input = RawInput { screen_rect: Some(window()), events, ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                if opens {
+                    open(ui.ctx(), None);
+                }
+                if shown {
+                    show(ui.ctx(), |ui| shield(ui, window(), Id::unique("shield")));
+                }
+            })
+            .drop_without_applying_deltas();
+            opened_from(&ctx)
+        };
+        // Opened in the pass of a click's release.
+        frame(vec![Event::PointerMoved(at)], false, false);
+        frame(vec![button(true)], false, false);
+        assert_eq!(frame(vec![button(false)], true, true), Some(at));
+        // A press on the overlay, then the next overlay opened in the pass after it (a menu's line): from there.
+        let line = pos2(300.0, 200.0);
+        let on_line = |pressed| Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![Event::PointerMoved(line)], false, true);
+        frame(vec![on_line(true)], false, true);
+        frame(vec![on_line(false)], false, true);
+        assert_eq!(frame(Vec::new(), true, true), Some(line));
+        // Opened by a key two passes after the last press: from no press.
+        frame(Vec::new(), false, true);
+        assert_eq!(frame(vec![key(Key::Enter, Modifiers::NONE)], true, true), None);
     }
 
     #[test]

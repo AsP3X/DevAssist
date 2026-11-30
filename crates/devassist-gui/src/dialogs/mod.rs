@@ -13,9 +13,9 @@
 //! bake, so in that frame only its shield stands (it keeps the overlay open, its focus, and every press from the
 //! screen) and nothing is painted; the next frame, asked for at once, draws all of it. A dialog that goes asks for
 //! a frame at once too, so the screen has its keys back without waiting. Each dialog and the menu is one part of the
-//! overlay ([`part_id`], `overlay::part`): with motion on it fades and grows in, from its centre or from the menu's
-//! corner nearest the row's button, and once it goes its last picture fades out under what comes next
-//! (`overlay::fade_out`, run at the end of [`after`]).
+//! overlay ([`part_id`], `overlay::part`): with motion on it springs open, a dialog from where the click that opened it
+//! was (else its centre), the menu from its corner nearest the row's button, and once it goes its last picture shrinks
+//! back and fades out under what comes next (`overlay::fade_out`, run at the end of [`after`]).
 //!
 //! A dialog is on the Repositories screen: one that opens while another page is shown brings that page back
 //! ([`page_for`]), so the status bar and `l`, which bring a hidden run back, are always at hand. A dialog's
@@ -371,11 +371,20 @@ impl Plan {
         }
     }
 
-    /// The point it grows from as it opens: a dialog's centre, the menu's corner nearest the row's button.
-    fn anchor(&self) -> Pos2 {
+    /// The point it grows from as it opens: for a dialog, where the press that opened the overlay on `ctx` was, else
+    /// its centre ([`overlay::dialog_origin`]); the menu's corner nearest what opened it.
+    fn anchor(&self, ctx: &Context) -> Pos2 {
         match &self.0 {
-            Planned::Dialog(_, parts) => parts.pane().center(),
+            Planned::Dialog(_, parts) => overlay::dialog_origin(parts.pane(), overlay::opened_from(ctx)),
             Planned::Menu(places) | Planned::ForkMenu(places) => overlay::menu_origin(places.pane, places.from),
+        }
+    }
+
+    /// How it morphs open and shut: as a dialog, or as a menu.
+    fn morph(&self) -> overlay::Morph {
+        match &self.0 {
+            Planned::Dialog(..) => overlay::Morph::Dialog,
+            Planned::Menu(_) | Planned::ForkMenu(_) => overlay::Morph::Menu,
         }
     }
 
@@ -482,7 +491,7 @@ pub fn show(ctx: &Context, plan: &Plan, repos: &mut Repos, drawn: &[Drawn], mode
         // which a dialog's scrim takes and does nothing with.
         let (outside, right) = overlay::shield_clicks(ui, window, shield_id());
         let scrim = matches!(plan.0, Planned::Dialog(..)).then_some(palette.scrim);
-        let part = overlay::Part { id: part_id(plan.which()), anchor: plan.anchor(), scrim, side: false };
+        let part = overlay::Part { id: part_id(plan.which()), morph: plan.morph(), anchor: plan.anchor(ui.ctx()), scrim, side: false };
         overlay::part(ui, part, |ui| {
             overlay::glass(ui, drawn);
             overlay::pane(ui, plan.pane(), Id::unique("dialog-pane"));
@@ -946,7 +955,8 @@ mod tests {
         repos.show_job();
         let mut time = 1.5;
         let mut opacities = Vec::new();
-        for _ in 0..12 {
+        // Frames a fiftieth of a second apart, past the opening's time.
+        for _ in 0..16 {
             time += 0.02;
             window.frame_at(Vec::new(), Some(time));
             assert!(window.shows(Which::Progress));
@@ -959,6 +969,25 @@ mod tests {
         assert!(opacities.windows(2).all(|pair| pair[0] <= pair[1]) && time - 1.5 > open, "{opacities:?}");
         assert_eq!(opacities.last().map(|opacity| opacity.to_bits()), Some(1.0f32.to_bits()));
         assert!(overlay::ghosts(&window.ctx).is_empty(), "the group dialog's ghost outlived its time");
+    }
+
+    #[test]
+    fn with_motion_off_a_dialog_is_whole_at_once_and_leaves_no_ghost() {
+        let mut window = Window::new(Session::demo(crate::demo::repos()));
+        window.frame(Vec::new());
+        window.session.repos_mut().unwrap().open_group_prompt();
+        window.frame(Vec::new());
+        assert!(window.shows(Which::Group) && window.painted);
+        let shown = overlay::shown(&window.ctx, part_id(Which::Group)).expect("not shown");
+        assert!(shown.whole(), "{shown:?}");
+        assert_eq!(scrims(&window), [theme::palette(Mode::Light).scrim.a()]);
+        window.frame(vec![key_event(Key::Escape, true, false)]);
+        window.frame(vec![key_event(Key::Escape, false, false)]);
+        assert!(!window.open() && !window.ghosted() && overlay::ghosts(&window.ctx).is_empty() && scrims(&window).is_empty());
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        assert!(!window.repaint, "an idle window asks for frames");
     }
 
     /// A field's caret and whether it has the focus, in `window`.

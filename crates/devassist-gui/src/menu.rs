@@ -729,7 +729,7 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
     // Not in a frame that closes it: no pane stands for a side menu that is gone.
     if let Some(side) = side.filter(|_| on_side && done.is_none()) {
         let anchor = overlay::side_origin(places.pane, side, rows[migrate]);
-        overlay::part(ui, overlay::Part { id: overlay::submenu_part(), anchor, scrim: None, side: true }, |ui| {
+        overlay::part(ui, overlay::Part { id: overlay::submenu_part(), morph: overlay::Morph::Menu, anchor, scrim: None, side: true }, |ui| {
             overlay::submenu_glass(ui, drawn);
             draw_side(ui, side, (side_at, side_down), palette);
         });
@@ -3126,7 +3126,7 @@ mod tests {
 
     #[test]
     fn a_menu_fades_in_and_grows_from_its_corner_its_glass_baked_once_at_its_final_place() {
-        use crate::theme::{MOTION_OPEN, OPEN_SCALE};
+        use crate::theme::{MENU_OPEN_SCALE, MOTION_OPEN};
         let mut window = moving_demo();
         window.baker = Some(crate::baker::Baker::new());
         window.frame_at(Vec::new(), Some(0.1));
@@ -3136,17 +3136,27 @@ mod tests {
         let corner = overlay::menu_origin(pane, dots(&window, "homelab").center());
         assert_eq!(corner, pos2(pane.right(), pane.top()), "under its button, it grows from its top right corner");
         let first = shown_part(&window, menu_part());
-        assert_eq!((first.opacity.to_bits(), first.scale.to_bits(), first.anchor), (0.0f32.to_bits(), OPEN_SCALE.to_bits(), corner));
+        assert_eq!((first.opacity.to_bits(), first.scale.to_bits(), first.anchor), (0.0f32.to_bits(), MENU_OPEN_SCALE.to_bits(), corner));
         assert!(window.repaint, "an opening asks for the next frame");
         // Its glass is wanted at its final place from its first frame on.
         let wants: Vec<Rect> = window.wanted.iter().map(|want| want.rect).collect();
         assert_eq!(wants, [pane]);
+        // Its first frame baked its glass: its time starts with the next frame, however long the first one took.
+        let start = start + 5.0;
+        window.frame_at(Vec::new(), Some(start));
+        let held = shown_part(&window, menu_part());
+        assert_eq!(
+            (held.opacity.to_bits(), held.scale.to_bits()),
+            (0.0f32.to_bits(), MENU_OPEN_SCALE.to_bits()),
+            "the slow first frame took its time"
+        );
+        assert!(window.repaint);
         let update = words(MenuItem::Update, false, None);
-        // Midway: between its ends, and its words drawn that much nearer its corner.
-        window.frame_at(Vec::new(), Some(start + f64::from(MOTION_OPEN) / 2.0));
+        // A quarter of the way: between its ends, and its words drawn that much nearer its corner.
+        window.frame_at(Vec::new(), Some(start + f64::from(MOTION_OPEN) / 4.0));
         let midway = shown_part(&window, menu_part());
         assert!(midway.opacity > 0.0 && midway.opacity < 1.0, "{midway:?}");
-        assert!(midway.scale > OPEN_SCALE && midway.scale < 1.0, "{midway:?}");
+        assert!(midway.scale > MENU_OPEN_SCALE && midway.scale < 1.0, "{midway:?}");
         assert!(window.repaint);
         assert_eq!(window.wanted.iter().map(|want| want.rect).collect::<Vec<_>>(), wants, "the want moved");
         let small = text_rect(&window, update);
@@ -3162,6 +3172,66 @@ mod tests {
         assert!(!window.repaint, "an open menu at rest asks for no frames");
         assert_eq!(window.wanted.iter().map(|want| want.rect).collect::<Vec<_>>(), wants);
         assert_eq!(crate::baker::bakes() - bakes, 1, "one open bakes its glass once");
+    }
+
+    #[test]
+    fn without_a_bake_a_menu_springs_open_from_its_first_frame_past_its_size_and_rests_exactly_whole() {
+        use crate::theme::{MENU_OPEN_SCALE, MOTION_OPEN};
+        // No baker: its first frame bakes nothing, so a long gap after it is the opening's own time.
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        let first = shown_part(&window, menu_part());
+        assert_eq!((first.opacity.to_bits(), first.scale.to_bits()), (0.0f32.to_bits(), MENU_OPEN_SCALE.to_bits()));
+        let mut late = moving_demo();
+        let late_start = open_moving(&mut late, "homelab", 0.5);
+        late.frame_at(Vec::new(), Some(late_start + 5.0));
+        assert!(shown_part(&late, menu_part()).whole(), "a frame that baked nothing held the opening back");
+        // Frames a hundredth of a second apart: it grows past its size and springs back, solid from half way, asking
+        // for frames until it is exactly whole, and for none after.
+        let (mut time, mut most, mut solid_at) = (start, 0.0f32, None);
+        while time < start + f64::from(MOTION_OPEN) + 0.005 {
+            time += 0.01;
+            window.frame_at(Vec::new(), Some(time));
+            let shown = shown_part(&window, menu_part());
+            most = most.max(shown.scale);
+            if shown.opacity >= 1.0 && solid_at.is_none() {
+                solid_at = Some(time - start);
+            }
+            assert!(shown.whole() || window.repaint, "on its way at {time}, it asks for no frame: {shown:?}");
+        }
+        assert!(most > 1.015 && most < 1.025, "its spring peaked at {most}");
+        let solid_at = solid_at.expect("never solid");
+        assert!(solid_at <= f64::from(MOTION_OPEN * crate::theme::OPEN_FADE_SHARE) + 0.011, "solid only at {solid_at}");
+        assert!(shown_part(&window, menu_part()).whole());
+        window.frame_at(Vec::new(), Some(time + 0.5));
+        window.frame_at(Vec::new(), Some(time + 0.6));
+        assert!(!window.repaint, "a menu at rest after its spring asks for frames");
+    }
+
+    #[test]
+    fn a_dialog_opened_by_a_click_on_a_menu_line_grows_from_that_click_and_one_opened_by_a_key_from_its_centre() {
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        window.frame_at(Vec::new(), Some(start + 1.0));
+        let line = rows(&window)[line_of(MenuItem::Group)];
+        let at = pos2(line.left() + 20.0, line.center().y);
+        click_at_time(&mut window, at, start + 2.0);
+        assert!(window.repos().mode == CoreMode::Group, "the line did not run");
+        window.frame_at(Vec::new(), Some(start + 2.07));
+        assert!(window.shows(Which::Group) && window.painted, "no group dialog");
+        let shown = shown_part(&window, crate::dialogs::part_id(Which::Group));
+        assert_eq!(shown.anchor, at, "the group dialog does not grow from the click that opened it");
+        assert!(shown.opacity < 1.0 && shown.scale < 1.0, "{shown:?}");
+        // The same line by its key: from the dialog's centre.
+        let mut window = moving_demo();
+        let start = open_moving(&mut window, "homelab", 0.5);
+        window.frame_at(Vec::new(), Some(start + 1.0));
+        window.frame_at(vec![key_down(Key::M, false), Event::Text("m".to_owned())], Some(start + 2.0));
+        window.frame_at(vec![key_up(Key::M)], Some(start + 2.02));
+        window.frame_at(Vec::new(), Some(start + 2.04));
+        assert!(window.shows(Which::Group), "m did not open the group dialog");
+        let pane = window.wanted.first().map(|want| want.rect).expect("no dialog pane wanted");
+        assert_eq!(shown_part(&window, crate::dialogs::part_id(Which::Group)).anchor, pane.center());
     }
 
     #[test]
@@ -3197,9 +3267,17 @@ mod tests {
         let group = rows(&window)[line_of(MenuItem::Group)].center();
         let at = start + 1.0;
         window.frame_at(Vec::new(), Some(at));
-        // The highlighted line's fill, live: the one picked shape the ghost is read by.
+        // The highlighted line's fill, live: the one picked shape the ghost is read by, where the ghost's shrink puts it.
         let update = rows(&window)[line_of(MenuItem::Update)];
-        let lit = |fills: &[(Rect, Color32)]| fills.iter().find(|(rect, _)| *rect == update).map(|(_, fill)| fill.a());
+        let lit_at = |fills: &[(Rect, Color32)], scale: f32, anchor: Pos2| {
+            let place = Rect::from_min_max(anchor + (update.min - anchor) * scale, anchor + (update.max - anchor) * scale);
+            fills.iter().find(|(rect, _)| (rect.min - place.min).length() < 1e-3 && (rect.max - place.max).length() < 1e-3).map(|(_, fill)| fill.a())
+        };
+        let lit = |fills: &[(Rect, Color32)]| lit_at(fills, 1.0, Pos2::ZERO);
+        let ghost_lit = |window: &Window| {
+            let shown = overlay::ghost_shown(&window.ctx, menu_part()).expect("no ghost");
+            (lit_at(&window.ghost_fills(), shown.scale, shown.anchor), shown)
+        };
         let live = lit(&window.fills).expect("the highlighted line has no fill");
         // Esc: the core's mode leaves the menu in this frame, which still draws it.
         window.frame_at(vec![key_down(Key::Escape, false)], Some(at + 0.01));
@@ -3211,20 +3289,26 @@ mod tests {
         assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [menu_part()]);
         assert!(window.ghosted() && window.repaint);
         assert!(overlay::shown(&window.ctx, menu_part()).is_none(), "the menu is still shown");
-        assert_eq!(lit(&window.ghost_fills()), Some(live), "the ghost's first frame is not the menu's last picture");
+        let (first, shown) = ghost_lit(&window);
+        assert_eq!(first, Some(live), "the ghost's first frame is not the menu's last picture");
+        assert_eq!((shown.scale.to_bits(), shown.opacity.to_bits()), (1.0f32.to_bits(), 1.0f32.to_bits()), "the ghost jumped: {shown:?}");
         // A click of its own where the ghost's Move to a group stands: no line of the ghost answers, and the screen
         // under it takes the click, as it would with no ghost there.
         let before = screen_state(&window);
         // Its release comes about midway through the fade: the ghost is fainter than the menu was, and still there.
         click_at_time(&mut window, group, gone + 0.015);
         assert!(window.ghosted(), "the ghost was gone before its time");
-        let midway = lit(&window.ghost_fills()).expect("the ghost lost its highlighted line");
+        let (midway, shown) = ghost_lit(&window);
+        let midway = midway.expect("the ghost lost its highlighted line");
         assert!(midway > 0 && midway < live, "the ghost did not fade: {midway} of {live}");
+        assert!(shown.scale < 1.0 && shown.scale > crate::theme::MENU_CLOSE_SCALE, "the ghost did not shrink: {shown:?}");
         assert!(!window.open() && window.repos().mode == CoreMode::List, "a line of the ghost answered");
         assert_ne!(screen_state(&window), before, "the screen under the ghost did not take the click");
         let close = f64::from(crate::theme::MOTION_CLOSE);
         window.frame_at(Vec::new(), Some(gone + close - 0.005));
         assert!(window.ghosted() && window.repaint);
+        let (_, last) = ghost_lit(&window);
+        assert!(last.scale - crate::theme::MENU_CLOSE_SCALE < 0.03 && last.opacity < 0.15, "the ghost is not near its end: {last:?}");
         window.frame_at(Vec::new(), Some(gone + close + 0.001));
         assert!(!window.ghosted() && overlay::ghosts(&window.ctx).is_empty(), "the ghost outlived its time");
         window.frame_at(Vec::new(), Some(gone + 1.0));
@@ -3285,8 +3369,8 @@ mod tests {
         let mut born = std::collections::HashMap::new();
         let mut window = moving_demo();
         let mut time = open_moving(&mut window, "homelab", 0.5);
-        // Closed halfway in.
-        time += open / 2.0;
+        // Closed a quarter of the way in, while its pane still fades in (it is solid from half way).
+        time += open / 4.0;
         window.frame_at(vec![key_down(Key::Escape, false)], Some(time));
         let left = shown_part(&window, menu_part()).opacity;
         assert!(left > 0.0 && left < 1.0, "{left}");

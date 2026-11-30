@@ -26,7 +26,7 @@ use std::sync::Arc;
 use egui::mutex::Mutex;
 use egui::{Color32, Context, Id, Rgba};
 
-use crate::theme::{MOTION_SAME, MOTION_SAME_SHARE};
+use crate::theme::{MOTION_SAME, MOTION_SAME_SHARE, OPEN_OVERSHOOT};
 
 /// How a movement is spread over its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +35,30 @@ pub enum Ease {
     Linear,
     /// Fast at first and slowing into its end (cubic-out): for things that open, arrive or glide.
     Out,
+    /// Slow at first and speeding into its end (cubic-in): for things that go, which leave with a quick last move.
+    In,
+    /// A spring (back-out): fast at first, past its end once by a little ([`OPEN_OVERSHOOT`] sets how far) and back,
+    /// settling exactly on its end: for a menu or a dialog that springs open.
+    Spring,
 }
 
 /// The share of a movement made once `t` of its time has passed (`t` from 0 to 1, clamped), for `ease`: 0 at 0 and
-/// exactly 1 at 1, and never falling in between.
+/// exactly 1 at 1. [`Ease::Linear`], [`Ease::Out`] and [`Ease::In`] never fall in between; [`Ease::Spring`] rises to
+/// one peak above 1 and falls from there to exactly 1.
 #[must_use]
 pub fn ease(ease: Ease, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     match ease {
         Ease::Linear => t,
         Ease::Out => 1.0 - (1.0 - t).powi(3),
+        Ease::In => t.powi(3),
+        Ease::Spring => {
+            if t >= 1.0 {
+                return 1.0;
+            }
+            let (left, tension) = (t - 1.0, OPEN_OVERSHOOT);
+            1.0 + (tension + 1.0) * left.powi(3) + tension * left.powi(2)
+        }
     }
 }
 
@@ -432,6 +446,56 @@ mod tests {
         assert!((ease(Ease::Out, 0.5) - 0.875).abs() < f32::EPSILON);
         assert_eq!(ease(Ease::Out, 2.0).to_bits(), 1.0f32.to_bits());
         assert_eq!(ease(Ease::Linear, -1.0).to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn ease_in_is_cubic_in_and_never_falls() {
+        assert_eq!(ease(Ease::In, 0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(ease(Ease::In, 1.0).to_bits(), 1.0f32.to_bits());
+        let mut last = 0.0;
+        for step in 1..=1000u16 {
+            let t = f32::from(step) / 1000.0;
+            let now = ease(Ease::In, t);
+            assert!((now - t.powi(3)).abs() < f32::EPSILON && now >= last, "{t}");
+            last = now;
+        }
+        assert!((ease(Ease::In, 0.5) - 0.125).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_spring_starts_at_0_rises_to_one_peak_above_1_and_settles_exactly_on_1() {
+        assert_eq!(ease(Ease::Spring, 0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(ease(Ease::Spring, 1.0).to_bits(), 1.0f32.to_bits());
+        assert_eq!(ease(Ease::Spring, 2.0).to_bits(), 1.0f32.to_bits());
+        assert_eq!(ease(Ease::Spring, -1.0).to_bits(), 0.0f32.to_bits());
+        // The peak of a back-out of tension c: 1 + 4c³ / (27 (c + 1)²), at t = 1 - 2c / (3 (c + 1)).
+        let c = OPEN_OVERSHOOT;
+        let (peak, at) = (1.0 + 4.0 * c.powi(3) / (27.0 * (c + 1.0).powi(2)), 1.0 - 2.0 * c / (3.0 * (c + 1.0)));
+        assert!((ease(Ease::Spring, at) - peak).abs() < 1e-5, "{} at {at}, not {peak}", ease(Ease::Spring, at));
+        assert!(peak > 1.03 && peak < 1.05, "the spring runs past its end by {peak}");
+        // Rising until the peak, falling after it to exactly 1, and above 1 only once.
+        let (mut last, mut peaks, mut crossings) = (0.0f32, 0, 0);
+        let mut rising = true;
+        for step in 1..=1000u16 {
+            let t = f32::from(step) / 1000.0;
+            let now = ease(Ease::Spring, t);
+            assert!(now <= peak + 1e-6, "{now} at {t} is past the peak");
+            if t < at - 1e-3 {
+                assert!(now > last, "{now} after {last} at {t}: it falls before its peak");
+            }
+            if t > at + 1e-3 {
+                assert!(now <= last, "{now} after {last} at {t}: it rises after its peak");
+            }
+            if rising && now < last {
+                rising = false;
+                peaks += 1;
+            }
+            if last < 1.0 && now >= 1.0 {
+                crossings += 1;
+            }
+            last = now;
+        }
+        assert_eq!((peaks, crossings), (1, 1));
     }
 
     #[test]
