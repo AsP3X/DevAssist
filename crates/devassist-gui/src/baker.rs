@@ -497,6 +497,8 @@ pub(crate) fn mark_baked(ctx: &Context) {
 pub struct Baker {
     /// The backdrop photos decoded so far, by key (`None` for one that did not decode).
     photos: HashMap<String, Option<RgbaImage>>,
+    /// Photos being decoded on threads of their own since before the window opened ([`Baker::decoding`]), by key.
+    decoding: Vec<(String, std::thread::JoinHandle<Option<RgbaImage>>)>,
     /// The wallpaper the pane pictures were drawn over.
     settled: Option<Settled>,
     /// The pane pictures.
@@ -520,6 +522,35 @@ impl Baker {
     #[must_use]
     pub fn new() -> Baker {
         Baker::default()
+    }
+
+    /// A baker that has the photos of the backdrops `keys` decoded on threads of their own, at once: they are ready, or
+    /// nearly, by the window's first frame, which would otherwise decode the one it shows before it can draw. The same
+    /// photos as decoded in the frame; a key given twice is decoded once.
+    #[must_use]
+    pub fn decoding(keys: &[&str]) -> Baker {
+        let mut baker = Baker::new();
+        for key in keys.iter().map(|key| known_backdrop(key)) {
+            if baker.decoding.iter().all(|(known, _)| known != key) {
+                let owned = key.to_owned();
+                baker.decoding.push((key.to_owned(), std::thread::spawn(move || decode(&owned))));
+            }
+        }
+        baker
+    }
+
+    /// The decoded photo of the backdrop `key` (a known one), from the threads [`Baker::decoding`] started when one
+    /// decodes it, else decoded now; kept.
+    fn photo(&mut self, key: &str) -> Option<&RgbaImage> {
+        if !self.photos.contains_key(key) {
+            let photo = match self.decoding.iter().position(|(known, _)| known == key) {
+                // A thread that panicked decoded nothing; the photo is decoded here instead.
+                Some(at) => self.decoding.swap_remove(at).1.join().unwrap_or_else(|_| decode(key)),
+                None => decode(key),
+            };
+            self.photos.insert(key.to_owned(), photo);
+        }
+        self.photos.get(key).and_then(Option::as_ref)
     }
 
     /// The wallpaper and one picture per wanted glass pane, baking only what changed, and the sheets of the
@@ -602,8 +633,7 @@ impl Baker {
         let fresh = self.settled.as_ref().is_none_or(|settled| settled.scene != *scene);
         if fresh {
             let key = known_backdrop(&scene.backdrop);
-            let photo = self.photos.entry(key.to_owned()).or_insert_with(|| decode(key));
-            let Some(wallpaper) = photo.as_ref().and_then(|photo| wallpaper_from(photo, scene, limit)) else { return };
+            let Some(wallpaper) = self.photo(key).and_then(|photo| wallpaper_from(photo, scene, limit)) else { return };
             let texture = ctx.load_texture("glass-wallpaper", wallpaper.bitmap.image(), TextureOptions::LINEAR);
             let uv = uv_of(wallpaper.bitmap.w, wallpaper.bitmap.h, scene.size[0] * wallpaper.scale, scene.size[1] * wallpaper.scale);
             let mut prepared = HashMap::new();
@@ -1252,6 +1282,29 @@ mod tests {
         // A pane that fits keeps the window's own pixels: the sidebar toggle is 36 points a side.
         let toggle = baker.by_id.get("sidebar-toggle").and_then(|key| baker.panes.get(key)).map(|kept| kept.texture.size());
         assert_eq!(toggle, Some([72, 72]));
+    }
+
+    #[test]
+    fn photos_decoded_before_the_first_frame_make_the_same_wallpaper() {
+        let ctx = crate::widgets::tests::bare();
+        let scene = scene(SIZE);
+        let mut plain = Baker::new();
+        // An unknown backdrop is the default one, decoded once.
+        let mut early = Baker::decoding(&["lake", "moon", "night"]);
+        assert_eq!(early.decoding.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["lake", "night"]);
+        for baker in [&mut plain, &mut early] {
+            let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+                baker.frame(ctx, &scene, &shell_wants(), at(0));
+            });
+            output.textures_delta.clear();
+        }
+        let wallpaper = |baker: &Baker| baker.settled.as_ref().map(|settled| settled.wallpaper.bitmap.px.clone());
+        assert!(wallpaper(&plain).is_some());
+        assert_eq!(wallpaper(&early), wallpaper(&plain), "another wallpaper");
+        // The photo the frame took is kept; the other is still on its way, and taken when a frame needs it.
+        assert!(early.photos.contains_key("lake") && early.decoding.len() == 1);
+        assert!(early.photo("night").is_some() && early.decoding.is_empty());
+        assert_eq!(early.photo("night").map(image::RgbaImage::dimensions), decode("night").map(|photo| photo.dimensions()));
     }
 
     #[test]

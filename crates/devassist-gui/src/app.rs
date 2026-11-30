@@ -87,7 +87,10 @@ pub fn run(launch: Launch, settings: Result<Settings, String>) -> Result<(), Str
         viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom).with_active(false);
     }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
-    eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, &launch, settings)))))
+    // The backdrops the window can open on are decoded while the window is made.
+    let looks = [launch::look(settings.clone(), &launch, false), launch::look(settings.clone(), &launch, true)];
+    let baker = Baker::decoding(&[looks[0].1.as_str(), looks[1].1.as_str()]);
+    eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, &launch, settings, baker)))))
         .map_err(|e| format!("DevAssist couldn't open its window: {e}"))
 }
 
@@ -121,7 +124,7 @@ pub struct App {
 
 impl App {
     /// The window's state, with the faces installed and the window's GPU lent to the glass.
-    fn new(cc: &eframe::CreationContext<'_>, launch: &Launch, settings: Result<Settings, String>) -> App {
+    fn new(cc: &eframe::CreationContext<'_>, launch: &Launch, settings: Result<Settings, String>, baker: Baker) -> App {
         assets::install_fonts(&cc.egui_ctx);
         motion::set_on(&cc.egui_ctx, launch.motion());
         // The glass shader runs on the same GPU device the window is drawn with.
@@ -132,7 +135,7 @@ impl App {
         let notice = window_warning(&settings);
         App {
             looks,
-            baker: Baker::new(),
+            baker,
             visuals: None,
             shot: launch.screenshot.clone().map(screenshot::Job::new),
             start: Instant::now(),
