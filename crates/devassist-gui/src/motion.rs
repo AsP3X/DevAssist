@@ -267,7 +267,7 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// How many movements `ctx` keeps.
 #[cfg(test)]
-fn kept(ctx: &Context) -> usize {
+pub(crate) fn kept(ctx: &Context) -> usize {
     store(ctx).lock().tracks.len()
 }
 

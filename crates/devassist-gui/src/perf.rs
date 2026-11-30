@@ -418,6 +418,47 @@ fn perf_parts() {
     }
 }
 
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_stores() {
+    head("What the window keeps, as it is used: after each lap of menus, dialogs and swaps (12 repos)");
+    let mut window = window(demo::repos());
+    let mut rows = Rows::new();
+    let say = |window: &Running, lap: usize| {
+        let (panes, copies, photos) = window.baker.kept();
+        println!(
+            "lap {lap:>3}: movements {:>4}, ghosts {}, pane pictures {panes}, prepared copies {copies}, photos {photos}",
+            crate::motion::kept(&window.ctx),
+            overlay::ghosts(&window.ctx).len()
+        );
+    };
+    say(&window, 0);
+    for lap in 1..=50 {
+        window.session.repos_mut().unwrap().pick("api");
+        tap(&mut window, &mut rows, "menu", Key::Enter);
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        tap(&mut window, &mut rows, "menu", Key::Escape);
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        tap(&mut window, &mut rows, "remove", Key::Delete);
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        tap(&mut window, &mut rows, "remove", Key::Escape);
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        for events in clicked(window.layout().toggle.center()) {
+            frame(&mut window, events);
+        }
+        until_rest(&mut window, &mut rows, ("bake", "move"));
+        for index in 0..30 {
+            let room = body(&window);
+            frame(&mut window, vec![Event::PointerMoved(pos2(room.center().x, room.top() + 10.0 + float(index) * 20.0))]);
+        }
+        if [1, 10, 50].contains(&lap) {
+            say(&window, lap);
+        }
+    }
+}
+
 /// The sizes of panes whose bake is measured alone: a menu, a small dialog, a large dialog, a toolbar capsule.
 const PANES: [(&str, f32, f32); 4] =
     [("a menu", 240.0, 330.0), ("a small dialog", 480.0, 260.0), ("a large dialog", 640.0, 560.0), ("a capsule", 120.0, 36.0)];

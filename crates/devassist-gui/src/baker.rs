@@ -638,6 +638,13 @@ impl Baker {
         self.counts
     }
 
+    /// How many pane pictures, prepared copies of the wallpaper and photos the baker keeps: for the tests that watch
+    /// what it keeps not grow.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> (usize, usize, usize) {
+        (self.panes.len(), self.settled.as_ref().map_or(0, |settled| settled.prepared.len()), self.photos.len())
+    }
+
     /// Forgets the pictures of the menus' and dialogs' panes, so the next frame that wants one bakes it again: for
     /// measuring the frame an overlay opens in as it is the first time.
     #[cfg(test)]
