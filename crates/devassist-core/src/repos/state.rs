@@ -5925,11 +5925,27 @@ fn list_matches(repo: &LocalRepo, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
-    repo.folder.to_lowercase().contains(filter)
-        || repo.repo.to_lowercase().contains(filter)
-        || repo.owner.to_lowercase().contains(filter)
-        || repo.branch.to_lowercase().contains(filter)
-        || repo.path.to_string_lossy().to_lowercase().contains(filter)
+    lower_contains(&repo.folder, filter)
+        || lower_contains(&repo.repo, filter)
+        || lower_contains(&repo.owner, filter)
+        || lower_contains(&repo.branch, filter)
+        || lower_contains(&repo.path.to_string_lossy(), filter)
+}
+
+/// Whether `text` in lower case contains `lower` (itself in lower case):
+/// `text.to_lowercase().contains(lower)`, without making the lower-case
+/// copy when both are ASCII, where lower case is ASCII's.
+fn lower_contains(text: &str, lower: &str) -> bool {
+    if !(text.is_ascii() && lower.is_ascii()) {
+        return text.to_lowercase().contains(lower);
+    }
+    let (text, lower) = (text.as_bytes(), lower.as_bytes());
+    lower.is_empty()
+        || text.windows(lower.len()).any(|part| {
+            part.iter()
+                .zip(lower)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        })
 }
 
 /// Tidies a typed group name. Empty means "no group".
@@ -11601,5 +11617,42 @@ mod tests {
             finished_words(Err("cancelled".into()), true, false),
             (CANCELLED.to_string(), false)
         );
+    }
+
+    #[test]
+    fn a_filter_matches_as_lowercasing_the_whole_text_would() {
+        let texts = [
+            "Api",
+            "API-Gateway",
+            "devassist",
+            "Ünïcode-Straße",
+            "feature/Login",
+            "",
+            "ab",
+            "İstanbul",
+            "ΣΟΦΙΑ",
+        ];
+        let filters = [
+            "api",
+            "gate",
+            "",
+            "straße",
+            "login",
+            "x",
+            "abc",
+            "i̇stan",
+            "σοφια",
+            "b",
+        ];
+        for text in texts {
+            for filter in filters {
+                let filter = filter.to_lowercase();
+                assert_eq!(
+                    lower_contains(text, &filter),
+                    text.to_lowercase().contains(&filter),
+                    "{text:?} {filter:?}"
+                );
+            }
+        }
     }
 }
