@@ -914,10 +914,11 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot { name: "menu", over: Over::Menu, set_up: |repos| demo::show(repos, "menu").unwrap() },
-    // The forks' lines highlighted, with their icons and keys (the menu on api and web: "Clone the forks"). All three
-    // are drawn by the same code with the same inks on the same fill; Show the forks' key alone, F, is 98 pixels, under
-    // the 100 a place must measure, so the highlighted state is measured on Clone the forks (N, 126 pixels) and on the
-    // all-forks line (A, 112 pixels). Resting, the three keys share the menu's place of keys on its glass.
+    // The forks' lines highlighted, with their icons and keys (the menu on api and web: "Clone the forks", and no Show
+    // the forks, which is for one repository). All three are drawn by the same code with the same inks on the same
+    // fill; Show the forks' key alone, F, is 98 pixels, under the 100 a place must measure, so the highlighted state is
+    // measured on Clone the forks (N, 126 pixels) and on the all-forks line (A, 112 pixels). Resting, the keys share
+    // the menu's place of keys on its glass; Show the forks rests in the menu on api alone.
     Shot {
         name: "menu on clone forks",
         over: Over::Menu,
@@ -2087,7 +2088,7 @@ fn menu_lit(session: &Session) -> (Option<usize>, Option<usize>) {
         // A fork's menu: its highlighted line among the lines it offers; it has no side menu.
         return (repos.fork_menu_highlight().and_then(|line| view.lines.iter().position(|shown| *shown == line)), None);
     }
-    let menu = repos.menu_highlight().and_then(|item| crate::menu::shown().iter().position(|shown| *shown == item));
+    let menu = repos.menu_highlight().and_then(|item| crate::menu::shown(repos).iter().position(|shown| *shown == item));
     let side = repos.migrate_highlight().and_then(|item| MigrateItem::ALL.iter().position(|known| *known == item));
     (menu, side)
 }
@@ -2186,7 +2187,8 @@ fn shot_anchor(over: Over, size: egui::Vec2, session: &Session, rows: &[(Rect, b
 fn menu_lines_of(menu: Option<(Rect, Option<Rect>)>, session: &Session) -> Vec<Rect> {
     menu.map_or_default(|(pane, _)| match session.repos() {
         Some(repos) if repos.fork_menu().is_some() => crate::menu::fork_line_rects(pane, repos),
-        _ => crate::menu::line_rects(pane),
+        Some(repos) => crate::menu::line_rects(pane, &crate::menu::shown(repos)),
+        None => Vec::new(),
     })
 }
 
@@ -2220,7 +2222,8 @@ fn aim_of(over: Over, shapes: &[ClippedShape], menu: Option<(Rect, Option<Rect>)
     match over {
         Over::MenuPressed => {
             let (pane, _) = menu?;
-            Some(crate::menu::line_rects(pane)[menu_lit(session).0?].center())
+            let lines = crate::menu::shown(session.repos()?);
+            Some(crate::menu::line_rects(pane, &lines)[menu_lit(session).0?].center())
         }
         Over::DialogPressed(words) => shapes.iter().rev().find_map(|clipped| match &clipped.shape {
             Shape::Text(text) if text.galley.text() == words => Some(text.galley.rect.translate(text.pos.to_vec2()).center()),

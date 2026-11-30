@@ -2,10 +2,13 @@
 //! by a row's "…" or by Enter on a row (`repos_screen`), drawn on the overlay ([`crate::overlay`]) while the core's
 //! mode is `Mode::Menu`, through the same bridge as the dialogs (`dialogs::Which::Menu`).
 //!
-//! It shows every line of the core's, in the core's words and with the core's keys (`MenuItem::label`,
-//! `MenuItem::key`, and the core's `Menu::label` for the forks' line, "Clone the forks" or "Update the forks"), in the
-//! drawing's blocks set apart by rules: the work on the repositories, the forks' three, Migrate, Remove. It is the
-//! theme's width, or as wide as its longest line needs ([`width`]). A menu has a shield but no scrim; a click outside
+//! It shows the lines the core's menu lists, in its order (`Menu::items`: "Show the forks" only for one repository
+//! whose forks are cloned), in the core's words and with the core's keys (`MenuItem::label`, `MenuItem::key`, and the
+//! core's `Menu::label` for the forks' line, "Clone the forks" or "Update the forks"), in the drawing's blocks set
+//! apart by rules: the work on the repositories, the forks' lines (the rule before the first of them shown), Migrate,
+//! Remove. It is as tall as its lines and rules ([`height`]), and its place follows that height; it is the theme's
+//! width, or as wide as its longest line needs ([`width`]). A letter of a line it does not list does nothing. A menu
+//! has a shield but no scrim; a click outside
 //! it or Esc closes it, and the click goes no further. It is not walked with Tab: as in the terminal app, Up and Down
 //! (and `k` and `j`) move the highlight and stop at the ends, Home and End go to them, Enter runs the highlighted
 //! line, a line's letter runs that line, and `q` closes. The pointer, when it moves over a line, highlights it, so
@@ -57,24 +60,23 @@ use crate::theme::{
 };
 use crate::widgets::{self, draw_icon, font};
 
-/// The lines the window shows: every line of the core's, in its order.
-const SHOWN: [MenuItem; MenuItem::ALL.len()] = MenuItem::ALL;
-
-/// The drawing's icon of each line of [`SHOWN`], in its order.
-const ICONS: [Icon; SHOWN.len()] = [
-    Icon::ArrowDownToLine,
-    Icon::FolderOpen,
-    Icon::ExternalLink,
-    Icon::Group,
-    Icon::Copy,
-    Icon::Eye,
-    Icon::GitPullRequest,
-    Icon::GitFork,
-    Icon::CopyPlus,
-    Icon::RefreshCw,
-    Icon::Truck,
-    Icon::Trash2,
-];
+/// The drawing's icon of `item`'s line.
+fn icon(item: MenuItem) -> Icon {
+    match item {
+        MenuItem::Update => Icon::ArrowDownToLine,
+        MenuItem::Open => Icon::FolderOpen,
+        MenuItem::Github => Icon::ExternalLink,
+        MenuItem::Group => Icon::Group,
+        MenuItem::CopyPath => Icon::Copy,
+        MenuItem::Watch => Icon::Eye,
+        MenuItem::PullRequests => Icon::GitPullRequest,
+        MenuItem::ShowForks => Icon::GitFork,
+        MenuItem::Forks => Icon::CopyPlus,
+        MenuItem::AllForks => Icon::RefreshCw,
+        MenuItem::Migrate => Icon::Truck,
+        MenuItem::Remove => Icon::Trash2,
+    }
+}
 
 /// The drawing's icon of each line of the side menu, in the order of the core's `MigrateItem::ALL`.
 const SIDE_ICONS: [Icon; MigrateItem::ALL.len()] = [Icon::FolderOutput, Icon::CloudUpload];
@@ -83,10 +85,11 @@ const SIDE_ICONS: [Icon; MigrateItem::ALL.len()] = [Icon::FolderOutput, Icon::Cl
 /// instead.
 const OPENS: char = '▸';
 
-/// The lines the window's menu shows, in order: every line of the core's.
+/// The lines the window's menu shows for `repos`, in order: the lines the core's open menu lists (`Menu::items`: "Show
+/// the forks" only for one repository whose forks are cloned); none while it is closed.
 #[must_use]
-pub fn shown() -> &'static [MenuItem] {
-    &SHOWN
+pub fn shown(repos: &Repos) -> Vec<MenuItem> {
+    repos.menu.as_ref().map_or_else(Vec::new, Menu::items)
 }
 
 /// The words of `item`'s line, for one repository or for several: the core's, without the sign it ends Migrate's
@@ -127,7 +130,7 @@ pub(crate) fn pane_width(painter: &Painter, repos: &Repos, window: Rect) -> f32 
     let words_font = font(TEXT, FontFamily::Proportional);
     let many = repos.chosen().len() > 1;
     let lines: Vec<(MenuItem, f32)> =
-        SHOWN.iter().map(|item| (*item, widgets::width(painter, words(*item, many, repos.menu.as_ref()), &words_font))).collect();
+        shown(repos).into_iter().map(|item| (item, widgets::width(painter, words(item, many, repos.menu.as_ref()), &words_font))).collect();
     width(&lines, widest(window))
 }
 
@@ -145,10 +148,11 @@ fn cut_words(ui: &Ui, row: Rect, item: MenuItem, words: &str) -> Option<String> 
 }
 
 /// Runs `item`, a line that opens no side menu, for `repos`'s chosen repositories, as the core's `Repos::run_menu`
-/// does: the menu closes, the ticks stay, and the line's work is asked for. "Show the forks" opens them with
-/// `Repos::open_forks_plain`, whose notice for forks that are not cloned names no key of the terminal's.
+/// does: the menu closes, the ticks stay, and the line's work is asked for; a line the menu does not list does
+/// nothing. "Show the forks" opens them with `Repos::open_forks_plain`, whose notice for forks that are not cloned
+/// (gone since the menu opened) names no key of the terminal's.
 fn run(repos: &mut Repos, item: MenuItem) {
-    if item == MenuItem::ShowForks {
+    if item == MenuItem::ShowForks && shown(repos).contains(&item) {
         repos.close_menu();
         repos.open_forks_plain();
     } else {
@@ -156,10 +160,20 @@ fn run(repos: &mut Repos, item: MenuItem) {
     }
 }
 
-/// Whether a line stands between `item` and the one before it: the forks' block, Migrate and Remove are set apart,
-/// as the drawing sets them.
-fn rule_before(item: MenuItem) -> bool {
-    matches!(item, MenuItem::ShowForks | MenuItem::Migrate | MenuItem::Remove)
+/// Whether `item`'s line is one of the forks' block.
+fn of_forks(item: MenuItem) -> bool {
+    matches!(item, MenuItem::ShowForks | MenuItem::Forks | MenuItem::AllForks)
+}
+
+/// Whether a rule stands between the line `index` of `lines` and the one before it: the forks' block (before the first
+/// of its lines that is shown), Migrate and Remove are set apart, as the drawing sets them.
+fn rule_before(lines: &[MenuItem], index: usize) -> bool {
+    let before = index.checked_sub(1).and_then(|before| lines.get(before)).copied();
+    match lines.get(index).copied() {
+        Some(MenuItem::Migrate | MenuItem::Remove) => true,
+        Some(item) if of_forks(item) => before.is_some_and(|before| !of_forks(before)),
+        _ => false,
+    }
 }
 
 /// Whether `item`'s line opens the side menu, and ends with a chevron.
@@ -167,15 +181,15 @@ fn opens_side(item: MenuItem) -> bool {
     item == MenuItem::Migrate
 }
 
-/// The place of the line that opens the side menu among [`SHOWN`].
-fn side_line() -> usize {
-    SHOWN.iter().position(|item| opens_side(*item)).unwrap_or(0)
+/// The place of the line that opens the side menu among `lines`.
+fn side_line(lines: &[MenuItem]) -> usize {
+    lines.iter().position(|item| opens_side(*item)).unwrap_or(0)
 }
 
-/// How tall the menu is: its lines, the rules between its blocks, and the room above and below them.
-fn height() -> f32 {
-    let (rows, rules) = SHOWN.iter().fold((0.0, 0.0), |(rows, rules), item| (rows + 1.0, rules + if rule_before(*item) { 1.0 } else { 0.0 }));
-    2.0 * MENU_PAD + rows * MENU_ROW + rules * MENU_LINE
+/// How tall the menu of `lines` is: its lines, the rules between its blocks, and the room above and below them.
+fn height(lines: &[MenuItem]) -> f32 {
+    let rules = (0..lines.len()).filter(|index| rule_before(lines, *index)).count();
+    2.0 * MENU_PAD + line_count(lines.len()) * MENU_ROW + line_count(rules) * MENU_LINE
 }
 
 /// How tall the side menu is: its lines, and the room above and below them.
@@ -230,33 +244,35 @@ pub enum Anchor {
 }
 
 /// Where the menu of `repos` stands in `window` for its row's "…" at `dots` and its `anchor` ([`place`],
-/// [`place_at`]), as wide as its lines need, measured with `painter`'s faces ([`pane_width`]), with its side menu
-/// while the core's Migrate menu is open.
+/// [`place_at`]), as wide as its lines need, measured with `painter`'s faces ([`pane_width`]), as tall as the lines
+/// its core's menu lists ([`shown`]), with its side menu while the core's Migrate menu is open.
 #[must_use]
 pub fn plan(painter: &Painter, window: Rect, (dots, anchor): (Rect, Anchor), repos: &Repos) -> Places {
-    let (side, width) = (repos.migrate_highlight().is_some(), pane_width(painter, repos, window));
+    let (side, width, lines) = (repos.migrate_highlight().is_some(), pane_width(painter, repos, window), shown(repos));
     match anchor {
-        Anchor::Dots => place(window, dots, side, width),
-        Anchor::Point(point) => place_at(window, point, side, width),
+        Anchor::Dots => place(window, dots, (side, width), &lines),
+        Anchor::Point(point) => place_at(window, point, (side, width), &lines),
     }
 }
 
-/// Where a menu `width` wide stands in `window` for the button at `anchor`: under it, its right edge on the button's
-/// (`overlay::menu_rect`); with `side`, the side menu beside it, level with Migrate (`overlay::submenu_rect`).
-fn place(window: Rect, anchor: Rect, side: bool, width: f32) -> Places {
-    beside(window, overlay::menu_rect(anchor, vec2(width, height()), window), anchor.center(), side)
+/// Where a menu of `lines`, `width` wide, stands in `window` for the button at `anchor`: under it, its right edge on
+/// the button's (`overlay::menu_rect`); with `side`, the side menu beside it, level with Migrate
+/// (`overlay::submenu_rect`).
+fn place(window: Rect, anchor: Rect, (side, width): (bool, f32), lines: &[MenuItem]) -> Places {
+    beside(window, overlay::menu_rect(anchor, vec2(width, height(lines)), window), anchor.center(), side, lines)
 }
 
-/// Where a menu `width` wide stands in `window` for a right click let go at `point`: its corner on the point
-/// (`overlay::menu_rect_at`); with `side`, the side menu beside it as [`place`] puts it.
-fn place_at(window: Rect, point: Pos2, side: bool, width: f32) -> Places {
-    beside(window, overlay::menu_rect_at(point, vec2(width, height()), window), point, side)
+/// Where a menu of `lines`, `width` wide, stands in `window` for a right click let go at `point`: its corner on the
+/// point (`overlay::menu_rect_at`); with `side`, the side menu beside it as [`place`] puts it.
+fn place_at(window: Rect, point: Pos2, (side, width): (bool, f32), lines: &[MenuItem]) -> Places {
+    beside(window, overlay::menu_rect_at(point, vec2(width, height(lines)), window), point, side, lines)
 }
 
-/// The menu's places with its pane at `pane`, opened from `from`: with `side`, the side menu beside it, level with
-/// Migrate (`overlay::submenu_rect`), wherever the pane stands.
-fn beside(window: Rect, pane: Rect, from: Pos2, side: bool) -> Places {
-    let side = side.then(|| overlay::submenu_rect(pane, layout(pane).0[side_line()], vec2(SUBMENU_WIDTH, side_height()), window));
+/// The places of the menu of `lines` with its pane at `pane`, opened from `from`: with `side`, the side menu beside
+/// it, level with Migrate (`overlay::submenu_rect`), wherever the pane stands.
+fn beside(window: Rect, pane: Rect, from: Pos2, side: bool, lines: &[MenuItem]) -> Places {
+    let migrate = layout(pane, lines).0.get(side_line(lines)).copied().filter(|_| side);
+    let side = migrate.map(|line| overlay::submenu_rect(pane, line, vec2(SUBMENU_WIDTH, side_height()), window));
     Places { pane, side, from }
 }
 
@@ -292,15 +308,14 @@ fn keep_right_click(ctx: &egui::Context, right: Option<Pos2>) {
     }
 }
 
-/// The lines of the menu in its pane at `pane`, each with its place, and the places of the rules between them.
-fn layout(pane: Rect) -> (Vec<Rect>, Vec<Rect>) {
+/// The places of the menu's `lines` in its pane at `pane`, in their order, and the places of the rules between them.
+fn layout(pane: Rect, lines: &[MenuItem]) -> (Vec<Rect>, Vec<Rect>) {
     let inside = pane.shrink(MENU_PAD);
     let mut top = inside.top();
     let mut rules = Vec::new();
-    let rows = SHOWN
-        .iter()
-        .map(|item| {
-            if rule_before(*item) {
+    let rows = (0..lines.len())
+        .map(|index| {
+            if rule_before(lines, index) {
                 let y = top + MENU_LINE / 2.0;
                 rules.push(Rect::from_min_max(
                     pos2(inside.left() + MENU_ROW_PAD, y - HAIRLINE / 2.0),
@@ -330,31 +345,54 @@ fn side_layout(pane: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// The demo's repositories with the menu open as `--show menu` opens it (on api and web).
+#[cfg(test)]
+fn demo_menu() -> Repos {
+    let mut repos = crate::demo::repos();
+    crate::demo::show(&mut repos, "menu").unwrap_or_default();
+    repos
+}
+
+/// The lines of the demo's menu (on api and web, as `--show menu` opens it): for the tests that place a menu.
+#[cfg(test)]
+pub(crate) fn demo_lines() -> Vec<MenuItem> {
+    shown(&demo_menu())
+}
+
 /// The size of the demo's menu (on api and web, as `--show menu` opens it), its words measured with the window's faces:
 /// for the tests that place a menu.
 #[cfg(test)]
 pub(crate) fn demo_size() -> Vec2 {
-    let mut repos = crate::demo::repos();
-    crate::demo::show(&mut repos, "menu").unwrap_or_default();
+    let repos = demo_menu();
     let ctx = crate::widgets::tests::context();
     let mut width = 0.0;
     let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
     let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
     ctx.run_ui(input, |ui| width = pane_width(ui.painter(), &repos, window)).drop_without_applying_deltas();
-    vec2(width, height())
+    vec2(width, height(&shown(&repos)))
 }
 
-/// The place of Migrate's line, which the side menu stands level with, in the menu's pane at `pane`: for the tests
-/// that place a side menu.
+/// The place of Migrate's line, which the side menu stands level with, in the pane at `pane` of the menu of `lines`:
+/// for the tests that place a side menu.
 #[cfg(test)]
-pub(crate) fn migrate_line_rect(pane: Rect) -> Rect {
-    layout(pane).0[side_line()]
+pub(crate) fn migrate_line_rect(pane: Rect, lines: &[MenuItem]) -> Rect {
+    layout(pane, lines).0[side_line(lines)]
 }
 
-/// The places of the menu's lines in its pane at `pane`, in the order of [`shown`]: for the tests that press them.
+/// The places of the menu's `lines` in its pane at `pane`, in their order: for the tests that press them.
 #[cfg(test)]
-pub(crate) fn line_rects(pane: Rect) -> Vec<Rect> {
-    layout(pane).0
+pub(crate) fn line_rects(pane: Rect, lines: &[MenuItem]) -> Vec<Rect> {
+    layout(pane, lines).0
+}
+
+/// The place of `item`'s line in the pane at `pane` of the menu of `lines`: for the tests that press it.
+///
+/// # Panics
+/// When `lines` has no `item`.
+#[cfg(test)]
+pub(crate) fn line_rect(pane: Rect, lines: &[MenuItem], item: MenuItem) -> Rect {
+    let index = lines.iter().position(|shown| *shown == item).unwrap_or_else(|| panic!("the menu has no {item:?}"));
+    line_rects(pane, lines)[index]
 }
 
 /// The places of the side menu's lines in its pane at `pane`, in the order of the core's `MigrateItem::ALL`: for the
@@ -417,9 +455,9 @@ fn asks<T>(events: &[Event], letter: impl Fn(char) -> Option<T>) -> Vec<Ask<T>> 
     asks
 }
 
-/// The line of [`SHOWN`] whose letter is `typed`.
-fn menu_letter(typed: char) -> Option<MenuItem> {
-    SHOWN.iter().copied().find(|item| item.key() == typed)
+/// The line of the core's open `menu` whose letter is `typed`: of the lines it lists only (`Menu::item_by_key`).
+fn menu_letter(menu: Option<&Menu>, typed: char) -> Option<MenuItem> {
+    menu.and_then(|menu| menu.item_by_key(typed))
 }
 
 /// The line of the side menu whose letter is `typed`.
@@ -440,9 +478,9 @@ fn moved<T>(at: Option<usize>, ask: Ask<T>, lines: usize) -> Option<usize> {
     })
 }
 
-/// The line of [`SHOWN`] the core highlights; none while the menu is closed.
-fn highlighted(repos: &Repos) -> Option<usize> {
-    repos.menu_highlight().and_then(|item| SHOWN.iter().position(|shown| *shown == item))
+/// The place among `lines` of the line the core highlights; none while the menu is closed.
+fn highlighted(repos: &Repos, lines: &[MenuItem]) -> Option<usize> {
+    repos.menu_highlight().and_then(|item| lines.iter().position(|shown| *shown == item))
 }
 
 /// The id of the menu's line `index`.
@@ -510,11 +548,17 @@ struct Seen {
 
 impl Seen {
     /// What is seen in a frame at `now` of the pointer at `pointer`, `moving` or not, over the menu at `places` with
-    /// its lines at `rows`, its side menu `open` in the core and drawn at `side`.
-    fn of(places: Places, rows: &[Rect], (open, side): (bool, Option<Rect>), (now, pointer, moving): (f64, Option<Pos2>, bool)) -> Seen {
-        let migrate = side_line();
+    /// its lines at `rows`, the one that opens the side menu at `migrate`, its side menu `open` in the core and drawn
+    /// at `side`.
+    fn of(
+        places: Places,
+        (rows, migrate): (&[Rect], usize),
+        (open, side): (bool, Option<Rect>),
+        (now, pointer, moving): (f64, Option<Pos2>, bool),
+    ) -> Seen {
         let other = pointer.is_some_and(|at| rows.iter().enumerate().any(|(index, row)| index != migrate && row.intersect(places.pane).contains(at)));
-        Seen { now, pointer, moving, line: rows[migrate].intersect(places.pane), other, open, side: side.map(|side| (side, places.gap())) }
+        let line = rows.get(migrate).map_or(Rect::NOTHING, |row| row.intersect(places.pane));
+        Seen { now, pointer, moving, line, other, open, side: side.map(|side| (side, places.gap())) }
     }
 }
 
@@ -645,8 +689,9 @@ enum Done {
 pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (outside, right): (bool, Option<Pos2>), drawn: &[Drawn]) {
     // No Tab here: the lines take no focus, so Enter and Space press none of them; the arrows move the highlight.
     overlay::walk(ui, &[]);
-    let migrate = side_line();
-    let open = repos.migrate_highlight().is_some();
+    // The lines the core's menu lists, as the plan placed them.
+    let (lines, open) = (shown(repos), repos.migrate_highlight().is_some());
+    let migrate = side_line(&lines);
     // The side menu is touched and drawn only where this frame's bake placed its glass.
     let side = places.side.filter(|_| open);
     if let Some(side) = side {
@@ -659,9 +704,9 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
     let events = if open { overlay::submenu_events(ui.ctx()) } else { overlay::menu_events(ui.ctx()) };
     // While the side menu is open, a click counts only once every press of it came after the side menu opened.
     let fresh = |ui: &Ui, response: &Response| if open { overlay::fresh_submenu_click(ui, response) } else { overlay::fresh_click(ui, response) };
-    let rows = layout(places.pane).0;
+    let rows = layout(places.pane, &lines).0;
     let side_rows = side.map_or_else(Vec::new, side_layout);
-    let mut at = highlighted(repos);
+    let mut at = highlighted(repos, &lines);
     let mut side_at = repos.migrate_highlight().and_then(|item| MigrateItem::ALL.iter().position(|known| *known == item));
     // The pointer moved over another line of the menu than Migrate: the side menu closes.
     let mut leave = false;
@@ -669,10 +714,10 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
     let (moving, now, pointer) = ui.input(|input| (input.pointer.delta() != Vec2::ZERO, input.time, input.pointer.hover_pos()));
     let many = repos.chosen().len() > 1;
     // The pointer's rest on Migrate, which opens the side menu, and its way to the open side menu, which keeps it.
-    let (intent, steered, due) = steer(kept_intent(ui.ctx()), Seen::of(places, &rows, (open, side), (now, pointer, moving)));
+    let (intent, steered, due) = steer(kept_intent(ui.ctx()), Seen::of(places, (&rows, migrate), (open, side), (now, pointer, moving)));
     // Which line the primary button is held on, the menu's and the side menu's: drawn pressed.
     let (mut down, mut side_down) = (None, None);
-    for (index, row) in rows.iter().enumerate() {
+    for (index, (row, item)) in rows.iter().zip(lines.iter().copied()).enumerate() {
         let response = ui.interact(row.intersect(places.pane), row_id(index), Sense::CLICK);
         if widgets::pressed(&response) {
             down = Some(index);
@@ -684,11 +729,11 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
             leave = open && index != migrate;
         }
         if fresh(ui, &response) {
-            done = Some(if open && index == migrate { Done::Back } else { Done::Run(SHOWN[index]) });
+            done = Some(if open && index == migrate { Done::Back } else { Done::Run(item) });
         }
         // A line cut to the window's room has all of its words on hover.
-        let whole = words(SHOWN[index], many, repos.menu.as_ref());
-        if cut_words(ui, *row, SHOWN[index], whole).is_some() && !held {
+        let whole = words(item, many, repos.menu.as_ref());
+        if cut_words(ui, *row, item, whole).is_some() && !held {
             response.on_hover_text(whole);
         }
     }
@@ -708,27 +753,28 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
         }
     }
     let on_side = open && !leave;
-    let mut done = keyed(&events, on_side, &mut at, &mut side_at, done.or((outside || right.is_some()).then_some(Done::Close)));
+    let letter = |typed| menu_letter(repos.menu.as_ref(), typed);
+    let mut done = keyed(&events, (on_side, &lines, letter), &mut at, &mut side_at, done.or((outside || right.is_some()).then_some(Done::Close)));
     if keep_intent(ui.ctx(), (intent, steered, due), now, at == Some(migrate)) {
         // Rested on Migrate: it opens as a click on it opens it.
-        done = done.or(Some(Done::Run(SHOWN[migrate])));
+        done = done.or(Some(Done::Run(MenuItem::Migrate)));
     }
     if leave {
         repos.close_migrate();
         // As every other way it closes: a key down now (one held since before it opened) is not the menu's.
         overlay::close_submenu(ui.ctx());
     }
-    if let Some(at) = at {
-        repos.highlight_menu(SHOWN[at]);
+    if let Some(item) = at.and_then(|at| lines.get(at)) {
+        repos.highlight_menu(*item);
     }
     if let Some(side_at) = side_at.filter(|_| on_side) {
         repos.highlight_migrate(MigrateItem::ALL[side_at]);
     }
 
-    draw_menu(ui, places.pane, (at, down), many, repos.menu.as_ref(), palette);
+    draw_menu(ui, (places.pane, &lines), (at, down), many, repos.menu.as_ref(), palette);
     // Not in a frame that closes it: no pane stands for a side menu that is gone.
-    if let Some(side) = side.filter(|_| on_side && done.is_none()) {
-        let anchor = overlay::side_origin(places.pane, side, rows[migrate]);
+    if let Some((side, line)) = side.zip(rows.get(migrate).copied()).filter(|_| on_side && done.is_none()) {
+        let anchor = overlay::side_origin(places.pane, side, line);
         overlay::part(ui, overlay::Part { id: overlay::submenu_part(), morph: overlay::Morph::Menu, anchor, scrim: None, side: true }, |ui| {
             overlay::submenu_glass(ui, drawn);
             draw_side(ui, side, (side_at, side_down), palette);
@@ -759,11 +805,18 @@ pub fn show(ui: &mut Ui, places: Places, repos: &mut Repos, palette: Palette, (o
 }
 
 /// What the keys among `events` do, after the clicks of the frame did `done` (nothing more, then): in the side menu
-/// when `on_side` (its letters, Left, Esc and `q` back to the menu, Right nothing), else in the menu (Right into
-/// Migrate's side menu). Moves the highlight `at` of the menu or `side_at` of the side menu; while the side menu has
-/// the keys, the menu's highlight stays on Migrate.
-fn keyed(events: &[Event], on_side: bool, at: &mut Option<usize>, side_at: &mut Option<usize>, done: Option<Done>) -> Option<Done> {
-    let migrate = side_line();
+/// when `on_side` (its letters, Left, Esc and `q` back to the menu, Right nothing), else in the menu of `lines` (Right
+/// into Migrate's side menu), `letter` giving the line a typed letter runs (one of `lines`, or none). Moves the
+/// highlight `at` of the menu (a place among `lines`) or `side_at` of the side menu; while the side menu has the keys,
+/// the menu's highlight stays on Migrate.
+fn keyed(
+    events: &[Event],
+    (on_side, lines, letter): (bool, &[MenuItem], impl Fn(char) -> Option<MenuItem>),
+    at: &mut Option<usize>,
+    side_at: &mut Option<usize>,
+    done: Option<Done>,
+) -> Option<Done> {
+    let migrate = side_line(lines);
     let mut done = done;
     if on_side {
         // The menu's letters do nothing here.
@@ -782,33 +835,41 @@ fn keyed(events: &[Event], on_side: bool, at: &mut Option<usize>, side_at: &mut 
         *at = Some(migrate);
         return done;
     }
-    for ask in asks(events, menu_letter) {
+    for ask in asks(events, letter) {
         if done.is_some() {
             break;
         }
         match ask {
             Ask::Close => done = Some(Done::Close),
             Ask::Run(item) => done = Some(Done::Run(item)),
-            Ask::Highlighted => done = at.map(|index| Done::Run(SHOWN[index])),
-            Ask::Into => done = (*at == Some(migrate)).then_some(Done::Run(SHOWN[migrate])),
+            Ask::Highlighted => done = at.and_then(|index| lines.get(index)).map(|item| Done::Run(*item)),
+            Ask::Into => done = (*at == Some(migrate)).then_some(Done::Run(MenuItem::Migrate)),
             Ask::Back => {}
-            Ask::Step(_) | Ask::End(_) => *at = moved(*at, ask, SHOWN.len()),
+            Ask::Step(_) | Ask::End(_) => *at = moved(*at, ask, lines.len()),
         }
     }
     done
 }
 
-/// Draws the menu's lines in its pane at `pane` on the overlay in `ui`, the line `at` on the selection's fill and the
-/// line `down` pressed (`(at, down)`), in the words for several repositories when `many`, the forks' line in the words
-/// of the core's `menu`.
-fn draw_menu(ui: &Ui, pane: Rect, (at, down): (Option<usize>, Option<usize>), many: bool, menu: Option<&Menu>, palette: Palette) {
-    let (rows, rules) = layout(pane);
+/// Draws the menu's `lines` in its pane at `pane` on the overlay in `ui`, the line `at` on the selection's fill and
+/// the line `down` pressed (`(at, down)`), in the words for several repositories when `many`, the forks' line in the
+/// words of the core's `menu`.
+fn draw_menu(
+    ui: &Ui,
+    (pane, lines): (Rect, &[MenuItem]),
+    (at, down): (Option<usize>, Option<usize>),
+    many: bool,
+    menu: Option<&Menu>,
+    palette: Palette,
+) {
+    let (rows, rules) = layout(pane, lines);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
     for rule in rules {
         painter.rect_filled(rule, 0.0, palette.on_glass.gamma_multiply(MENU_LINE_OPACITY));
     }
     let words_font = font(TEXT, FontFamily::Proportional);
-    for (index, (row, (item, icon))) in rows.iter().zip(SHOWN.into_iter().zip(ICONS)).enumerate() {
+    for (index, (row, item)) in rows.iter().zip(lines.iter().copied()).enumerate() {
+        let icon = icon(item);
         let (ink, icon_ink) = if item == MenuItem::Remove { (palette.danger, palette.danger) } else { (palette.on_glass, palette.quiet) };
         let line = Line {
             words: words(item, many, menu),
@@ -1107,10 +1168,20 @@ mod tests {
     fn the_menu_lists_every_line_of_the_core() {
         let all: Vec<MenuItem> = MenuItem::ALL.into_iter().filter(|item| placed(*item)).collect();
         assert_eq!(all, MenuItem::ALL, "no line of the core's is hidden");
-        assert_eq!(shown().to_vec(), all, "the shown lines, in the core's order");
+        // The menu on one repository whose forks are cloned lists every line.
+        let menu = |repos: &[&str], forks_cloned| devassist_core::repos::state::Menu {
+            repos: repos.iter().map(|name| (*name).to_owned()).collect(),
+            selected: 0,
+            migrate: None,
+            forks_cloned,
+        };
+        let mut repos = crate::demo::repos();
+        repos.menu = Some(menu(&["api"], true));
+        let every = shown(&repos);
+        assert_eq!(every, all, "the shown lines, in the core's order");
         // The core's words and keys, one of them in the plural; Migrate's without the core's own arrow, which the
         // window draws as the drawing's chevron.
-        let said: Vec<(&str, String)> = shown().iter().copied().map(|item| (words(item, false, None), key_name(item.key()))).collect();
+        let said: Vec<(&str, String)> = every.iter().copied().map(|item| (words(item, false, None), key_name(item.key()))).collect();
         assert_eq!(
             said,
             [
@@ -1132,15 +1203,26 @@ mod tests {
         assert_eq!(MenuItem::Migrate.label(false), "Migrate ▸", "the core's words, of which the window draws the arrow as an icon");
         assert_eq!((words(MenuItem::Open, true, None), words(MenuItem::CopyPath, true, None)), ("Open the folders", "Copy the paths"));
         // The forks' line in the core's words for the menu it is in: an update once every chosen repository has them.
-        let menu = |forks_cloned| devassist_core::repos::state::Menu { repos: vec!["api".to_owned()], selected: 0, migrate: None, forks_cloned };
-        assert_eq!(words(MenuItem::Forks, false, Some(&menu(true))), "Update the forks");
-        assert_eq!(words(MenuItem::Forks, false, Some(&menu(false))), "Clone the forks");
-        assert_eq!(words(MenuItem::ShowForks, false, Some(&menu(true))), "Show the forks");
+        assert_eq!(words(MenuItem::Forks, false, Some(&menu(&["api"], true))), "Update the forks");
+        assert_eq!(words(MenuItem::Forks, false, Some(&menu(&["api"], false))), "Clone the forks");
+        assert_eq!(words(MenuItem::ShowForks, false, Some(&menu(&["api"], true))), "Show the forks");
         // The drawing's icons, and its rules: before the forks' block, before Migrate, before Remove.
-        let icon_of = |item: MenuItem| ICONS[line_of(item)];
-        assert_eq!([MenuItem::ShowForks, MenuItem::Forks, MenuItem::AllForks].map(icon_of), [Icon::GitFork, Icon::CopyPlus, Icon::RefreshCw]);
-        let ruled: Vec<MenuItem> = SHOWN.into_iter().filter(|item| rule_before(*item)).collect();
-        assert_eq!(ruled, [MenuItem::ShowForks, MenuItem::Migrate, MenuItem::Remove]);
+        assert_eq!([MenuItem::ShowForks, MenuItem::Forks, MenuItem::AllForks].map(icon), [Icon::GitFork, Icon::CopyPlus, Icon::RefreshCw]);
+        let ruled =
+            |lines: &[MenuItem]| -> Vec<MenuItem> { (0..lines.len()).filter(|index| rule_before(lines, *index)).map(|index| lines[index]).collect() };
+        assert_eq!(ruled(&every), [MenuItem::ShowForks, MenuItem::Migrate, MenuItem::Remove]);
+        // Without Show the forks (one repository whose forks are not cloned, or several): every other line, the rule
+        // before the forks' first line that is shown.
+        let others: Vec<MenuItem> = all.iter().copied().filter(|item| *item != MenuItem::ShowForks).collect();
+        for (chosen, forks_cloned) in [(&["api"][..], false), (&["api", "web"][..], true), (&["api", "web"][..], false)] {
+            repos.menu = Some(menu(chosen, forks_cloned));
+            let lines = shown(&repos);
+            assert_eq!(lines, others, "{chosen:?}, cloned {forks_cloned}");
+            assert_eq!(ruled(&lines), [MenuItem::Forks, MenuItem::Migrate, MenuItem::Remove]);
+        }
+        // Closed, it shows none.
+        repos.menu = None;
+        assert_eq!(shown(&repos), []);
         // The side menu: every line of the core's, in its order, words and keys.
         let side: Vec<MigrateItem> = MigrateItem::ALL.into_iter().filter(|item| placed_in_side(*item)).collect();
         assert_eq!(side, MigrateItem::ALL);
@@ -1157,7 +1239,9 @@ mod tests {
 
     #[test]
     fn the_keys_are_read_as_the_terminal_apps_menu_reads_them() {
-        let read = |events: Vec<Event>| asks(&events, menu_letter);
+        // The menu on one repository whose forks are cloned: every line.
+        let every = Menu { repos: vec!["api".to_owned()], selected: 0, migrate: None, forks_cloned: true };
+        let read = |events: Vec<Event>| asks(&events, |typed| menu_letter(Some(&every), typed));
         assert_eq!(
             read(vec![press(Key::ArrowUp), press(Key::ArrowDown), press(Key::Home), press(Key::End)]),
             [Ask::Step(true), Ask::Step(false), Ask::End(true), Ask::End(false)]
@@ -1173,6 +1257,14 @@ mod tests {
             read(vec![Event::Text("fna".to_owned())]),
             [Ask::Run(MenuItem::ShowForks), Ask::Run(MenuItem::Forks), Ask::Run(MenuItem::AllForks)]
         );
+        // The letter of a line the menu does not list is no letter: Show the forks of several, or of forks not cloned.
+        for (repos, forks_cloned) in [(vec!["api".to_owned()], false), (vec!["api".to_owned(), "web".to_owned()], true)] {
+            let menu = Menu { repos, selected: 0, migrate: None, forks_cloned };
+            let read = asks(&[Event::Text("fna".to_owned())], |typed| menu_letter(Some(&menu), typed));
+            assert_eq!(read, [Ask::Run(MenuItem::Forks), Ask::Run(MenuItem::AllForks)]);
+        }
+        // With no menu open, no letter is a line's.
+        assert_eq!(asks(&[Event::Text("u".to_owned())], |typed| menu_letter(None, typed)), []);
         // A key with Ctrl is no key of the menu's.
         assert_eq!(read(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]), []);
         // The side menu's letters are its own; the menu's do nothing there.
@@ -1242,7 +1334,7 @@ mod tests {
 
     #[test]
     fn the_highlight_stops_at_the_ends_as_in_the_terminal_app() {
-        let lines = SHOWN.len();
+        let lines = MenuItem::ALL.len();
         assert_eq!(moved(Some(0), MenuAsk::Step(true), lines), Some(0));
         assert_eq!(moved(Some(0), MenuAsk::Step(false), lines), Some(1));
         assert_eq!(moved(Some(11), MenuAsk::Step(false), lines), Some(11));
@@ -1259,9 +1351,25 @@ mod tests {
         assert_eq!(moved(Some(0), MenuAsk::End(false), 2), Some(1));
     }
 
-    /// The place of `item`'s line among the lines shown.
-    fn line_of(item: MenuItem) -> usize {
-        SHOWN.iter().position(|shown| *shown == item).unwrap()
+    /// The lines of the menu of one repository whose forks are not cloned, or of several: every line of the core's but
+    /// Show the forks.
+    fn without_show_forks() -> Vec<MenuItem> {
+        MenuItem::ALL.into_iter().filter(|item| *item != MenuItem::ShowForks).collect()
+    }
+
+    /// The lines of the menu open in `window`.
+    fn lines_of(window: &Window) -> Vec<MenuItem> {
+        shown(window.repos())
+    }
+
+    /// The place of `item`'s line among `lines`.
+    fn line_of(lines: &[MenuItem], item: MenuItem) -> usize {
+        lines.iter().position(|shown| *shown == item).unwrap()
+    }
+
+    /// The place of `item`'s line in the menu drawn in `window`'s last frame.
+    fn row_of(window: &Window, item: MenuItem) -> Rect {
+        rows(window)[line_of(&lines_of(window), item)]
     }
 
     /// How wide the demo's menu is (on api and web, as `--show menu` opens it), measured with the window's faces.
@@ -1272,14 +1380,15 @@ mod tests {
     #[test]
     fn the_menu_is_the_drawings() {
         let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+        let every = MenuItem::ALL;
         // Seven lines, a rule, the forks' three, a rule, Migrate, a rule, Remove, and the pane's room:
         // 8 + 7 × 32 + 9 + 3 × 32 + 9 + 32 + 9 + 32.
-        assert!((height() - 419.0).abs() < f32::EPSILON);
+        assert!((height(&every) - 419.0).abs() < f32::EPSILON);
         let anchor = Rect::from_min_max(pos2(1388.0, 228.0), pos2(1420.0, 272.0));
-        let places = place(window, anchor, false, MENU_WIDTH);
+        let places = place(window, anchor, (false, MENU_WIDTH), &every);
         assert_eq!(places.pane, Rect::from_min_size(pos2(1164.0, 276.0), vec2(256.0, 419.0)));
         assert_eq!(places.side, None);
-        let (rows, rules) = layout(places.pane);
+        let (rows, rules) = layout(places.pane, &every);
         assert_eq!(rows.len(), 12);
         assert_eq!(rows[0], Rect::from_min_size(pos2(1168.0, 280.0), vec2(248.0, 32.0)));
         for block in [&rows[..7], &rows[7..10]] {
@@ -1296,15 +1405,46 @@ mod tests {
         }
         assert_eq!(rows[11].bottom() + MENU_PAD, places.pane.bottom());
         // With Migrate open: its side menu of two lines, 264 wide, at the menu's left, level with Migrate's bottom.
-        let places = place(window, anchor, true, MENU_WIDTH);
+        let places = place(window, anchor, (true, MENU_WIDTH), &every);
         let side = places.side.expect("the side menu is placed");
-        let migrate = rows[line_of(MenuItem::Migrate)];
+        let migrate = rows[line_of(&every, MenuItem::Migrate)];
         assert_eq!(side, Rect::from_min_max(pos2(1164.0 - SUBMENU_GAP - SUBMENU_WIDTH, migrate.bottom() - 72.0), pos2(1156.0, migrate.bottom())));
         let lines = side_layout(side);
         assert_eq!(lines, [0.0, 32.0].map(|top| Rect::from_min_size(pos2(side.left() + MENU_PAD, side.top() + MENU_PAD + top), vec2(256.0, 32.0))));
         // A wider menu keeps its right edge on the button's.
-        let places = place(window, anchor, false, 300.0);
+        let places = place(window, anchor, (false, 300.0), &every);
         assert_eq!(places.pane, Rect::from_min_size(pos2(1120.0, 276.0), vec2(300.0, 419.0)));
+
+        // Without Show the forks: a line less, the rule before Clone the forks, 32 points shorter.
+        let others = without_show_forks();
+        assert!((height(&others) - 387.0).abs() < f32::EPSILON);
+        let places = place(window, anchor, (false, MENU_WIDTH), &others);
+        assert_eq!(places.pane, Rect::from_min_size(pos2(1164.0, 276.0), vec2(256.0, 387.0)));
+        let (rows, rules) = layout(places.pane, &others);
+        assert_eq!(rows.len(), 11);
+        assert_eq!(others[7], MenuItem::Forks);
+        for block in [&rows[..7], &rows[7..9]] {
+            for pair in block.windows(2) {
+                assert_eq!(pair[0].bottom(), pair[1].top());
+            }
+        }
+        assert_eq!(rules.len(), 3);
+        for (rule, line) in rules.iter().zip([7, 9, 10]) {
+            assert_eq!(rows[line].top() - rows[line - 1].bottom(), MENU_LINE);
+            assert!((rule.center().y - (rows[line - 1].bottom() + MENU_LINE / 2.0)).abs() < f32::EPSILON);
+        }
+        assert_eq!(rows[10].bottom() + MENU_PAD, places.pane.bottom());
+        // Its side menu stands level with its own Migrate.
+        let places = place(window, anchor, (true, MENU_WIDTH), &others);
+        let migrate = rows[line_of(&others, MenuItem::Migrate)];
+        assert_eq!(places.side.map(|side| side.bottom()), Some(migrate.bottom()));
+        // Near the window's bottom both flip above the button, each by its own height.
+        let low = anchor.translate(vec2(0.0, 600.0));
+        for lines in [&every[..], &others] {
+            let places = place(window, low, (false, MENU_WIDTH), lines);
+            assert_eq!(places.pane.height(), height(lines));
+            assert_eq!(places.pane.bottom(), low.top() - crate::theme::MENU_GAP, "{} lines", lines.len());
+        }
     }
 
     #[test]
@@ -1327,7 +1467,10 @@ mod tests {
         let mut window = demo();
         open_on(&mut window, "api");
         assert!((window.menu_pane().unwrap().width() - measured).abs() < f32::EPSILON);
-        for item in SHOWN {
+        // On api and web: every line but Show the forks.
+        assert_eq!(lines_of(&window), without_show_forks());
+        assert!(!painted(&window, "Show the forks"));
+        for item in lines_of(&window) {
             let said = words(item, true, window.repos().menu.as_ref());
             let drawn = window.texts.iter().find(|(words, ..)| words == said);
             assert!(drawn.is_some_and(|(_, _, cut)| !cut), "{said} is cut or missing");
@@ -1346,11 +1489,11 @@ mod tests {
         // Lines that fit keep the width they need.
         assert_eq!(width(&[(MenuItem::Update, 40.0)], most), MENU_WIDTH);
         let anchor = Rect::from_min_max(pos2(900.0, 120.0), pos2(932.0, 152.0));
-        let places = place(window, anchor, false, most);
+        let places = place(window, anchor, (false, most), &MenuItem::ALL);
         assert!(window.contains_rect(places.pane) && (places.pane.width() - most).abs() < f32::EPSILON, "{places:?}");
         let words = "Update the forks of every repository that has them cloned beside it, one after another, a made-up line \
                      far longer than any line of the core's, so long that the smallest window cannot hold it";
-        let row = layout(places.pane).0[line_of(MenuItem::AllForks)];
+        let row = layout(places.pane, &MenuItem::ALL).0[line_of(&MenuItem::ALL, MenuItem::AllForks)];
         let ctx = crate::widgets::tests::context();
         let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
         let mut drawn = (String::new(), None);
@@ -1364,7 +1507,7 @@ mod tests {
         assert!(drawn.0.ends_with('…') && drawn.0.len() < words.len(), "{:?}", drawn.0);
         assert_eq!(drawn.1.as_deref(), Some(drawn.0.as_str()), "the hover is not given where the words are cut");
         // The demo's own lines are whole at 960: no hover there.
-        let row = layout(places.pane).0[line_of(MenuItem::Update)];
+        let row = layout(places.pane, &MenuItem::ALL).0[line_of(&MenuItem::ALL, MenuItem::Update)];
         let mut whole = Some(String::new());
         ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| whole = cut_words(ui, row, MenuItem::Update, "Update"))
             .drop_without_applying_deltas();
@@ -1416,14 +1559,17 @@ mod tests {
             tap(&mut drawn, Key::T, Some("t"));
             let (menu_pane, side_pane) = (drawn.menu_pane().unwrap(), drawn.submenu_pane().expect("the side menu is drawn"));
             assert!(window.contains_rect(menu_pane) && room.contains_rect(side_pane), "{key}: {menu_pane:?} {side_pane:?}");
-            assert_eq!((menu_pane.size(), side_pane.size()), (vec2(width, height()), vec2(SUBMENU_WIDTH, side_height())), "{key}: cut");
+            let drawn_height = height(&lines_of(&drawn));
+            assert_eq!((menu_pane.size(), side_pane.size()), (vec2(width, drawn_height), vec2(SUBMENU_WIDTH, side_height())), "{key}: cut");
         }
-        for anchor in anchors {
+        // Every line, and every line but Show the forks.
+        let (every, others) = (MenuItem::ALL.to_vec(), without_show_forks());
+        for (anchor, menu_lines) in anchors.into_iter().flat_map(|anchor| [(anchor, &every), (anchor, &others)]) {
             for side in [false, true] {
-                let places = place(window, anchor, side, width);
-                let what = format!("{places:?} for {anchor:?}");
+                let places = place(window, anchor, (side, width), menu_lines);
+                let what = format!("{places:?} for {anchor:?}, {} lines", menu_lines.len());
                 assert!(window.contains_rect(places.pane), "{what}: the menu leaves the window");
-                assert_eq!(places.pane.size(), vec2(width, height()), "{what}: the menu is cut");
+                assert_eq!(places.pane.size(), vec2(width, height(menu_lines)), "{what}: the menu is cut");
                 if let Some(side) = places.side {
                     assert!(room.contains_rect(side), "{what}: the side menu leaves the window");
                     assert_eq!(side.size(), vec2(SUBMENU_WIDTH, side_height()), "{what}: the side menu is cut");
@@ -1465,7 +1611,7 @@ mod tests {
 
     /// The menu's lines in the last frame, with their places.
     fn rows(window: &Window) -> Vec<Rect> {
-        layout(window.menu_pane().expect("the menu was drawn")).0
+        layout(window.menu_pane().expect("the menu was drawn"), &lines_of(window)).0
     }
 
     #[test]
@@ -1595,17 +1741,31 @@ mod tests {
         probe.buttons().into_iter().map(|(place, words)| (place.translate(-centre), words)).collect()
     }
 
-    /// A window size, a row among `keys` of `repos` and a point where the menu's line `line`, opened on that row,
-    /// lies over one of `buttons` (offsets from the window's centre): where a double click on that line has its
-    /// second click on that button. Looked for in the window sizes `widths` by `heights`.
+    /// A window size, a row among `keys` of `repos` and a point where the line `item` of the menu of `menu_lines`,
+    /// opened on that row, lies over one of `buttons` (offsets from the window's centre): where a double click on that
+    /// line has its second click on that button. Looked for in the window sizes `widths` by `heights`.
+    ///
+    /// # Panics
+    /// When no window size of those puts the line over a button.
     fn overlap(
         repos: &Repos,
         keys: &[&str],
-        line: usize,
+        (menu_lines, item): (&[MenuItem], MenuItem),
         buttons: &[(Rect, String)],
-        widths: &[u16],
-        heights: &[u16],
+        (widths, heights): (&[u16], &[u16]),
     ) -> ([f32; 2], String, Pos2, String) {
+        find_overlap(repos, keys, (menu_lines, item), buttons, (widths, heights))
+            .unwrap_or_else(|| panic!("no window size puts the line {item:?} of a menu of {} lines over a button", menu_lines.len()))
+    }
+
+    /// [`overlap`], none when no window size puts the line over a button.
+    fn find_overlap(
+        repos: &Repos,
+        keys: &[&str],
+        (menu_lines, item): (&[MenuItem], MenuItem),
+        buttons: &[(Rect, String)],
+        (widths, heights): (&[u16], &[u16]),
+    ) -> Option<([f32; 2], String, Pos2, String)> {
         let lines = crate::repos_view::lines(repos);
         let menu_width = demo_width();
         for &width in widths {
@@ -1615,17 +1775,17 @@ mod tests {
                 let panel = crate::shell::layout(size, true, true).panel;
                 for key in keys {
                     let Some(anchor) = table::dots_rect(panel, &lines, 0.0, key) else { continue };
-                    let row = layout(place(screen, anchor, false, menu_width).pane).0[line];
+                    let row = layout(place(screen, anchor, (false, menu_width), menu_lines).pane, menu_lines).0[line_of(menu_lines, item)];
                     for (button, words) in buttons {
                         let both = row.intersect(button.translate(screen.center().to_vec2()));
                         if both.width() > 4.0 && both.height() > 4.0 {
-                            return ([size.x, size.y], (*key).to_owned(), both.center(), words.clone());
+                            return Some(([size.x, size.y], (*key).to_owned(), both.center(), words.clone()));
                         }
                     }
                 }
             }
         }
-        panic!("no window size puts the line over a button");
+        None
     }
 
     /// A double click at `at`: its first click at egui's clock 5.0, its second at 5.2, `between` run after the
@@ -1646,16 +1806,15 @@ mod tests {
         let (size, key, at, words) = overlap(
             probe.repos(),
             &["api", "web"],
-            line_of(MenuItem::Remove),
+            (&without_show_forks(), MenuItem::Remove),
             &buttons,
-            &(520..=760).step_by(20).collect::<Vec<_>>(),
-            &(800..=1600).step_by(25).collect::<Vec<_>>(),
+            (&(520..=760).step_by(20).collect::<Vec<_>>(), &(800..=1600).step_by(25).collect::<Vec<_>>()),
         );
         let mut window = Window::new(Session::demo(crate::demo::repos()));
         window.size = size;
         window.frame(Vec::new());
         open_at_time(&mut window, &key);
-        assert!(rows(&window)[line_of(MenuItem::Remove)].contains(at), "the point is on Remove…");
+        assert!(row_of(&window, MenuItem::Remove).contains(at), "the point is on Remove…");
         double_click(&mut window, at, |window| {
             window.frame_at(Vec::new(), Some(5.1));
             assert!(window.shows(Which::Remove));
@@ -1687,10 +1846,9 @@ mod tests {
         let (size, key, at, words) = overlap(
             window.repos(),
             &names,
-            0,
+            (&without_show_forks(), MenuItem::Update),
             &buttons,
-            &(900..=1120).step_by(10).collect::<Vec<_>>(),
-            &(900..=1400).step_by(10).collect::<Vec<_>>(),
+            (&(900..=1120).step_by(10).collect::<Vec<_>>(), &(900..=1400).step_by(10).collect::<Vec<_>>()),
         );
         window.size = size;
         window.frame(Vec::new());
@@ -1740,13 +1898,17 @@ mod tests {
         window.session.repos_mut().unwrap().pick("recipes");
         // The pointer rests where the menu's Remove line will stand.
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
-        let remove = layout(place(screen, dots(&window, "recipes"), false, demo_width()).pane).0[line_of(MenuItem::Remove)].center();
+        // Its forks are not cloned: every line but Show the forks.
+        let others = without_show_forks();
+        let remove = layout(place(screen, dots(&window, "recipes"), (false, demo_width()), &others).pane, &others).0
+            [line_of(&others, MenuItem::Remove)]
+        .center();
         window.frame(vec![Event::PointerMoved(remove)]);
         window.frame(Vec::new());
         window.key(Key::Enter);
         window.frame(Vec::new());
         assert!(window.shows(Which::Menu));
-        assert_eq!(rows(&window)[line_of(MenuItem::Remove)].center(), remove, "the pointer is over Remove");
+        assert_eq!(row_of(&window, MenuItem::Remove).center(), remove, "the pointer is over Remove");
         assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Update), "the resting pointer moved the highlight");
         // The Enter that opened it comes up, and a second one runs the highlighted line.
         window.frame(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]);
@@ -1757,29 +1919,34 @@ mod tests {
 
     #[test]
     fn enter_runs_the_line_the_core_highlights() {
-        // Every line of the core's menu is shown: the core's highlight on Show the forks is drawn there, and Enter
-        // runs it (homelab's forks are not cloned: the core says so, without the terminal's keys).
+        // The core's highlight is drawn on its line. On homelab, whose forks are not cloned, Show the forks is not
+        // shown: the core does not highlight it, Down from the pull requests goes to Clone the forks, and Enter runs
+        // the highlighted line.
         let mut window = demo();
         open_on(&mut window, "homelab");
+        assert_eq!(lines_of(&window), without_show_forks());
+        assert!(!painted(&window, "Show the forks"));
+        window.session.repos_mut().unwrap().highlight_menu(MenuItem::PullRequests);
         window.session.repos_mut().unwrap().highlight_menu(MenuItem::ShowForks);
         window.frame(Vec::new());
-        assert_eq!(lit(&window), [rows(&window)[line_of(MenuItem::ShowForks)]]);
+        assert_eq!(lit(&window), [row_of(&window, MenuItem::PullRequests)]);
+        window.key(Key::ArrowDown);
+        assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Forks));
+        assert_eq!(lit(&window), [row_of(&window, MenuItem::Forks)]);
+        window.key(Key::ArrowUp);
         window.key(Key::Enter);
-        assert!(window.repos().mode == CoreMode::List && window.repos().forks.is_none());
-        assert_eq!((window.repos().status.as_str(), window.repos().status_error), (NOT_CLONED_HOMELAB, true));
+        assert!(window.repos().mode == CoreMode::List && window.repos().menu.is_none() && window.repos().forks.is_none());
+        assert_eq!(window.repos().status, HELD, "Enter did not run the pull requests");
     }
 
-    /// What the core says, in a window's words, of "Show the forks" on homelab, whose forks are not cloned.
-    const NOT_CLONED_HOMELAB: &str = "The forks of homelab are not cloned yet. Clone the forks does it.";
-
-    /// The core's refusal of "Show the forks" for more than one repository.
+    /// The core's refusal of "Show the forks" for more than one repository, reached by the key F on the table.
     const ONE_REPOSITORY: &str = "Highlight one repository to see its forks.";
 
     #[test]
     fn show_the_forks_leaves_the_core_as_run_menu_does() {
         // On api alone (its forks held), on homelab alone (not cloned), and on the ticked api and web: the window's
-        // line leaves the core's menu, mode, ticks, highlight and forks as `run_menu` does; only the notice for forks
-        // that are not cloned names no key of the terminal's.
+        // line leaves the core's menu, mode, ticks, highlight and forks as `run_menu` does. Only on api is it shown:
+        // elsewhere it runs nothing, the menu stays and nothing is said.
         for (row, ticked) in [("api", false), ("homelab", false), ("api", true)] {
             let open = |repos: &mut Repos| {
                 if !ticked {
@@ -1791,6 +1958,7 @@ mod tests {
             let (mut window_way, mut core_way) = (crate::demo::repos(), crate::demo::repos());
             open(&mut window_way);
             open(&mut core_way);
+            let stamp = window_way.status_stamp();
             run(&mut window_way, MenuItem::ShowForks);
             core_way.run_menu(MenuItem::ShowForks);
             let what = format!("{row}, ticked {ticked}");
@@ -1802,20 +1970,18 @@ mod tests {
                     repos.selected.clone(),
                     repos.forks.as_ref().map(|view| view.repo.clone()),
                     repos.status_error,
+                    repos.menu_highlight(),
                 )
             };
             assert_eq!(state(&window_way), state(&core_way), "{what}");
             assert_eq!(window_way.status_stamp(), core_way.status_stamp(), "{what}");
-            match (row, ticked) {
-                ("homelab", _) => {
-                    assert_eq!(window_way.status, NOT_CLONED_HOMELAB, "{what}");
-                    assert_eq!(core_way.status, "The forks of homelab are not cloned yet. Enter, then n clones them.", "{what}");
-                }
-                (_, true) => assert_eq!((window_way.status.as_str(), core_way.status.as_str()), (ONE_REPOSITORY, ONE_REPOSITORY), "{what}"),
-                _ => {
-                    assert_eq!(window_way.forks.as_ref().map(|view| view.repo.as_str()), Some("api"), "{what}");
-                    assert_eq!(window_way.status, core_way.status, "{what}");
-                }
+            if (row, ticked) == ("api", false) {
+                assert_eq!(window_way.forks.as_ref().map(|view| view.repo.as_str()), Some("api"), "{what}");
+                assert_eq!(window_way.status, core_way.status, "{what}");
+            } else {
+                assert!(window_way.mode == CoreMode::Menu && window_way.menu.is_some() && window_way.forks.is_none(), "{what}");
+                assert_eq!(window_way.status_stamp(), stamp, "{what}: something was said");
+                assert_eq!(window_way.menu_highlight(), Some(MenuItem::Update), "{what}");
             }
         }
     }
@@ -1841,7 +2007,10 @@ mod tests {
             win.frame(Vec::new());
             assert!(win.repos().mode == CoreMode::Menu, "{by:?}: the menu did not open");
             assert_eq!(win.repos().chosen(), ["api"]);
-            let line = layout(win.menu.expect("the menu was placed")).0[line_of(MenuItem::ShowForks)];
+            // Its forks are held: every line, Show the forks among them.
+            let lines = shown(win.repos());
+            assert_eq!(lines, MenuItem::ALL);
+            let line = layout(win.menu.expect("the menu was placed"), &lines).0[line_of(&lines, MenuItem::ShowForks)];
             // What opening them alone says, on the same demo.
             let stamp = win.repos().status_stamp();
             let mut probe = crate::demo::repos();
@@ -1864,7 +2033,7 @@ mod tests {
             };
             match by {
                 Chose::Enter => {
-                    for _ in 0..line_of(MenuItem::ShowForks) {
+                    for _ in 0..line_of(&lines, MenuItem::ShowForks) {
                         win.key(Key::ArrowDown, None);
                     }
                     assert_eq!(win.repos().menu_highlight(), Some(MenuItem::ShowForks));
@@ -1896,25 +2065,44 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_for_several_says_to_highlight_one_and_opens_nothing() {
+    fn a_menu_for_several_or_without_cloned_forks_has_no_show_the_forks_and_its_letter_does_nothing() {
         let mut window = demo();
         open_on(&mut window, "api");
         assert_eq!(window.repos().chosen(), ["api", "web"]);
+        // For several, though api's forks are cloned: not shown, and its letter does nothing.
+        assert_eq!(lines_of(&window), without_show_forks());
+        assert!(!painted(&window, "Show the forks"));
+        let stamp = window.repos().status_stamp();
         window.typed(Key::F, "f");
         window.frame(Vec::new());
-        assert!(window.repos().mode == CoreMode::List && !window.open() && window.repos().forks.is_none());
+        assert!(window.repos().mode == CoreMode::Menu && window.shows(Which::Menu) && window.repos().forks.is_none());
+        assert_eq!(window.repos().status_stamp(), stamp, "something was said: {}", window.repos().status);
+        assert_eq!(window.repos().marked, ["api", "web"], "the ticks stay");
+        // The key F on the table still says to highlight one.
+        let mut window = demo();
+        window.typed(Key::F, "f");
+        window.frame(Vec::new());
         assert_eq!((window.repos().status.as_str(), window.repos().status_error), (ONE_REPOSITORY, true));
         let status = crate::repos_screen::status(&window.session).unwrap();
         assert_eq!((status.text.as_str(), status.error), (ONE_REPOSITORY, true), "the status line shows the core's words");
-        assert_eq!(window.repos().marked, ["api", "web"], "the ticks stay");
         // Opened on a row that is not ticked, the other ticks go and the menu is for that row alone: the core looks
-        // for its forks.
+        // for its forks; homelab has none cloned, so its menu has no Show the forks either.
         let mut window = demo();
         window.session.repos_mut().unwrap().toggle_mark_of("web");
         open_on(&mut window, "homelab");
         assert_eq!((window.repos().marked.clone(), window.repos().chosen()), (Vec::<String>::new(), vec!["homelab".to_owned()]));
+        assert_eq!(lines_of(&window), without_show_forks());
+        let stamp = window.repos().status_stamp();
         window.typed(Key::F, "f");
-        assert_eq!(window.repos().status, NOT_CLONED_HOMELAB);
+        window.frame(Vec::new());
+        assert!(window.repos().mode == CoreMode::Menu && window.repos().forks.is_none());
+        assert_eq!(window.repos().status_stamp(), stamp);
+        // On api alone, whose forks are cloned, it is shown.
+        let mut window = demo();
+        window.session.repos_mut().unwrap().clear_marks();
+        open_on(&mut window, "api");
+        assert_eq!(lines_of(&window), MenuItem::ALL);
+        assert!(painted(&window, "Show the forks"));
     }
 
     #[test]
@@ -2104,14 +2292,21 @@ mod tests {
         for item in [MenuItem::Forks, MenuItem::AllForks] {
             for by in [Starts::HeldLetter, Starts::HeldEnter, Starts::DoubleClick] {
                 let what = format!("{item:?} by {by:?}");
-                let (size, _, at, words) = overlap(
+                // Once a run has cloned api's forks, its menu shows them too.
+                let menu_lines =
+                    if devassist_core::repos::gitops::forks_cloned(&forks.api()) { MenuItem::ALL.to_vec() } else { without_show_forks() };
+                let found = find_overlap(
                     window.repos(),
                     &["api"],
-                    line_of(item),
+                    (&menu_lines, item),
                     &both,
-                    &(960..=1400).step_by(20).collect::<Vec<_>>(),
-                    &(600..=1400).step_by(10).collect::<Vec<_>>(),
+                    (&(960..=1400).step_by(20).collect::<Vec<_>>(), &(600..=1400).step_by(10).collect::<Vec<_>>()),
                 );
+                // Before the first run has cloned api's forks its menu has no Show the forks, and Clone the forks stands
+                // too high to lie over the dialog's buttons in any window from 600 high: a held key needs no such
+                // place, so the window keeps its size. A double click always has one.
+                assert!(found.is_some() || !matches!(by, Starts::DoubleClick), "{what}: no window size puts the line over a button");
+                let (size, _, at, words) = found.unwrap_or((window.size, String::new(), Pos2::ZERO, String::new()));
                 window.size = size;
                 window.frame_at(Vec::new(), Some(clock));
                 let dots = dots(&window, "api").center();
@@ -2132,7 +2327,8 @@ mod tests {
                         held_into_the_dialog(&mut window, key, text.as_deref(), clock + 1.0, &what);
                     }
                     Starts::DoubleClick => {
-                        assert!(rows(&window)[line_of(item)].contains(at), "{what}: the point is not on the line");
+                        assert_eq!(lines_of(&window), menu_lines, "{what}: not the lines looked for");
+                        assert!(row_of(&window, item).contains(at), "{what}: the point is not on the line");
                         click_at_time(&mut window, at, clock + 5.0);
                         // egui's clock stands still while the run starts and its dialog opens.
                         let mut time = clock + 5.06;
@@ -2308,7 +2504,7 @@ mod tests {
     #[test]
     fn a_click_on_remove_opens_the_remove_dialog_and_deletes_nothing() {
         remove_comes_instead(|window| {
-            let at = rows(window)[line_of(MenuItem::Remove)].center();
+            let at = row_of(window, MenuItem::Remove).center();
             window.click(at);
         });
     }
@@ -2398,9 +2594,9 @@ mod tests {
         window.frame(Vec::new());
     }
 
-    /// The place of Migrate among the lines shown.
-    fn migrate_line() -> usize {
-        SHOWN.iter().position(|item| *item == MenuItem::Migrate).unwrap()
+    /// The place of Migrate among the lines of the menu open in `window`.
+    fn migrate_line(window: &Window) -> usize {
+        side_line(&lines_of(window))
     }
 
     /// Whether the last frame painted `words`.
@@ -2431,7 +2627,7 @@ mod tests {
         let mut window = demo();
         open_on(&mut window, "homelab");
         let lines = rows(&window);
-        let migrate = migrate_line();
+        let migrate = migrate_line(&window);
         // Right on another line opens nothing.
         tap(&mut window, Key::ArrowRight, None);
         assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Update), None));
@@ -2498,7 +2694,7 @@ mod tests {
         let mut window = demo();
         open_at_time(&mut window, "homelab");
         let lines = rows(&window);
-        let migrate = migrate_line();
+        let migrate = migrate_line(&window);
         // A click on Migrate opens its side menu; the pointer resting on Migrate chooses nothing in it.
         click_at_time(&mut window, lines[migrate].center(), 2.0);
         window.frame_at(Vec::new(), Some(2.1));
@@ -2546,7 +2742,7 @@ mod tests {
     fn a_click_on_the_side_menus_empty_room_keeps_both_open() {
         let mut window = demo();
         open_at_time(&mut window, "homelab");
-        let migrate = rows(&window)[migrate_line()].center();
+        let migrate = rows(&window)[migrate_line(&window)].center();
         click_at_time(&mut window, migrate, 2.0);
         window.frame_at(Vec::new(), Some(2.1));
         let side = window.submenu_pane().unwrap();
@@ -2785,7 +2981,7 @@ mod tests {
         let mut window = demo();
         open_at_time(&mut window, "homelab");
         let lines = rows(&window);
-        let migrate = lines[migrate_line()].center();
+        let migrate = lines[migrate_line(&window)].center();
         click_at_time(&mut window, migrate, 2.0);
         window.frame_at(Vec::new(), Some(2.1));
         assert!(window.repos().migrate_highlight().is_some(), "the side menu did not open");
@@ -2817,7 +3013,7 @@ mod tests {
             let mut window = demo();
             open_at_time(&mut window, "homelab");
             let lines = rows(&window);
-            let migrate = lines[migrate_line()].center();
+            let migrate = lines[migrate_line(&window)].center();
             if key == Key::Escape {
                 // Opened, then closed by Esc held down, then opened again by a click while Esc stays down.
                 click_at_time(&mut window, migrate, 2.0);
@@ -2862,7 +3058,7 @@ mod tests {
             window.frame_at(Vec::new(), Some(0.5));
             window.frame_at(Vec::new(), Some(0.6));
             assert!(window.shows(Which::Menu));
-            let migrate = rows(&window)[migrate_line()].center();
+            let migrate = rows(&window)[migrate_line(&window)].center();
             click_at_time(&mut window, migrate, 2.0);
             window.frame_at(Vec::new(), Some(2.1));
             let (pane, side) = (window.menu_pane().unwrap(), window.submenu_pane().unwrap());
@@ -2896,7 +3092,7 @@ mod tests {
             let (pane, side) = (window.menu_pane().unwrap(), window.submenu_pane().unwrap());
             assert_eq!(side.left() > pane.right(), anchor.is_some(), "the side menu is not where this placement puts it");
             let lines = rows(&window);
-            let (migrate, rule) = (lines[migrate_line()], lines[migrate_line() - 1].bottom() + MENU_LINE / 2.0);
+            let (migrate, rule) = (lines[migrate_line(&window)], lines[migrate_line(&window) - 1].bottom() + MENU_LINE / 2.0);
             let push = side_rows(&window)[1];
             let gap = gap_strip(&window);
             // Over Migrate, over the rule above it and the pane's padding, through the gap, onto Push.
@@ -3001,6 +3197,8 @@ mod tests {
             ["dotfiles", "homelab", "recipes", "DevAssist", "release-scripts", "customer-portal-i18n", "portal", "notes", "old-blog", "sandbox"];
         let lines = crate::repos_view::lines(&crate::demo::repos());
         let menu_width = demo_width();
+        // None of these rows has its forks cloned.
+        let menu_lines = without_show_forks();
         for width in (960_u16..=1600).step_by(40) {
             for height in (600_u16..=1100).step_by(50) {
                 let size = [f32::from(width), f32::from(height)];
@@ -3013,7 +3211,7 @@ mod tests {
                     let Some(anchor) = table::dots_rect(panel, &lines, 0.0, key).filter(|dots| (dots.height() - whole).abs() < 1e-3) else {
                         continue;
                     };
-                    let line = side_layout(place(screen, anchor, true, menu_width).side.unwrap())[index];
+                    let line = side_layout(place(screen, anchor, (true, menu_width), &menu_lines).side.unwrap())[index];
                     // The dialog that line opens for that row, as it stands then.
                     let (button, words) = guarded_button(item, key, size);
                     let both = line.intersect(button);
@@ -3213,7 +3411,7 @@ mod tests {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);
         window.frame_at(Vec::new(), Some(start + 1.0));
-        let line = rows(&window)[line_of(MenuItem::Group)];
+        let line = row_of(&window, MenuItem::Group);
         let at = pos2(line.left() + 20.0, line.center().y);
         click_at_time(&mut window, at, start + 2.0);
         assert!(window.repos().mode == CoreMode::Group, "the line did not run");
@@ -3242,7 +3440,7 @@ mod tests {
         window.frame_at(Vec::new(), Some(0.1));
         let start = open_moving(&mut window, "homelab", 0.5);
         window.frame_at(Vec::new(), Some(start + 1.0));
-        let line = rows(&window)[line_of(MenuItem::Group)];
+        let line = row_of(&window, MenuItem::Group);
         click_at_time(&mut window, pos2(line.left() + 20.0, line.center().y), start + 2.0);
         assert!(window.repos().mode == CoreMode::Group, "the line did not run");
         // The group dialog's first frame bakes its glass, and the menu's ghost is left behind in it.
@@ -3275,7 +3473,7 @@ mod tests {
         let start = open_moving(&mut window, "homelab", 0.5);
         // Just inside the line's lower left, far from the corner the menu grows from: where the line is drawn a third of
         // the way in, the point is on the next line, Copy the path; the line answers at its final place.
-        let group = rows(&window)[line_of(MenuItem::Group)];
+        let group = row_of(&window, MenuItem::Group);
         let line = pos2(group.left() + 4.0, group.bottom() - 0.5);
         let third = start + f64::from(crate::theme::MOTION_OPEN) / 3.0;
         let button = |down| Event::PointerButton { pos: line, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE };
@@ -3299,11 +3497,11 @@ mod tests {
     fn a_closed_menu_leaves_a_ghost_that_takes_nothing_and_is_gone_after_its_time() {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);
-        let group = rows(&window)[line_of(MenuItem::Group)].center();
+        let group = row_of(&window, MenuItem::Group).center();
         let at = start + 1.0;
         window.frame_at(Vec::new(), Some(at));
         // The highlighted line's fill, live: the one picked shape the ghost is read by, where the ghost's shrink puts it.
-        let update = rows(&window)[line_of(MenuItem::Update)];
+        let update = row_of(&window, MenuItem::Update);
         let lit_at = |fills: &[(Rect, Color32)], scale: f32, anchor: Pos2| {
             let place = Rect::from_min_max(anchor + (update.min - anchor) * scale, anchor + (update.max - anchor) * scale);
             fills.iter().find(|(rect, _)| (rect.min - place.min).length() < 1e-3 && (rect.max - place.max).length() < 1e-3).map(|(_, fill)| fill.a())
@@ -3383,7 +3581,7 @@ mod tests {
     fn the_second_click_of_a_double_click_that_closed_the_menu_lands_on_nothing_under_its_ghost() {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);
-        let github = rows(&window)[line_of(MenuItem::Github)].center();
+        let github = row_of(&window, MenuItem::Github).center();
         let before = screen_state(&window);
         click_at_time(&mut window, github, start + 1.0);
         assert!(window.repos().status == HELD && window.repos().mode == CoreMode::List, "the line did not run");
@@ -3453,7 +3651,7 @@ mod tests {
     fn the_side_menu_grows_from_its_edge_facing_the_menu_and_fades_out_alone() {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);
-        let migrate = rows(&window)[migrate_line()];
+        let migrate = rows(&window)[migrate_line(&window)];
         let mut time = start + 1.0;
         for key in [Key::End, Key::ArrowUp] {
             window.frame_at(vec![key_down(key, false)], Some(time));
@@ -3824,16 +4022,21 @@ mod tests {
         window.submenu_pane().expect("the side menu was not drawn")
     }
 
+    /// The place of Migrate among a menu's lines at `rows`: of every line, or of every line but Show the forks.
+    fn migrate_among(rows: &[Rect]) -> usize {
+        side_line(&if rows.len() == MenuItem::ALL.len() { MenuItem::ALL.to_vec() } else { without_show_forks() })
+    }
+
     /// Where the pointer rests on Migrate's line among `lines` before it moves to the side menu: near its right end.
     fn on_migrate(lines: &[Rect]) -> Pos2 {
-        let migrate = lines[migrate_line()];
+        let migrate = lines[migrate_among(lines)];
         pos2(migrate.right() - 24.0, migrate.center().y)
     }
 
     /// A point over the line above Migrate's among `lines`, near its left end: on the way from [`on_migrate`] to the
     /// side menu at `side`.
     fn on_the_way(lines: &[Rect], side: Rect) -> Pos2 {
-        let above = lines[migrate_line() - 1];
+        let above = lines[migrate_among(lines) - 1];
         let stop = pos2(above.left() + 24.0, above.center().y);
         assert!(overlay::aiming(on_migrate(lines), stop, side), "{stop:?} is not on the way to {side:?}");
         stop
@@ -3842,7 +4045,7 @@ mod tests {
     /// The menu's lines among `lines`, but Migrate's, that the last frame painted any fill on.
     fn others_filled(window: &Window, lines: &[Rect]) -> Vec<usize> {
         (0..lines.len())
-            .filter(|index| *index != migrate_line() && window.fills.iter().any(|(rect, fill)| *rect == lines[*index] && fill.a() > 0))
+            .filter(|index| *index != migrate_line(window) && window.fills.iter().any(|(rect, fill)| *rect == lines[*index] && fill.a() > 0))
             .collect()
     }
 
@@ -3851,7 +4054,7 @@ mod tests {
         let intent = f64::from(SUBMENU_INTENT);
         let mut window = menu_on_homelab(true);
         let lines = rows(&window);
-        let migrate = lines[migrate_line()];
+        let migrate = lines[migrate_line(&window)];
         // Onto Migrate and about on it: not open before its intent has passed since the pointer came, and moving on the
         // line does not start the wait again.
         window.frame_at(vec![Event::PointerMoved(migrate.center())], Some(2.0));
@@ -3896,7 +4099,7 @@ mod tests {
         for step in 1..=steps {
             let at = start.lerp(target, f32::from(step) / f32::from(steps));
             window.frame_at(vec![Event::PointerMoved(at)], Some(3.0 + 0.016 * f64::from(step)));
-            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line() && line.contains(at)));
+            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line(&window) && line.contains(at)));
             assert!(window.repos().migrate_highlight().is_some(), "the side menu closed at {at:?}");
             assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate), "another line took the highlight at {at:?}");
             assert_eq!(others_filled(&window, &lines), Vec::<usize>::new(), "another line was lit at {at:?}");
@@ -3923,14 +4126,14 @@ mod tests {
         assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::AllForks), None));
         window.frame_at(Vec::new(), Some(4.0));
         assert!(window.submenu_pane().is_none() && window.shows(Which::Menu));
-        assert_eq!(others_filled(&window, &lines), [migrate_line() - 1], "the line under the pointer is not lit");
+        assert_eq!(others_filled(&window, &lines), [migrate_line(&window) - 1], "the line under the pointer is not lit");
     }
 
     #[test]
     fn moving_away_from_the_side_menu_closes_it_at_once() {
         let mut window = menu_on_homelab(true);
         let lines = rows(&window);
-        let migrate = migrate_line();
+        let migrate = migrate_line(&window);
         // Up, away from it, onto Open on GitHub.
         rest_on(&mut window, on_migrate(&lines), 2.0);
         window.frame_at(vec![Event::PointerMoved(lines[2].center())], Some(3.0));
@@ -3977,7 +4180,7 @@ mod tests {
         window.frame_at(Vec::new(), Some(1.6));
         assert_eq!(window.repaint_delay, Duration::MAX, "an idle menu asked for a frame");
         let lines = rows(&window);
-        let migrate = migrate_line();
+        let migrate = migrate_line(&window);
         // The rest asks for the frame it runs out in, and it opens then.
         window.frame_at(vec![Event::PointerMoved(on_migrate(&lines))], Some(2.0));
         window.frame_at(Vec::new(), Some(2.04));
@@ -4013,7 +4216,7 @@ mod tests {
         for at_step in 1..=steps {
             let at = start.lerp(target, f32::from(at_step) / f32::from(steps));
             window.frame_at(vec![Event::PointerMoved(at)], Some(time + step * f64::from(at_step)));
-            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line() && line.contains(at)));
+            crossed += usize::from(lines.iter().enumerate().any(|(index, line)| index != migrate_line(window) && line.contains(at)));
             assert!(window.repos().migrate_highlight().is_some(), "the side menu closed at {at:?}");
             assert_eq!(window.repos().menu_highlight(), Some(MenuItem::Migrate), "another line took the highlight at {at:?}");
             assert_eq!(others_filled(window, lines), Vec::<usize>::new(), "another line was lit at {at:?}");
@@ -4050,7 +4253,7 @@ mod tests {
         window.frame_at(Vec::new(), Some(1.5));
         assert!(window.shows(Which::Menu) && window.screen_menu() == Some("homelab"));
         let lines = rows(&window);
-        let migrate = lines[migrate_line()];
+        let migrate = lines[migrate_line(&window)];
         // At Migrate's left end, so the way to the side menu runs across the line above.
         let start = pos2(migrate.left() + 24.0, migrate.center().y);
         let side = rest_on(&mut window, start, 2.0);
@@ -4074,7 +4277,7 @@ mod tests {
         let lines = rows(&window);
         let side = rest_on(&mut window, on_migrate(&lines), 2.0);
         let stop = on_the_way(&lines, side);
-        assert_eq!(SHOWN[migrate_line() - 1], MenuItem::AllForks);
+        assert_eq!(lines_of(&window)[migrate_line(&window) - 1], MenuItem::AllForks);
         window.frame_at(vec![Event::PointerMoved(stop)], Some(3.0));
         assert_eq!((window.repos().menu_highlight(), window.repos().migrate_highlight()), (Some(MenuItem::Migrate), Some(MigrateItem::Folder)));
         click_at_time(&mut window, stop, 3.1);

@@ -14,7 +14,7 @@ use crate::atoms::ui::input::{self, Alt};
 use crate::atoms::ui::menu;
 use crate::atoms::ui::path as pathprompt;
 use crate::features::repos::settings::{self, Outcome};
-use crate::features::repos::state::{Action, GROUP_KEY, MenuItem, MigrateItem, Mode, Repos};
+use crate::features::repos::state::{Action, GROUP_KEY, Menu, MigrateItem, Mode, Repos};
 use crate::shell::config::Settings;
 
 /// The repositories tool in the terminal: its state, and what the screen
@@ -213,11 +213,12 @@ impl App {
             }
             return;
         }
-        let keys = MenuItem::ALL.map(MenuItem::key);
+        let items = state.items();
+        let keys: Vec<char> = items.iter().map(|item| item.key()).collect();
         match menu::on_key(&mut state.selected, key, &keys) {
             menu::Outcome::Stay => {}
             menu::Outcome::Close => self.close_menu(),
-            menu::Outcome::Run(index) => self.run_menu(MenuItem::ALL[index]),
+            menu::Outcome::Run(index) => self.run_menu(items[index]),
         }
     }
 
@@ -389,11 +390,12 @@ impl App {
                 .menu
                 .as_ref()
                 .is_some_and(|menu| menu.migrate.is_some());
+            let items = self.menu.as_ref().map(Menu::items).unwrap_or_default();
             if submenu {
                 if let Some(item) = index.and_then(|index| MigrateItem::ALL.get(index).copied()) {
                     self.run_migrate(item);
                 }
-            } else if let Some(item) = index.and_then(|index| MenuItem::ALL.get(index).copied()) {
+            } else if let Some(item) = index.and_then(|index| items.get(index).copied()) {
                 self.run_menu(item);
             }
         } else if self.mode == Mode::Progress {
@@ -1047,8 +1049,9 @@ mod tests {
         for _ in 0..20 {
             press(&mut app, KeyCode::Down, KeyModifiers::NONE);
         }
-        assert_eq!(app.menu.as_ref().unwrap().selected, MenuItem::ALL.len() - 1);
-        assert_eq!(MenuItem::ALL[MenuItem::ALL.len() - 1], MenuItem::Remove);
+        let listed = app.menu.as_ref().unwrap().items();
+        assert_eq!(app.menu.as_ref().unwrap().selected, listed.len() - 1);
+        assert_eq!(listed[listed.len() - 1], MenuItem::Remove);
 
         // Enter on the last line asks before removing, for both.
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -1080,8 +1083,32 @@ mod tests {
         // A click on a line runs it too.
         app.selected = Some("web".into());
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        app.click_row("menu:11".into());
+        let last = app.menu.as_ref().unwrap().items().len() - 1;
+        app.click_row(format!("menu:{last}"));
         assert!(matches!(app.mode, Mode::ConfirmRemove { .. }));
+    }
+
+    #[test]
+    fn the_menu_of_a_repository_without_cloned_forks_has_no_show_the_forks() {
+        let mut app = grouped_app();
+        app.selected = Some("web".into());
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let listed = app.menu.as_ref().unwrap().items();
+        assert!(!listed.contains(&MenuItem::ShowForks));
+        // Down from the pull requests goes to the forks' first line.
+        let pulls = listed
+            .iter()
+            .position(|item| *item == MenuItem::PullRequests)
+            .unwrap();
+        app.menu.as_mut().unwrap().selected = pulls;
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.menu_highlight(), Some(MenuItem::Forks));
+        // Its letter does nothing: the menu stays, nothing is said.
+        app.status.clear();
+        press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+        assert!(app.mode == Mode::Menu && app.forks.is_none());
+        assert_eq!(app.status, "");
+        let _ = std::fs::remove_file(&app.config_path);
     }
 
     #[test]

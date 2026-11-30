@@ -816,9 +816,6 @@ pub(crate) mod tests {
     /// The core's words when Update all is asked for with no repositories on the list.
     const NOTHING_TO_UPDATE: &str = "There are no repositories to update.";
 
-    /// The core's refusal of "Show the forks" for more than one repository.
-    const ONE_REPOSITORY: &str = "Highlight one repository to see its forks.";
-
     /// The core's words when the forks of every repository are asked for and none has them cloned.
     const NO_FORKS: &str = "No forks are cloned yet. Clone the forks of a repository first.";
 
@@ -1138,11 +1135,12 @@ pub(crate) mod tests {
     fn press_while_the_menu_and_a_dialog_open_and_close(moving: &mut Moving) {
         moving.fresh();
         let api = moving.dots("api");
-        let line_of =
-            |pane: egui::Rect, item: MenuItem| menu::line_rects(pane)[menu::shown().iter().position(|shown| *shown == item).unwrap()].center();
         moving.click(api);
         moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
         let pane = moving.window.menu_pane().unwrap();
+        // The lines of the menu as it opened (for api and web): its ghost stands where they stood.
+        let lines = menu::shown(moving.window.repos());
+        let line_of = |pane: egui::Rect, item: MenuItem| menu::line_rect(pane, &lines, item).center();
         let stamp = moving.window.repos().status_stamp();
         let under = screen_under(&moving.window);
         moving.click(line_of(pane, MenuItem::Update));
@@ -1257,7 +1255,7 @@ pub(crate) mod tests {
         moving.click(moving.dots("api"));
         moving.later();
         let pane = moving.window.menu_pane().expect("no menu on api");
-        moving.click(menu::migrate_line_rect(pane).center());
+        moving.click(menu::migrate_line_rect(pane, &menu::shown(moving.window.repos())).center());
         let side = crate::overlay::submenu_part();
         let mut opening = None;
         for _ in 0..6 {
@@ -1290,7 +1288,7 @@ pub(crate) mod tests {
         moving.click(moving.dots("api"));
         moving.later();
         let pane = moving.window.menu_pane().expect("no menu on api");
-        let remove = menu::line_rects(pane)[menu::shown().iter().position(|shown| *shown == MenuItem::Remove).unwrap()].center();
+        let remove = menu::line_rect(pane, &menu::shown(moving.window.repos()), MenuItem::Remove).center();
         moving.click(remove);
         moving.land_in_the_opening(Which::Remove, 1.0 / 3.0);
         let buttons = moving.window.buttons();
@@ -2113,9 +2111,9 @@ pub(crate) mod tests {
     /// "…" and by a right click on its row.
     fn run_every_line_of_the_menu(window: &mut Window, before: [usize; 5]) {
         // The row's menu, opened by its "…" on the ticked api, or by a right click on its row (so it is for api and
-        // web): every line it shows, by its letter and by a click. A line that asks for work is refused; Move to a
-        // group and Remove open their dialogs, whose buttons come next.
-        for (item, by_right_click) in menu::shown().iter().copied().flat_map(|item| [(item, false), (item, true)]) {
+        // web): every line of the core's, by its letter and by a click. A line that asks for work is refused; Move to
+        // a group and Remove open their dialogs, whose buttons come next. Show the forks is not shown for two.
+        for (item, by_right_click) in MenuItem::ALL.into_iter().flat_map(|item| [(item, false), (item, true)]) {
             for by_click in [false, true] {
                 fresh(window, unchanged);
                 let lines = crate::repos_view::lines(window.repos());
@@ -2129,8 +2127,24 @@ pub(crate) mod tests {
                 assert!(window.shows(Which::Menu), "the menu did not open");
                 let opened = if by_right_click { ", opened by a right click" } else { "" };
                 let what = format!("the menu's {item:?} by {}{opened}", if by_click { "a click" } else { "its letter" });
+                // Show the forks is for one repository whose forks are cloned: for api and web it is not shown, and
+                // its letter does nothing: the menu stays, nothing opens, nothing is said.
+                if item == MenuItem::ShowForks {
+                    assert!(!menu::shown(window.repos()).contains(&item), "{what}: shown");
+                    if by_click {
+                        continue;
+                    }
+                    let stamp = window.repos().status_stamp();
+                    window.frame(vec![key_event(Key::F, Modifiers::NONE, true), Event::Text("f".to_owned())]);
+                    window.frame(vec![key_event(Key::F, Modifiers::NONE, false)]);
+                    window.frame(Vec::new());
+                    assert!(window.shows(Which::Menu) && window.repos().forks.is_none(), "{what}: the menu closed or the forks opened");
+                    assert_eq!(window.repos().status_stamp(), stamp, "{what}: something was said: {}", window.repos().status);
+                    still_held(window, &what, Expect::Free, before);
+                    continue;
+                }
                 if by_click {
-                    let at = menu::line_rects(window.menu_pane().unwrap())[menu::shown().iter().position(|shown| *shown == item).unwrap()];
+                    let at = menu::line_rect(window.menu_pane().unwrap(), &menu::shown(window.repos()), item);
                     window.click(at.center());
                 } else {
                     let letter = item.key().to_string();
@@ -2152,14 +2166,6 @@ pub(crate) mod tests {
                 }
                 if item == devassist_core::repos::state::MenuItem::Migrate {
                     assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder), "{what}: no side menu");
-                }
-                // Show the forks is for one repository: for api and web the core refuses it, saying so, and nothing opens.
-                if item == devassist_core::repos::state::MenuItem::ShowForks {
-                    assert!(window.repos().forks.is_none(), "{what}: the forks opened");
-                    check_said(window, &what, Says::OrRefused(ONE_REPOSITORY));
-                    assert_eq!(window.repos().status, ONE_REPOSITORY, "{what}: not refused");
-                    still_held(window, &what, Expect::Free, before);
-                    continue;
                 }
                 still_held(window, &what, if opens.is_some() { Expect::Free } else { Expect::Held }, before);
             }
@@ -2365,10 +2371,10 @@ pub(crate) mod tests {
             let push_line = window
                 .submenu_pane()
                 .map(|side| menu::side_line_rects(side)[MigrateItem::ALL.iter().position(|item| *item == MigrateItem::Service).unwrap()]);
-            // The menu's Show the forks line, on api and web: refused, the forks of one repository are shown at a time.
-            let show_forks = devassist_core::repos::state::MenuItem::ShowForks;
-            let forks_line =
-                window.menu_pane().map(|pane| menu::line_rects(pane)[menu::shown().iter().position(|item| *item == show_forks).unwrap()]);
+            // The menu on api and web shows no Show the forks.
+            if window.menu_pane().is_some() {
+                assert!(!menu::shown(window.repos()).contains(&MenuItem::ShowForks), "the {name} overlay shows Show the forks for two");
+            }
             for at in points {
                 for double in [false, true] {
                     fresh_overlay(window, name, open, prepare);
@@ -2381,8 +2387,6 @@ pub(crate) mod tests {
                     still_held(window, &what, Expect::Free, before);
                     if push_line.is_some_and(|line| line.contains(at)) {
                         check_said(window, &what, Says::OrRefused(&push_refused));
-                    } else if forks_line.is_some_and(|line| line.contains(at)) {
-                        check_said(window, &what, Says::OrRefused(ONE_REPOSITORY));
                     } else {
                         check_said(window, &what, quiet_in(name));
                     }
@@ -2801,7 +2805,7 @@ pub(crate) mod tests {
         window.click(dots.center());
         window.frame(Vec::new());
         assert!(window.shows(Which::Menu) && window.repos().migrate_highlight().is_none(), "no menu on api, or its side menu open");
-        let migrate = menu::migrate_line_rect(window.menu_pane().unwrap());
+        let migrate = menu::migrate_line_rect(window.menu_pane().unwrap(), &menu::shown(window.repos()));
         let mut time = window.ctx.input(|input| input.time) + 1.0;
         // Onto Migrate from the line above, then still.
         frame_after(window, &mut time, 0.0, vec![Event::PointerMoved(migrate.center() - egui::vec2(0.0, migrate.height()))]);
@@ -2817,7 +2821,7 @@ pub(crate) mod tests {
         says_held_or_nothing(window, "a rest on Migrate");
         // Along Migrate to near its far end from the side menu, then a straight move to near the side menu's top corner,
         // a step every hundredth of a second: over the rule and the line above Migrate, through the gap.
-        let lines_of_menu = menu::line_rects(window.menu_pane().unwrap());
+        let lines_of_menu = menu::line_rects(window.menu_pane().unwrap(), &menu::shown(window.repos()));
         let start = if side.center().x < migrate.center().x {
             migrate.right_center() - egui::vec2(24.0, 0.0)
         } else {
@@ -3588,7 +3592,7 @@ pub(crate) mod tests {
 
     /// The place of `item`'s line in the menu `win` drew last.
     fn menu_line(win: &Win, item: MenuItem) -> egui::Rect {
-        menu::line_rects(win.menu.expect("no menu"))[menu::shown().iter().position(|shown| *shown == item).unwrap()]
+        menu::line_rect(win.menu.expect("no menu"), &menu::shown(win.repos()), item)
     }
 
     /// The ways into the forks on a demo where exactly one repository is chosen, each on a fresh one: `f` on the list
@@ -3605,11 +3609,24 @@ pub(crate) mod tests {
                 if !matches!(by, Chosen::ListKey) {
                     open_menu_on(win, row);
                 }
+                let what = format!("Show the forks of {row} by {by:?}");
+                if win.menu.is_some() && !menu::shown(win.repos()).contains(&MenuItem::ShowForks) {
+                    // homelab's forks are not cloned: its menu has no Show the forks, and its letter does nothing.
+                    assert_ne!(row, FORKS_OF, "{what}: not shown");
+                    if matches!(by, Chosen::Letter) {
+                        win.letter(MenuItem::ShowForks.key());
+                        win.frame(Vec::new());
+                    }
+                    held_in(win.repos(), &what, Expect::Free, before);
+                    assert!(win.repos().mode == Mode::Menu && win.menu.is_some() && win.repos().forks.is_none(), "{what}: the menu closed");
+                    assert_eq!(win.repos().status_stamp(), stamp, "{what}: something was said: {}", win.repos().status);
+                    continue;
+                }
                 let line = win.menu.map(|_| menu_line(win, MenuItem::ShowForks));
                 match by {
                     Chosen::ListKey => win.letter('f'),
                     Chosen::Enter => {
-                        for _ in 0..menu::shown().iter().position(|item| *item == MenuItem::ShowForks).unwrap() {
+                        for _ in 0..menu::shown(win.repos()).iter().position(|item| *item == MenuItem::ShowForks).unwrap() {
                             win.key(Key::ArrowDown, None);
                         }
                         assert_eq!(win.repos().menu_highlight(), Some(MenuItem::ShowForks));
@@ -3625,7 +3642,6 @@ pub(crate) mod tests {
                 for _ in 0..3 {
                     win.frame(Vec::new());
                 }
-                let what = format!("Show the forks of {row} by {by:?}");
                 held_in(win.repos(), &what, Expect::Free, before);
                 assert!(!crate::overlay::is_open(&win.ctx), "{what}: an overlay is open");
                 if row == FORKS_OF {

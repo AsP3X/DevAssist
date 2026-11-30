@@ -632,6 +632,8 @@ impl ForksView {
 /// The actions menu: what it is about and which line is highlighted.
 pub struct Menu {
     pub repos: Vec<String>,
+    /// The highlighted line, by its place among the lines listed
+    /// (`Menu::items`).
     pub selected: usize,
     /// The Migrate submenu is open, with this line highlighted.
     pub migrate: Option<usize>,
@@ -647,6 +649,23 @@ impl Menu {
             MenuItem::Forks if self.forks_cloned => "Update the forks",
             item => item.label(self.repos.len() > 1),
         }
+    }
+
+    /// The lines this menu lists, in the order of `MenuItem::ALL`: every
+    /// line, but "Show the forks" only for one repository whose forks are
+    /// cloned.
+    pub fn items(&self) -> Vec<MenuItem> {
+        let show_forks = self.repos.len() == 1 && self.forks_cloned;
+        MenuItem::ALL
+            .into_iter()
+            .filter(|item| *item != MenuItem::ShowForks || show_forks)
+            .collect()
+    }
+
+    /// The listed line whose key is `key`; none for a key of a line this
+    /// menu does not list.
+    pub fn item_by_key(&self, key: char) -> Option<MenuItem> {
+        self.items().into_iter().find(|item| item.key() == key)
     }
 }
 
@@ -2115,14 +2134,14 @@ impl Repos {
     /// The menu's line that is highlighted, while the menu is open.
     pub fn menu_highlight(&self) -> Option<MenuItem> {
         let menu = self.menu.as_ref()?;
-        MenuItem::ALL.get(menu.selected).copied()
+        menu.items().get(menu.selected).copied()
     }
 
-    /// Highlights the menu's line `item`, for a menu that shows only some
-    /// of its lines. Nothing while the menu is closed.
+    /// Highlights the menu's line `item`. Nothing while the menu is
+    /// closed, or for a line it does not list.
     pub fn highlight_menu(&mut self, item: MenuItem) {
         if let Some(menu) = self.menu.as_mut()
-            && let Some(index) = MenuItem::ALL.iter().position(|known| *known == item)
+            && let Some(index) = menu.items().iter().position(|known| *known == item)
         {
             menu.selected = index;
         }
@@ -2505,8 +2524,16 @@ impl Repos {
 
     /// Does what the line says, to the repositories that are ticked or
     /// highlighted. Every line closes the menu, except the one that opens
-    /// a submenu.
+    /// a submenu. A line the open menu does not list (`Menu::items`) does
+    /// nothing: the menu stays open and nothing is said.
     pub fn run_menu(&mut self, item: MenuItem) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| !menu.items().contains(&item))
+        {
+            return;
+        }
         if item == MenuItem::Migrate {
             if let Some(menu) = self.menu.as_mut() {
                 menu.migrate = Some(0);
@@ -7533,11 +7560,81 @@ mod tests {
         );
         app.highlight_menu(MenuItem::Remove);
         assert_eq!(app.menu_highlight(), Some(MenuItem::Remove));
-        assert_eq!(app.menu.as_ref().unwrap().selected, MenuItem::ALL.len() - 1);
+        let listed = app.menu.as_ref().unwrap().items().len();
+        assert_eq!(app.menu.as_ref().unwrap().selected, listed - 1);
         app.highlight_menu(MenuItem::Github);
         assert_eq!(app.menu_highlight(), Some(MenuItem::Github));
         app.close_menu();
         assert!(app.menu_highlight().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_menu_lists_show_the_forks_only_for_one_repository_whose_forks_are_cloned() {
+        let menu = |repos: &[&str], forks_cloned: bool| Menu {
+            repos: repos.iter().map(|name| name.to_string()).collect(),
+            selected: 0,
+            migrate: None,
+            forks_cloned,
+        };
+        let without: Vec<MenuItem> = MenuItem::ALL
+            .into_iter()
+            .filter(|item| *item != MenuItem::ShowForks)
+            .collect();
+        assert_eq!(menu(&["api"], true).items(), MenuItem::ALL, "every line");
+        assert_eq!(menu(&["api"], false).items(), without, "not cloned");
+        assert_eq!(menu(&["api", "web"], true).items(), without, "several");
+        assert_eq!(menu(&["api", "web"], false).items(), without, "several");
+
+        // Opened from the list: a held repository has its forks where the story gave some.
+        let (mut app, root) = held_app("menu-forks-line");
+        app.enter_row();
+        assert_eq!(app.menu.as_ref().unwrap().items(), without);
+        app.close_menu();
+        app.hold_forks("tool", gitops::ForkList::default());
+        app.enter_row();
+        assert_eq!(app.menu.as_ref().unwrap().items(), MenuItem::ALL);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_line_the_menu_does_not_list_is_neither_highlighted_nor_run() {
+        let (mut app, root) = held_app("menu-unlisted");
+        app.enter_row();
+        let items = app.menu.as_ref().unwrap().items();
+        assert!(!items.contains(&MenuItem::ShowForks));
+        // The highlight is a place among the listed lines: Down from the pull
+        // requests is the forks' first listed line, End is Remove.
+        app.highlight_menu(MenuItem::PullRequests);
+        app.highlight_menu(MenuItem::ShowForks);
+        assert_eq!(app.menu_highlight(), Some(MenuItem::PullRequests));
+        app.menu.as_mut().unwrap().selected += 1;
+        assert_eq!(app.menu_highlight(), Some(MenuItem::Forks));
+        app.menu.as_mut().unwrap().selected = items.len() - 1;
+        assert_eq!(app.menu_highlight(), Some(MenuItem::Remove));
+        app.menu.as_mut().unwrap().selected = 0;
+        assert_eq!(app.menu_highlight(), Some(MenuItem::Update));
+        // Its letter is no line's; run anyway, it does nothing.
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.item_by_key('f'), None);
+        assert_eq!(menu.item_by_key('n'), Some(MenuItem::Forks));
+        app.status.clear();
+        app.run_menu(MenuItem::ShowForks);
+        assert!(app.mode == Mode::Menu && app.menu.is_some() && app.forks.is_none());
+        assert_eq!(app.status, "", "no notice");
+
+        // Listed, it is highlighted and runs.
+        app.close_menu();
+        app.hold_forks("tool", gitops::ForkList::default());
+        app.enter_row();
+        app.highlight_menu(MenuItem::ShowForks);
+        assert_eq!(app.menu_highlight(), Some(MenuItem::ShowForks));
+        assert_eq!(
+            app.menu.as_ref().unwrap().item_by_key('f'),
+            Some(MenuItem::ShowForks)
+        );
+        app.run_menu(MenuItem::ShowForks);
+        assert!(app.menu.is_none() && app.forks.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

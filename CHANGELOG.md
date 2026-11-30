@@ -81,6 +81,9 @@ What changed in each version of DevAssist. The format follows
 
 ### Changed
 
+- **Show the forks** is in the row's menu only when the menu is for one
+  repository whose forks are cloned, in the window and the terminal app. Its
+  key `f` does nothing in a menu without it; `f` on the list still says why.
 - A push to another service to a local folder needs the folder's full path,
   and the folder cannot be the repository itself or inside it. This holds in
   the terminal app too.

@@ -1108,9 +1108,10 @@ fn draw_menu(frame: &mut Frame, app: &mut App, screen: Rect) {
             rest => format!("{shown} and {rest} more"),
         }
     };
+    let items = menu.items();
     let rows = match submenu {
         Some(_) => MigrateItem::ALL.len(),
-        None => MenuItem::ALL.len(),
+        None => items.len(),
     } as u16;
     let extra = u16::from(many) * 2;
     let popup = centered(
@@ -1151,7 +1152,7 @@ fn draw_menu(frame: &mut Frame, app: &mut App, screen: Rect) {
                 warn: false,
             })
             .collect(),
-        None => MenuItem::ALL
+        None => items
             .iter()
             .map(|item| menu::Entry {
                 label: menu.label(*item),
@@ -3024,8 +3025,10 @@ mod tests {
                 .iter()
                 .filter(|(_, name)| name.starts_with("menu:"))
                 .count(),
-            MenuItem::ALL.len()
+            MenuItem::ALL.len() - 1,
+            "every line but Show the forks, which are not cloned"
         );
+        assert!(!screen.contains("Show the forks"), "{screen}");
 
         // With the forks cloned, the line that clones them updates them.
         assert!(screen.contains("Clone the forks"), "{screen}");
@@ -3033,6 +3036,7 @@ mod tests {
         let screen = render(&mut app, 120, 30);
         assert!(screen.contains("Update the forks "), "{screen}");
         assert!(!screen.contains("Clone the forks"), "{screen}");
+        assert!(screen.contains("Show the forks"), "{screen}");
         assert!(
             screen.contains("Update the forks of all repositories"),
             "{screen}"

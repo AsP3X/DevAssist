@@ -1620,7 +1620,8 @@ mod tests {
         // The drawing's menu with Migrate open: its line from 616 to 648, the placed menu of two lines at its left. The
         // menu everywhere else as it is drawn: as wide as its longest line needs, Migrate's line where it lays it out.
         let (menu_size, size) = (crate::menu::demo_size(), vec2(SUBMENU_WIDTH, 72.0));
-        let line_of = crate::menu::migrate_line_rect;
+        let demo_lines = crate::menu::demo_lines();
+        let line_of = |pane: Rect| crate::menu::migrate_line_rect(pane, &demo_lines);
         let menu = Rect::from_min_size(pos2(1164.0, 274.0), vec2(256.0, 415.0));
         let placed = submenu_rect(menu, Rect::from_min_size(pos2(1168.0, 616.0), vec2(248.0, 32.0)), size, window());
         assert_eq!(placed, Rect::from_min_max(pos2(892.0, 648.0 - 72.0), pos2(1156.0, 648.0)));

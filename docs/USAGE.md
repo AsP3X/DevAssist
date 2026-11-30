@@ -384,7 +384,7 @@ ticked, update, remove, open and move-to-group act on all of them.
 - Copy the path
 - Auto-pull on or off
 - Fetch the pull requests
-- Show the forks
+- Show the forks, only for one repository whose forks are cloned
 - Clone the forks, or Update the forks once they are cloned
 - Update the forks of all repositories
 - Migrate, which opens a submenu
@@ -701,11 +701,13 @@ menu:
 go to the first and the last line. `Enter` runs the highlighted line, a line's
 key runs that line, and `Esc` or `q` closes the menu. A click on a line runs
 it; a click outside the menu closes it and goes no further. Migrate opens a
-side menu (see below). The second of the forks' lines reads "Update the forks"
+side menu (see below). The line that clones the forks reads "Update the forks"
 once every repository the menu is for has its forks cloned, and "Clone the
-forks" otherwise. A rule sets the forks' three lines apart. "Show the forks"
-does what `f` does on the list (see "The forks" below), and "Update the forks
-of all repositories" does what "Update all forks" in the top row does.
+forks" otherwise. A rule sets the forks' lines apart. "Show the forks" is there
+only when the menu is for one repository whose forks are cloned; elsewhere `f`
+does nothing in the menu. "Show the forks" does what `f` does on the list (see
+"The forks" below), and "Update the forks of all repositories" does what
+"Update all forks" in the top row does.
 
 ### The dialogs
 
