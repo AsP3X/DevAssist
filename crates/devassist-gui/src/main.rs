@@ -24,15 +24,19 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(message) = assets::check() {
-        complain(&format!("DevAssist's built-in files are not usable: {message}"));
-        return ExitCode::FAILURE;
-    }
+    // The built-in files are checked on a thread of their own while the window is made, which takes far longer;
+    // the window asks for the answer before it shows anything. Without a thread they are checked here.
+    let checked = match std::thread::Builder::new().spawn(assets::check) {
+        Ok(thread) => app::Checked::Later(thread),
+        Err(_) => app::Checked::Now(assets::check()),
+    };
+    bench::mark("the arguments are read");
     let settings = app::load_settings(&launch);
+    bench::mark("the settings are read");
     if let Some(warning) = app::settings_warning(&settings) {
         complain(&warning);
     }
-    match app::run(launch, settings) {
+    match app::run(launch, settings, checked) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             // Through the log, which says it with the program's name; a release build on Windows has no console

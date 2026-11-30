@@ -66,12 +66,37 @@ pub fn notice_status(notice: Option<&str>, elapsed: std::time::Duration) -> Opti
     notice.filter(|_| elapsed < NOTICE_TIME).map(|text| Status { text: text.to_owned(), error: true, ..Status::default() })
 }
 
+/// Whether the built-in files are usable ([`assets::check`]): known already, or being found out on a thread.
+pub enum Checked {
+    /// The answer.
+    Now(Result<(), String>),
+    /// The thread that is finding it out.
+    Later(std::thread::JoinHandle<Result<(), String>>),
+}
+
+impl Checked {
+    /// The answer, waited for if it is not there yet; a thread that panicked found nothing out, so the files are
+    /// checked here.
+    fn answer(self) -> Result<(), String> {
+        match self {
+            Checked::Now(answer) => answer,
+            Checked::Later(thread) => thread.join().unwrap_or_else(|_| assets::check()),
+        }
+    }
+}
+
+/// The sentence for built-in files that are not usable, `why` being [`assets::check`]'s message.
+fn unusable(why: &str) -> String {
+    format!("DevAssist's built-in files are not usable: {why}")
+}
+
 /// Opens the window for `launch`, in the look of `settings` (from [`load_settings`]), and runs it until it is
-/// closed.
+/// closed. `checked` is asked once the window is made and before it shows anything: with built-in files that are
+/// not usable no window is shown.
 ///
 /// # Errors
 /// A sentence saying why the window could not be opened.
-pub fn run(launch: Launch, settings: Result<Settings, String>) -> Result<(), String> {
+pub fn run(launch: Launch, settings: Result<Settings, String>, checked: Checked) -> Result<(), String> {
     let mut viewport =
         egui::ViewportBuilder::default().with_title(TITLE).with_app_id(APP_ID).with_inner_size(theme::WINDOW).with_min_inner_size(theme::MIN_WINDOW);
     if cfg!(target_os = "macos") {
@@ -90,8 +115,29 @@ pub fn run(launch: Launch, settings: Result<Settings, String>) -> Result<(), Str
     // The backdrops the window can open on are decoded while the window is made.
     let looks = [launch::look(settings.clone(), &launch, false), launch::look(settings.clone(), &launch, true)];
     let baker = Baker::decoding(&[looks[0].1.as_str(), looks[1].1.as_str()]);
-    eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, &launch, settings, baker)))))
-        .map_err(|e| format!("DevAssist couldn't open its window: {e}"))
+    bench::mark("the backdrops' decoding is started");
+    // What the check said, when it is why no window opened: eframe's own error would wrap the sentence in its words.
+    let failed = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = std::sync::Arc::clone(&failed);
+    let opened = eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| {
+            bench::mark("eframe has made the window and the GPU device");
+            if let Err(why) = checked.answer() {
+                let sentence = unusable(&why);
+                *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sentence.clone());
+                return Err(sentence.into());
+            }
+            bench::mark("the built-in files are checked");
+            Ok(Box::new(App::new(cc, &launch, settings, baker)))
+        }),
+    );
+    let failed = failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    match (failed, opened) {
+        (Some(sentence), _) => Err(sentence),
+        (None, opened) => opened.map_err(|e| format!("DevAssist couldn't open its window: {e}")),
+    }
 }
 
 /// The open window.
@@ -126,6 +172,7 @@ impl App {
     /// The window's state, with the faces installed and the window's GPU lent to the glass.
     fn new(cc: &eframe::CreationContext<'_>, launch: &Launch, settings: Result<Settings, String>, baker: Baker) -> App {
         assets::install_fonts(&cc.egui_ctx);
+        bench::mark("the faces are installed");
         motion::set_on(&cc.egui_ctx, launch.motion());
         // The glass shader runs on the same GPU device the window is drawn with.
         if let Some(state) = &cc.wgpu_render_state {
@@ -133,13 +180,15 @@ impl App {
         }
         let looks = [launch::look(settings.clone(), launch, false), launch::look(settings.clone(), launch, true)];
         let notice = window_warning(&settings);
+        let session = Session::start(settings, launch);
+        bench::mark("the session is started");
         App {
             looks,
             baker,
             visuals: None,
             shot: launch.screenshot.clone().map(screenshot::Job::new),
             start: Instant::now(),
-            session: Session::start(settings, launch),
+            session,
             pages: Pages { sidebar_shown: !launch.sidebar_hidden, ..Pages::default() },
             dialogs: Dialogs::default(),
             notice,
@@ -507,6 +556,23 @@ pub(crate) mod tests {
     use egui::{ResizeDirection as To, pos2};
 
     use super::*;
+
+    #[test]
+    fn the_built_in_files_answer_is_the_same_known_at_once_or_found_out_on_a_thread() {
+        assert_eq!(Checked::Now(Ok(())).answer(), Ok(()));
+        assert_eq!(Checked::Now(Err("no face".to_owned())).answer(), Err("no face".to_owned()));
+        let later = |answer: Result<(), String>| Checked::Later(std::thread::spawn(move || answer));
+        assert_eq!(later(Ok(())).answer(), Ok(()));
+        assert_eq!(later(Err("no face".to_owned())).answer(), Err("no face".to_owned()));
+        assert_eq!(unusable("no face"), "DevAssist's built-in files are not usable: no face");
+    }
+
+    #[test]
+    fn a_check_whose_thread_panicked_is_made_again_and_the_built_in_files_are_usable() {
+        let panicked = Checked::Later(std::thread::spawn(|| panic!("the check's thread fails, as the test asks")));
+        assert_eq!(panicked.answer(), Ok(()));
+        assert_eq!(assets::check(), Ok(()));
+    }
 
     #[test]
     fn a_settings_file_that_could_not_be_read_is_said() {

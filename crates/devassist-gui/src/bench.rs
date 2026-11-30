@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
@@ -28,6 +28,32 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 /// Notes the time the process started, for the frame log's time to the first frame. Called first in `main`.
 pub fn mark_start() {
     let _ = STARTED.set(Instant::now());
+}
+
+/// The points start-up has passed, each with its time: a handful, noted once each.
+static MARKS: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
+
+/// Notes that start-up has reached the point `name`, for the frame log's account of where the time to the first
+/// frame goes. A dozen calls in a start, each a clock read.
+pub fn mark(name: &'static str) {
+    MARKS.lock().unwrap_or_else(PoisonError::into_inner).push((name, Instant::now()));
+}
+
+/// The log's account of start-up: each of `marks` with its time since `started` and since the mark before, in
+/// microseconds.
+#[must_use]
+pub(crate) fn startup_text(started: Instant, marks: &[(&'static str, Instant)]) -> String {
+    let mut out = String::from(
+        "
+start-up	at_us	step_us
+",
+    );
+    let mut before = started;
+    for (name, at) in marks {
+        let _ = writeln!(out, "{name}	{}	{}", micros(at.duration_since(started)), micros(at.duration_since(before)));
+        before = *at;
+    }
+    out
 }
 
 /// Where a step of the script acts.
@@ -393,7 +419,15 @@ impl Log {
         self.done = true;
         let first_frame = STARTED.get().map(|started| first.duration_since(*started) + self.frames[0].update);
         let summary = summary(&self.frames, first_frame);
-        match std::fs::write(&self.path, text(&self.frames, &summary)) {
+        let mut written = text(&self.frames, &summary);
+        if let Some(started) = STARTED.get() {
+            let mut marks = MARKS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            marks.push(("the first frame begins", first));
+            marks.push(("the first frame's update ends", first + self.frames[0].update));
+            marks.sort_by_key(|(_, at)| *at);
+            written.push_str(&startup_text(*started, &marks));
+        }
+        match std::fs::write(&self.path, written) {
             Ok(()) => log::info!("the frame log is written to {}", self.path.display()),
             Err(error) => log::error!("the frame log could not be written to {}: {error}", self.path.display()),
         }
