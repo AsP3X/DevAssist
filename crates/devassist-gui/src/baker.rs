@@ -329,6 +329,43 @@ fn prepare_coarse(wallpaper: &Wallpaper, scene: &Scene, radius: f32) -> (Bitmap,
     }
 }
 
+/// The copies of `wallpaper` that the panes and sheets of the blurs `needs` see, each blur with whether a glass pane
+/// needs its rim too: what [`behind`] prepares for them one by one, prepared at once on threads of their own (each copy
+/// is a blur of the whole window, and none depends on another). For the frame a new wallpaper is made in.
+fn prepare_all(wallpaper: &Wallpaper, scene: &Scene, needs: &[(f32, bool)]) -> HashMap<u32, Prepared> {
+    let mut blurs: Vec<(f32, bool)> = Vec::new();
+    for &(blur, glass) in needs {
+        match blurs.iter_mut().find(|(known, _)| known.to_bits() == blur.to_bits()) {
+            Some((_, rim)) => *rim |= glass,
+            None => blurs.push((blur, glass)),
+        }
+    }
+    // A copy a thread: each body, and each rim a glass pane needs; a body before its rim.
+    let copies: Vec<(f32, bool)> =
+        blurs.iter().flat_map(|&(blur, glass)| std::iter::once((blur, false)).chain(glass.then_some((blur, true)))).collect();
+    let radius = |(blur, rim): (f32, bool)| if rim { blur * RIM_BLUR } else { blur };
+    let made: Vec<(Bitmap, f32)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = copies.iter().map(|&copy| scope.spawn(move || prepare_coarse(wallpaper, scene, radius(copy)))).collect();
+        // A thread that panicked is prepared here instead.
+        threads
+            .into_iter()
+            .zip(&copies)
+            .map(|(thread, &copy)| thread.join().unwrap_or_else(|_| prepare_coarse(wallpaper, scene, radius(copy))))
+            .collect()
+    });
+    let mut prepared: HashMap<u32, Prepared> = HashMap::new();
+    for ((blur, rim), (bitmap, scale)) in copies.into_iter().zip(made) {
+        if rim {
+            if let Some(kept) = prepared.get_mut(&blur.to_bits()) {
+                kept.rim = Some((bitmap, scale));
+            }
+        } else {
+            prepared.insert(blur.to_bits(), Prepared { soft: bitmap, scale, rim: None, encoded: None });
+        }
+    }
+    prepared
+}
+
 /// The wallpaper as panes drawn with `params` at `picture_scale` pixels per point see it, from the ones
 /// `prepared` already, or prepared now and kept.
 fn behind<'a>(prepared: &'a mut HashMap<u32, Prepared>, wallpaper: &Wallpaper, scene: &Scene, params: &Params, picture_scale: f32) -> Behind<'a> {
@@ -636,7 +673,18 @@ impl Baker {
             let Some(wallpaper) = self.photo(key).and_then(|photo| wallpaper_from(photo, scene, limit)) else { return };
             let texture = ctx.load_texture("glass-wallpaper", wallpaper.bitmap.image(), TextureOptions::LINEAR);
             let uv = uv_of(wallpaper.bitmap.w, wallpaper.bitmap.h, scene.size[0] * wallpaper.scale, scene.size[1] * wallpaper.scale);
-            let mut prepared = HashMap::new();
+            // What this frame's sheets and glass panes see, prepared at once.
+            let sheet_needs = Surface::ALL
+                .into_iter()
+                .filter(|surface| !surface.is_glass())
+                .map(|surface| (theme::params(surface, scene.mode, (scene.size[0], scene.size[1])).blur, false));
+            let pane_needs = wants
+                .iter()
+                .filter(|want| want.surface.is_glass())
+                .filter_map(|want| pane_of(scene, want))
+                .map(|pane| (pane.params.blur, pane.params.glass));
+            let needs: Vec<(f32, bool)> = sheet_needs.chain(pane_needs).collect();
+            let mut prepared = prepare_all(&wallpaper, scene, &needs);
             let sheets = Surface::ALL
                 .into_iter()
                 .filter_map(|surface| {
@@ -1305,6 +1353,33 @@ mod tests {
         assert!(early.photos.contains_key("lake") && early.decoding.len() == 1);
         assert!(early.photo("night").is_some() && early.decoding.is_empty());
         assert_eq!(early.photo("night").map(image::RgbaImage::dimensions), decode("night").map(|photo| photo.dimensions()));
+    }
+
+    #[test]
+    fn the_copies_prepared_at_once_are_those_prepared_one_by_one() {
+        for blur in [true, false] {
+            let mut scene = scene(SIZE);
+            scene.blur = blur;
+            let Some(wallpaper) = wallpaper(&scene) else { panic!("no wallpaper") };
+            let wants = shell_wants();
+            let panes: Vec<Pane> = wants.iter().filter_map(|want| pane_of(&scene, want)).collect();
+            let mut needs: Vec<(f32, bool)> = panes.iter().map(|pane| (pane.params.blur, pane.params.glass)).collect();
+            let frosted = theme::params(Surface::Panel, scene.mode, (scene.size[0], scene.size[1]));
+            needs.push((frosted.blur, false));
+            let at_once = prepare_all(&wallpaper, &scene, &needs);
+            let mut one_by_one = HashMap::new();
+            for pane in &panes {
+                behind(&mut one_by_one, &wallpaper, &scene, &pane.params, 1.0);
+            }
+            behind(&mut one_by_one, &wallpaper, &scene, &frosted, 1.0);
+            assert_eq!(at_once.len(), one_by_one.len());
+            for (key, kept) in &one_by_one {
+                let made = &at_once[key];
+                assert_eq!((made.soft.px.clone(), made.scale), (kept.soft.px.clone(), kept.scale), "the body of {key}");
+                let rim = |prepared: &Prepared| prepared.rim.as_ref().map(|(rim, scale)| (rim.px.clone(), *scale));
+                assert_eq!(rim(made), rim(kept), "the rim of {key}");
+            }
+        }
     }
 
     #[test]
