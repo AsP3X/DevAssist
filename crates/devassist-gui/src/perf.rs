@@ -485,19 +485,6 @@ fn perf_bake() {
         let took = frame(&mut window, Vec::new());
         rows.add("the window's first frame (everything baked)", took);
     }
-    // The same with the backdrop's photo decoded before it, as the window has it from `Baker::decoding`; and the
-    // decode alone.
-    for _ in 0..ROUNDS / 4 {
-        let mut window = Running::new(true, true, Session::demo(demo::repos()));
-        window.baker = baker::Baker::decoding(&["lake"]);
-        window.baker.wait_for_photos();
-        window.measure = true;
-        let took = frame(&mut window, Vec::new());
-        rows.add("the window's first frame, its photo decoded before it", took);
-        let start = std::time::Instant::now();
-        std::hint::black_box(baker::decode("lake"));
-        rows.add("decoding the backdrop's photo alone", Took { pass: start.elapsed(), ..Took::default() });
-    }
     let window = Running::new(true, true, Session::demo(demo::repos()));
     let scene = baker::Scene { size: [1440.0, 900.0], pixels_per_point: 1.0, mode: theme::Mode::Light, backdrop: "lake".to_owned(), blur: true };
     for (name, id, surface, w, h) in PANES {
@@ -520,6 +507,19 @@ fn perf_bake() {
                 rows.add(&format!("one pane baked: {name} ({w} x {h} points)"), took);
             }
         }
+    }
+    // The first frame with the backdrop's photo decoded before it, as the window has it from `Baker::decoding`; and the
+    // decode alone.
+    for _ in 0..ROUNDS / 4 {
+        let mut window = Running::new(true, true, Session::demo(demo::repos()));
+        window.baker = baker::Baker::decoding(&["lake"]);
+        window.baker.wait_for_photos();
+        window.measure = true;
+        let took = frame(&mut window, Vec::new());
+        rows.add("the window's first frame, its photo decoded before it", took);
+        let start = std::time::Instant::now();
+        std::hint::black_box(baker::decode("lake"));
+        rows.add("decoding the backdrop's photo alone", Took { pass: start.elapsed(), ..Took::default() });
     }
     rows.print();
 }
