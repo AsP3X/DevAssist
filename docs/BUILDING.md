@@ -56,7 +56,8 @@ frosted instead.
 | `--backdrop KEY` | The backdrop: `lake`, `midday`, `golden`, `dusk`, `night` or `forest` |
 | `--no-blur` | Does not blur the backdrop |
 | `--no-sidebar` | Opens with the sidebar hidden |
-| `--demo` | Shows twelve made-up repositories instead of yours. It reads no folder (a folder typed into a dialog is checked by its text alone), no settings file (so it opens in the default look, unless `--light`, `--dark` or `--backdrop` say otherwise) and asks no network, so it suits screenshots. All work is held (see below). |
+| `--no-motion` | Nothing in the window moves: every change is drawn at its end at once (see "Motion" below) |
+| `--demo` | Shows twelve made-up repositories instead of yours. It reads no folder (a folder typed into a dialog is checked by its text alone), no settings file (so it opens in the default look, unless `--light`, `--dark` or `--backdrop` say otherwise) and asks no network, so it suits screenshots. All work is held, and with `--demo` alone an update and a fetch of forks are played (see below). |
 | `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused) |
 
 At start the window reads `theme`, `backdrop` and `blur` from the settings
@@ -75,6 +76,21 @@ folder or a browser, writes the clipboard, reaches the network or writes
 settings, and the status line says "This is a demo. Nothing is run or
 changed." The core's `testing` feature counts the processes started and the
 side effects made; the tests of the demo use it to prove that none were.
+
+A demo started with `--demo` alone, without `--show` and without
+`--screenshot`, also plays an update and a fetch of forks instead of refusing
+them. `Session::start` gives it a player (`Held::playing`), which tells the
+core that it listens (`Repos::held_player`). What the core would have started
+it hands over instead (`Repos::take_held_wish`, and `Repos::take_held_cancel`
+for a Cancel). `demo_play.rs` turns that into a script of the core's own job
+messages (`Repos::hold_job`, `Repos::hold_forks_job`,
+`Repos::held_job_event`, `Repos::end_held_job`), each step due on a clock the
+session passes in, and changes the made-up rows in memory as each repository is
+done (`demo::updated`, `Repos::hold_forks`). The run's titles and its ending
+sentences are the core's own functions; the script's timing is in `theme.rs`
+(`PLAY_STEP`, `PLAY_BURST`, `PLAY_BURST_FORKS`, `PLAY_SECOND`). Nothing in it
+starts a process, reads a folder or reaches the network. Whether a demo plays
+does not depend on `--no-motion`.
 
 Glass panes and frosted panes are made differently. A glass pane is baked: it
 is drawn once into a picture and kept until something it depends on changes.
@@ -102,6 +118,46 @@ it with `Start-Process -Wait` in PowerShell:
 ```
 Start-Process -Wait target\release\devassist-gui.exe -ArgumentList '--demo','--screenshot','window.png'
 ```
+
+### Motion
+
+Every movement of the window goes through `crates/devassist-gui/src/motion.rs`
+(`flag`, `flag_from`, `value`, `value_from`), which reads one switch,
+`motion::on`. `App::new` sets it from `Launch::motion()`: off with
+`--no-motion` and in every `--screenshot` run. With it off, a movement is at its
+end in its first frame and asks for no frame; with it on it asks for the next
+frame only until it has arrived, so an idle window asks for none. There is no
+setting and the system's "reduce motion" is not read.
+
+The times and sizes are constants in `theme.rs`:
+
+| Constant | What it is |
+|---|---|
+| `MOTION_TINT` | A control's tint following the pointer (hover, chosen, ticked) |
+| `MOTION_PRESS` | A control sinking when pressed and coming back |
+| `MOTION_OPEN`, `OPEN_SCALE` | A menu or dialog fading in and growing from this share of its size |
+| `MOTION_CLOSE` | A menu or dialog fading out |
+| `MOTION_GLIDE`, `GLIDE_REACH` | A mark gliding to another place, and how far from its place a row that glides after a fold starts, at most |
+| `MOTION_ARRIVE`, `ARRIVE_SLIDE` | What a screen or a part brings fading in and sliding this far |
+| `PRESSED_STRENGTH`, `PRESS_SINK` | How much stronger a pressed tint is, and how far the content sinks |
+| `SUBMENU_INTENT`, `SUBMENU_GRACE` | The rest that opens the side menu, and how long it stays open while the pointer goes to it |
+
+The side menu's rest and aim are behaviour, not motion: they work with motion
+off too (`menu::steer`, `overlay::aiming`).
+
+One rule for whoever changes the window: a glass pane's baked rect never
+changes for an animation. It is the final one from the first frame; a menu or a
+dialog that opens is painted from that bake with an opacity and a scale, and
+every hit rect is the final one. Hiding the sidebar, a dialog
+growing or the forks screen replacing the table change their glass in one step,
+and only what is drawn on it fades in or slides. The tests count the bakes with
+motion on and off and require the same number.
+
+In tests motion is off. Every test context is made by `widgets::tests::context()`
+or `widgets::tests::bare()`, which turn it off (a test checks that no other
+`Context::default()` is made), and the drivers' `restart` keeps the switch as
+the test set it. A test of a movement asks for `widgets::tests::moving()`: a
+context with motion on, run frame by frame on a clock the test moves by hand.
 
 ## Checks
 
@@ -234,7 +290,7 @@ The terminal app reaches the core through re-exports, so `crate::atoms::sys`,
 | `repos/state.rs` | The repository overview's state and everything it does |
 | `repos/form.rs` | The settings dialog's form and what it turns into |
 | `repos/gitops.rs` | Everything that runs `git`: status, fetch, update, clone, remove |
-| `repos/forks.rs` | What the overview of forks says: the states, the dates, the counts and the sentence that sums them up |
+| `repos/forks.rs` | What the overview of forks says: the states, the dates, the counts and the sentence that sums them up, and the lines of a fork's menu |
 | `repos/forklines.rs` | The lines a fetch of forks writes about how far it is, and the facts read back out of them |
 | `repos/github.rs` | The GitHub API: listing repositories, the sign-in token |
 | `repos/gitprogress.rs` | Reading git's progress output |
@@ -263,14 +319,16 @@ use. The root package turns it on as a dev-dependency.
 | File | What is in it |
 |---|---|
 | `src/main.rs` | Start-up: the command line, the settings, then the window |
-| `src/launch.rs` | The command line, and the look the window opens in |
+| `src/launch.rs` | The command line, the look the window opens in, and whether things move |
 | `src/theme.rs` | Every colour, radius, size and duration |
+| `src/motion.rs` | How things move: the one switch and the movements that read it |
 | `src/assets.rs` | The built-in fonts, icon font and backdrops |
 | `src/baker.rs` | Makes the glass panes as pictures and keeps them |
 | `src/shell.rs` | The frame: sidebar, panel and status bar. `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed |
 | `src/frost.rs` | Draws a frosted pane from the baker's sheet |
 | `src/session.rs` | What the window has loaded: the repositories, a settings file that could not be read, or the demo's |
 | `src/demo.rs` | The twelve repositories of `--demo` |
+| `src/demo_play.rs` | What the demo plays: an update and a fetch of forks, as scripts of the core's own job messages |
 | `src/repos_view.rs` | What each row of the table says, decided from the core's state |
 | `src/columns.rs` | Where the table's columns sit for a row of any width |
 | `src/table.rs` | Draws the table and says what was clicked |
@@ -278,7 +336,7 @@ use. The root package turns it on as a dev-dependency.
 | `src/repos_screen.rs` | The Repositories screen: its toolbar, its keys and what it shows when there is no table |
 | `src/forks_screen.rs` | The forks of one repository, a screen of the Repositories page that takes the table's place while the core has an overview of forks open: its top row, toolbar, columns, keys and status bar |
 | `src/overlay.rs` | What every menu and dialog shares: the shield, the scrim, the pane's glass, the buttons and how Tab walks them |
-| `src/menu.rs` | The row's menu: its lines, in the core's words and keys, and the side menu of Migrate (its pane is placed by `overlay.rs`) |
+| `src/menu.rs` | The row's menu: its lines, in the core's words and keys, the side menu of Migrate (its pane is placed by `overlay.rs`) and when it opens and closes, and the small menu of a fork |
 | `src/dialogs/mod.rs` | The bridge from the core's mode to the overlay, and the parts the dialogs share |
 | `src/dialogs/progress.rs` | The progress of a run, and the count and pause of a fetch of forks |
 | `src/dialogs/remove.rs` | The question before repositories are forgotten or deleted |

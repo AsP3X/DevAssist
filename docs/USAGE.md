@@ -552,7 +552,8 @@ cargo run -p devassist-gui
 
 It reads the same settings file as the terminal app. `--config PATH` reads
 another one. `--demo` shows twelve made-up repositories instead of yours and
-reads no settings file.
+reads no settings file. `--no-motion` stops everything in the window from
+moving (see "Motion" below).
 
 The window shows the repositories in their groups. Each row has its name,
 branch, changes (`Clean` or `Uncommitted`), pull requests, and how far it is
@@ -606,7 +607,15 @@ A click on a row highlights it, on its box ticks it, on a group's header
 highlights and folds it, and on the box in the head ticks every row shown. A
 row's "…" opens its menu. If the row is not ticked, the menu is for that row
 alone and the other ticks are cleared; if it is ticked, the menu is for every
-ticked row. In the top row, beside the window's own buttons, "Import" opens
+ticked row. A right click on a row does the same as its "…", with the menu's
+corner where the button is let go, and it does not tick the row or press its
+"…". Near the window's edge the menu stands on the other side of the pointer,
+or is moved back inside. While a menu is open, a right click on another row
+moves the menu there, and a right click anywhere else closes it and does
+nothing more. A group's header, the table's head, the empty space under the
+rows and the top row open no menu. A right click in a text field does nothing:
+the field keeps its focus, its caret and its selection as they were. In the
+top row, beside the window's own buttons, "Import" opens
 Import, "Update all" updates every repository, "Update all forks" brings the
 forks of every repository that has them cloned up to date, and "Add
 repository" opens Add; they are there with no repositories too. "Update all
@@ -626,6 +635,34 @@ filter. `Esc` clears the filter. The other keys of the table, such as `r`,
 are typed into the filter, and `F5` does nothing. When a dialog comes up by
 itself while you type in the filter, the filter has the keyboard again once
 the dialog goes.
+
+### Motion
+
+The window's controls move from one look to the next instead of switching:
+
+- A control's tint (hover, chosen, ticked) fades in and out as the pointer
+  comes and goes. A control held down looks a little stronger, and its label
+  sinks by a point until it is let go.
+- The highlight of the table and of the forks, the chosen segment, and the
+  sidebar's mark of the chosen page glide to the new place. After a filter, a
+  sort or a scroll they are at the new place at once.
+- The bars for ahead and behind, and the progress bar, grow or shrink to their
+  new length. A progress bar that starts over goes back at once.
+- The words on the status bar fade into the next ones.
+- A menu or a dialog fades in and settles from a little smaller, and fades out
+  when it closes.
+- What a screen or a part brings fades in and slides a few points into its
+  place: the sidebar when it is shown, the forks screen when it opens and the
+  table when you go back, the folder field's suggestions, the pause line of a
+  fetch of forks, and the rows of a group when it is unfolded. The rows below a
+  fold glide up or down.
+
+The panes of glass do not move: the sidebar hiding, a dialog growing and the
+forks replacing the table change their glass in one step, and only what is on
+them fades in. A click while something moves acts where it will come to rest.
+`--no-motion` draws every change at its end at once. A `--screenshot` run
+never moves. There is no setting for it, and the system's own "reduce motion"
+setting is not read.
 
 ### The menu
 
@@ -883,12 +920,16 @@ address was not kept.
 
 In the row's menu, **Migrate** (`t`) opens a side menu beside it with two
 lines: **Move to another folder…** (`f`) and **Push to another service…**
-(`s`). `Enter`, `→`, `t` or a click on Migrate opens it. In it `↑` `↓` (or
+(`s`). `Enter`, `→`, `t` or a click on Migrate opens it, and so does the pointer
+that moves onto the line and rests there for a moment. In it `↑` `↓` (or
 `k` `j`) move the highlight and stop at the ends. `Enter`, a line's letter or
 a click runs the line. `←`, `Esc` or `q` close it and leave the menu open; a
 second `Esc` closes the menu. While the side menu is open, the menu's own
-letters do nothing, and the pointer moving over another line of the menu
-closes it.
+letters do nothing. It stays open while the pointer goes toward it over the
+other lines of the menu, also on a slanting way, and none of those lines is
+highlighted on the way. It closes when the pointer stops coming nearer for a
+moment, or goes to another line away from it; the line under the pointer is
+then highlighted.
 
 Migrate acts on the ticked rows when the menu was opened on a ticked row, and
 otherwise on that row alone. Move takes all of them. Push takes one.
@@ -935,7 +976,9 @@ out: first Newest commit, then Branches, then Pull requests.
 
 One fork is highlighted, with a tinted row. There are no ticks: the forks are
 only looked at. A click on a row highlights it, and a double click opens its
-folder. Where the panel has no row it says why, in these words:
+folder. A right click on a row, on its cells or its buttons, highlights the fork
+and opens a small menu with its corner at the pointer (see below). Where the
+panel has no row it says why, in these words:
 
 - "Reading the forks…" while the folder is read.
 - "The forks could not be read. r tries again." when it could not, with Git's
@@ -961,6 +1004,16 @@ The keys are the terminal app's, except where it says so:
 | `l` | Show the progress of a run again after it was hidden |
 | `Esc` | Clear the filter when it has text; else go back to the repositories |
 | `Backspace` | Go back to the repositories |
+
+The fork's menu has a line for each button its row has: **Open the folder**,
+for a fork that has a folder, and **Open on GitHub**, for one that is still on
+GitHub. A fork with neither is only highlighted. `↑` `↓` (or `k` `j`), `Home`
+and `End` move the highlight and `Enter` runs the line. `Esc` or `q` close the
+menu, and so does a click outside it. While it is open, a right click on
+another fork's row moves it there, and a right click anywhere else closes it.
+The head, the empty space under the rows, the panel that says why there is no
+fork, the top row and the toolbar open no menu, and a right click presses
+nothing. No key opens it, and the terminal app has no such menu.
 
 `o`, `g`, `u`, `l`, `s` and `c` also take their capital letter. A key that acts
 acts once when it is held down; only the moving keys go on. `q` and `←` do not
@@ -1004,17 +1057,39 @@ themselves.
 
 ### The demo
 
-`--demo` holds all work. Every menu and dialog opens, but nothing is run,
-opened, copied or written, and the status line says "This is a demo. Nothing
-is run or changed." With `--demo --show NAME` the window opens with one of
+`--demo` holds the work that would touch your computer. Every menu and dialog
+opens, but nothing is run, opened, copied or written, and an action that is
+held says "This is a demo. Nothing is run or changed." on the status line.
+Started with `--demo` alone, the demo plays the runs it is asked for, as
+pretend ones (below). With `--demo --show NAME` the window opens with one of
 them already open: `progress`, `remove`, `group`, `menu`, `migrate` (the menu
 with its side menu), `add`, `add-folder` (Add with the folder field's
 suggestions showing), `import`, `move`, `push`, `forks` (the forks of `api`,
 with `bob` highlighted) or `forks-fetching` (those forks with a fetch of them
-held in the progress dialog). The demo reads no folder and runs no Git, so its
+held in the progress dialog). With `--show` or `--screenshot` everything stands
+still and nothing plays. The demo reads no folder and runs no Git, so its
 folders are made up and its move changes nothing. A folder or an address you
 type into one of its dialogs is checked by its text alone: the demo does not
 look whether it is there.
+
+What the demo plays, with the progress dialog as a real run has it:
+
+- **Update** of the chosen repositories, and **Update all**. Each repository
+  takes a couple of seconds. With three or more repositories, one of them
+  fails with a made-up local reason (changes that a merge would overwrite), so
+  the failed state can be seen.
+- **Fetch the forks** on the forks screen, the menu's line that clones or
+  updates the forks, and **Update all forks**. The forks of `api` are counted
+  to 38 and the fetch pauses once, with its countdown, and goes on. Another
+  repository gets six made-up forks, with no pause, and can then show them.
+- Each repository's counts change as its part of the run is done, so the table
+  follows the run. Cancel stops it, and the rows that were done stay as they
+  are. Hide and `l` work as on a real run. A run asked for while another plays
+  waits its turn, as on a real run.
+
+Nothing is run, read or written while it plays, and no network is reached.
+Every other action still says "This is a demo. Nothing is run or changed.":
+cloning from Add, Import, Move, Push, Remove and the rest.
 
 ## Docker
 

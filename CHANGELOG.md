@@ -43,6 +43,35 @@ What changed in each version of DevAssist. The format follows
   the forks ("24 of 38 forks, 8 at a time") and says why it pauses and for how
   long. **Update all forks** in the top row does the same as the last line.
 - `devassist-gui --demo --show` also opens `forks` and `forks-fetching`.
+- **The window's controls move.** A control's tint, a pressed control, the
+  highlight of the table and of the forks, the chosen segment and the
+  sidebar's chosen page, the ahead and behind bars, the progress bar and the
+  status notice change smoothly instead of at once. Menus and dialogs fade in
+  and settle, and fade out. What a screen or a part brings fades in and slides
+  into place: the sidebar, the forks screen and the table, a folder field's
+  suggestions, a fetch's pause line and the rows of an unfolded group, and the
+  rows below a fold glide. The glass panes themselves never move.
+  `--no-motion` draws every change at its end at once; a `--screenshot` run
+  never moves. There is no setting for it, and the system's "reduce motion"
+  setting is not read.
+- **A right click on a repository's row opens its menu.** It stands with its
+  corner at the pointer and does what the row's "…" does, with the same rule
+  for ticked rows. With a menu open, a right click on another row moves it
+  there and one anywhere else closes it. A group's header, the table's head and
+  the empty space open none.
+- **A right click on a fork opens a small menu** with **Open the folder** (for
+  a fork that has a folder) and **Open on GitHub** (for one still on GitHub).
+  No key opens it, and the terminal app has none.
+- **Migrate's side menu opens when the pointer rests on its line**, as well as
+  on a click, `Enter` or `→`.
+- **The demo plays an update and a fetch of forks.** `devassist-gui --demo`
+  plays **Update**, **Update all**, **Fetch the forks**, the menu's lines that
+  clone or update forks and **Update all forks** as pretend runs: the progress
+  dialog moves, one repository of an update of three or more fails with a
+  made-up reason, the fetch of the forks of `api` pauses once and goes on, and
+  each row's counts change as it is done. Cancel, Hide and a queued second run
+  work as on a real run. Nothing is run, read or written, and no network is
+  reached. With `--show` or `--screenshot` nothing plays.
 
 ### Changed
 
@@ -94,6 +123,16 @@ What changed in each version of DevAssist. The format follows
 - The window's fetch dialog keeps the last count of a fetch of forks once it
   has ended, also when the dialog was hidden while it ran: shown again, it no
   longer loses the count or shows an old one.
+- A right click in a text field of the window does nothing: the field keeps its
+  focus, its caret and its selection. Before, it took the focus and moved the
+  caret.
+- While Migrate's side menu is open, the pointer moving to it over the other
+  lines of the menu no longer closes it, and none of those lines is
+  highlighted on the way. It closes when the pointer stops coming nearer for a
+  moment or goes to another line away from it.
+- The demo no longer refuses an update or a fetch of forks: it plays them (see
+  Added). Everything else in it still says "This is a demo. Nothing is run or
+  changed."
 
 ## [0.7.0] - 2026-11-26
 
