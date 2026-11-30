@@ -81,6 +81,11 @@ What changed in each version of DevAssist. The format follows
 
 ### Changed
 
+- The window is faster. A menu or dialog opens without the short stall it
+  had while its glass was made (about a tenth of the time now), the window's
+  first picture comes sooner, and with many repositories (hundreds or
+  thousands) the list no longer slows every frame down: a frame of 2,000
+  repositories takes about a millisecond of work instead of about fifty.
 - **Show the forks** is in the row's menu only when the menu is for one
   repository whose forks are cloned, in the window and the terminal app. Its
   key `f` does nothing in a menu without it; `f` on the list still says why.

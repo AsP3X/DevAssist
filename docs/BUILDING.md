@@ -235,6 +235,50 @@ The glass has tests of its own:
   cargo test -p devassist-gui --release -- --ignored --nocapture measure_a_glass_bake
   ```
 
+## Measuring the window
+
+Two tools measure how long the window takes to draw a frame. Neither runs in
+CI.
+
+The headless benchmark is a set of ignored tests named `perf_…` in
+`crates/devassist-gui/src/perf.rs`. They draw the window's pages and dialogs
+as the app does, with motion on and on a clock moved by hand, through scenarios
+such as the table at rest, hovered, scrolled, sorted, folded and filtered, a
+menu or a dialog opening and closing, the swap to the forks and back, and a
+played update, each with the demo's 12 repositories and with 200 and 2,000
+made-up ones. Each scenario prints a row: how many frames, and the median,
+95th percentile and worst of their CPU work in microseconds (the session's
+tick, the egui pass with any bake, and the tessellation), and the bakes apart.
+`perf_bake` times the window's first frame and one pane's bake by size,
+`perf_parts` the table's list alone, and `perf_stores` prints what the window
+keeps as it is used. Run them in release, one at a time:
+
+```
+cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1
+```
+
+They install a GPU device of their own, so the glass is baked by its shader
+as in the window; without an adapter it is drawn frosted, and the head of
+each table says which.
+
+The frame log measures the real window. `--bench FILE` is a hidden option,
+taken only with `--demo` alone (not with `--show` or `--screenshot`). The demo
+then plays a fixed script of made-up input: the pointer over rows, the row's
+menu by a right click, the Remove dialog, the forks and back, the wheel, a
+filter typed and cleared, and a played update until it ends. It writes a
+summary (median, 95th percentile and worst of each frame's update, of
+eframe's own measure of the whole frame, and of the time between frames;
+frames over 8.3 ms and 16.7 ms; the bakes; the time from the process's start
+to the end of the first frame) and one line a frame to `FILE`, then closes.
+
+```
+cargo build --release -p devassist-gui
+target\release\devassist-gui.exe --demo --bench frames.txt
+```
+
+On Windows a release build has no console; start it with
+`Start-Process -Wait` to wait for it (see "To take a picture" above).
+
 ## Installers
 
 `installer\build.ps1` builds the release executable and both installers into
