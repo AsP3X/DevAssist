@@ -52,6 +52,12 @@ impl Rows {
         }
     }
 
+    /// Adds `took` to the row `name`, or, when it baked glass, to the row of `name`'s frames that bake: a baking frame
+    /// is never mixed into a row of frames that do not bake.
+    fn add_apart(&mut self, name: &str, took: Took) {
+        if took.baked { self.add(&format!("{name}: the frame that bakes"), took) } else { self.add(name, took) }
+    }
+
     /// Prints every row.
     fn print(&self) {
         for (name, frames) in &self.0 {
@@ -153,12 +159,12 @@ fn typed(text: &str) -> Event {
     Event::Text(text.to_owned())
 }
 
-/// A key pressed in one frame and let go in the next, each measured as `name`.
+/// A key pressed in one frame and let go in the next, each measured as `name` (a frame that bakes apart).
 fn tap(window: &mut Running, rows: &mut Rows, name: &str, pressed: Key) {
     let took = frame(window, vec![key(pressed, true, false)]);
-    rows.add(name, took);
+    rows.add_apart(name, took);
     let took = frame(window, vec![key(pressed, false, false)]);
-    rows.add(name, took);
+    rows.add_apart(name, took);
 }
 
 /// The table's room for its lines in `window`.
@@ -272,7 +278,7 @@ fn perf_overlays() {
                 "Add",
                 Box::new(|window: &mut Running, rows: &mut Rows, name: &str| {
                     let took = frame(window, vec![typed("a")]);
-                    rows.add(name, took);
+                    rows.add_apart(name, took);
                 }),
             ),
             (
@@ -280,7 +286,7 @@ fn perf_overlays() {
                 Box::new(|window: &mut Running, rows: &mut Rows, name: &str| {
                     demo::show(window.session.repos_mut().unwrap(), "progress").unwrap();
                     let took = frame(window, Vec::new());
-                    rows.add(name, took);
+                    rows.add_apart(name, took);
                 }),
             ),
         ];
@@ -459,9 +465,14 @@ fn perf_stores() {
     }
 }
 
-/// The sizes of panes whose bake is measured alone: a menu, a small dialog, a large dialog, a toolbar capsule.
-const PANES: [(&str, f32, f32); 4] =
-    [("a menu", 240.0, 330.0), ("a small dialog", 480.0, 260.0), ("a large dialog", 640.0, 560.0), ("a capsule", 120.0, 36.0)];
+/// The panes whose bake is measured alone, each of its own surface and id: a menu, a small dialog, a large dialog, a
+/// toolbar capsule.
+const PANES: [(&str, &str, theme::Surface, f32, f32); 4] = [
+    ("a menu", overlay::MENU, theme::Surface::Menu, 240.0, 330.0),
+    ("a small dialog", overlay::DIALOG, theme::Surface::Dialog, 480.0, 260.0),
+    ("a large dialog", overlay::DIALOG, theme::Surface::Dialog, 640.0, 560.0),
+    ("a capsule", "capsule", theme::Surface::Capsule, 120.0, 36.0),
+];
 
 #[test]
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
@@ -474,15 +485,28 @@ fn perf_bake() {
         let took = frame(&mut window, Vec::new());
         rows.add("the window's first frame (everything baked)", took);
     }
+    // The same with the backdrop's photo decoded before it, as the window has it from `Baker::decoding`; and the
+    // decode alone.
+    for _ in 0..ROUNDS / 4 {
+        let mut window = Running::new(true, true, Session::demo(demo::repos()));
+        window.baker = baker::Baker::decoding(&["lake"]);
+        window.baker.wait_for_photos();
+        window.measure = true;
+        let took = frame(&mut window, Vec::new());
+        rows.add("the window's first frame, its photo decoded before it", took);
+        let start = std::time::Instant::now();
+        std::hint::black_box(baker::decode("lake"));
+        rows.add("decoding the backdrop's photo alone", Took { pass: start.elapsed(), ..Took::default() });
+    }
     let window = Running::new(true, true, Session::demo(demo::repos()));
     let scene = baker::Scene { size: [1440.0, 900.0], pixels_per_point: 1.0, mode: theme::Mode::Light, backdrop: "lake".to_owned(), blur: true };
-    for (name, w, h) in PANES {
+    for (name, id, surface, w, h) in PANES {
         let mut baker = baker::Baker::new();
         let ctx = window.ctx.clone();
         for index in 0..=ROUNDS {
             // Each a pixel further right: a picture of its own, so each frame bakes it.
             let rect = Rect::from_min_size(Pos2::new(300.0 + float(index), 200.0), vec2(w, h));
-            let want = baker::Want { id: overlay::DIALOG, rect, radius: theme::RADIUS_PANE, surface: theme::Surface::Dialog };
+            let want = baker::Want { id, rect, radius: theme::RADIUS_PANE, surface };
             let mut took = Took::default();
             let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
                 let start = std::time::Instant::now();
