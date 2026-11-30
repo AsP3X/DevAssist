@@ -65,10 +65,12 @@ What changed in each version of DevAssist. The format follows
 - **Migrate's side menu opens when the pointer rests on its line**, as well as
   on a click, `Enter` or `→`.
 - **The demo plays an update and a fetch of forks.** `devassist-gui --demo`
-  plays **Update**, **Update all**, **Fetch the forks**, the menu's lines that
-  clone or update forks and **Update all forks** as pretend runs: the progress
-  dialog moves, one repository of an update of three or more fails with a
-  made-up reason, the fetch of the forks of `api` pauses once and goes on, and
+  plays **Update**, **Update all**, **Fetch the forks**, the menu's line that
+  clones or updates the forks (for one repository; with several ticked it says
+  the demo's notice) and **Update all forks** as pretend runs: the progress
+  dialog moves, in an update of three or more repositories of which at least
+  two have something new the second of those fails with a made-up reason, the
+  fetch of the forks of `api` pauses once and goes on, and
   each row's counts change as it is done. Cancel, Hide and a queued second run
   work as on a real run. Nothing is run, read or written, and no network is
   reached. With `--show` or `--screenshot` nothing plays.

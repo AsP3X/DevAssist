@@ -1075,11 +1075,13 @@ look whether it is there.
 What the demo plays, with the progress dialog as a real run has it:
 
 - **Update** of the chosen repositories, and **Update all**. Each repository
-  takes a couple of seconds. With three or more repositories, one of them
-  fails with a made-up local reason (changes that a merge would overwrite), so
-  the failed state can be seen.
+  takes a couple of seconds. In an update of three or more repositories of
+  which at least two have something new, the second of those fails with a
+  made-up local reason (changes that a merge would overwrite), so the failed
+  state can be seen.
 - **Fetch the forks** on the forks screen, the menu's line that clones or
-  updates the forks, and **Update all forks**. The forks of `api` are counted
+  updates the forks (for exactly one repository: with several ticked it says
+  the demo's notice), and **Update all forks**. The forks of `api` are counted
   to 38 and the fetch pauses once, with its countdown, and goes on. Another
   repository gets six made-up forks, with no pause, and can then show them.
 - Each repository's counts change as its part of the run is done, so the table
