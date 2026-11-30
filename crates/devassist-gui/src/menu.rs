@@ -3235,6 +3235,41 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_whose_line_opens_a_dialog_shrinks_after_the_slow_frame_that_bakes_the_dialogs_glass() {
+        use crate::theme::MOTION_CLOSE;
+        let mut window = moving_demo();
+        window.baker = Some(crate::baker::Baker::new());
+        window.frame_at(Vec::new(), Some(0.1));
+        let start = open_moving(&mut window, "homelab", 0.5);
+        window.frame_at(Vec::new(), Some(start + 1.0));
+        let line = rows(&window)[line_of(MenuItem::Group)];
+        click_at_time(&mut window, pos2(line.left() + 20.0, line.center().y), start + 2.0);
+        assert!(window.repos().mode == CoreMode::Group, "the line did not run");
+        // The group dialog's first frame bakes its glass, and the menu's ghost is left behind in it.
+        let bakes = crate::baker::bakes();
+        let born = start + 2.07;
+        window.frame_at(Vec::new(), Some(born));
+        assert!(crate::baker::bakes() > bakes && window.shows(Which::Group), "the dialog's first frame baked no glass");
+        assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [menu_part()]);
+        let first = overlay::ghost_shown(&window.ctx, menu_part()).expect("no ghost of the menu");
+        assert!(window.repaint, "a ghost held by a bake asks for the next frame");
+        // That frame was slow: the ghost's time starts after it, so it is still all there, not gone.
+        let late = born + 5.0;
+        window.frame_at(Vec::new(), Some(late));
+        let held = overlay::ghost_shown(&window.ctx, menu_part()).expect("the slow frame swallowed the menu's close");
+        assert!(
+            (held.opacity - first.opacity).abs() < 1e-3 && (held.scale - first.scale).abs() < 1e-3 && window.ghosted(),
+            "{held:?} after {first:?}"
+        );
+        // Then it shrinks and fades over its own time, and goes.
+        window.frame_at(Vec::new(), Some(late + f64::from(MOTION_CLOSE) * 0.75));
+        let closing = overlay::ghost_shown(&window.ctx, menu_part()).expect("the ghost went before its time");
+        assert!(closing.scale < first.scale && closing.opacity < first.opacity, "{closing:?}");
+        window.frame_at(Vec::new(), Some(late + f64::from(MOTION_CLOSE) + 0.01));
+        assert!(overlay::ghosts(&window.ctx).is_empty() && !window.ghosted());
+    }
+
+    #[test]
     fn a_click_on_a_line_a_third_into_the_fade_runs_that_line_once() {
         let mut window = moving_demo();
         let start = open_moving(&mut window, "homelab", 0.5);

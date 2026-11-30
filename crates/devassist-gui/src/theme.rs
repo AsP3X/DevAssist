@@ -595,9 +595,16 @@ pub const MOTION_GLIDE: f32 = 0.22;
 /// How long a thing that comes into a list or a screen takes to fade in and slide [`ARRIVE_SLIDE`] into its
 /// place, in seconds.
 pub const MOTION_ARRIVE: f32 = 0.20;
-/// How long a page takes to swap with another in its place, in seconds: the old one slides [`PAGE_SLIDE`] away and
-/// fades out (eased in) as the next slides in by as much from the other side and fades in (eased out).
+/// How long a page takes to swap with another in its place, in seconds: the old one slides [`PAGE_SLIDE`] away over
+/// the whole time and fades out over its first [`PAGE_OUT_SHARE`] (both eased in), as the next slides in by as much
+/// from the other side over the whole time and fades in from [`PAGE_IN_FROM`] of it to its end (both eased out).
 pub const MOTION_PAGE: f32 = 0.28;
+/// The share of [`MOTION_PAGE`] over which the page that goes fades out: gone before the page that comes is half
+/// there, so the two never blur into one.
+pub const PAGE_OUT_SHARE: f32 = 0.45;
+/// The share of [`MOTION_PAGE`] at which the page that comes starts to fade in, once the page that goes is mostly
+/// gone.
+pub const PAGE_IN_FROM: f32 = 0.25;
 /// The size, as a share of its own, a menu or a side menu opens from.
 pub const MENU_OPEN_SCALE: f32 = 0.5;
 /// The size, as a share of its own, a dialog opens from.
@@ -606,10 +613,13 @@ pub const DIALOG_OPEN_SCALE: f32 = 0.86;
 pub const MENU_CLOSE_SCALE: f32 = 0.8;
 /// The size, as a share of its own, a dialog shrinks towards as it closes.
 pub const DIALOG_CLOSE_SCALE: f32 = 0.94;
-/// The tension of the spring a menu or dialog opens with (`motion::Ease::Spring`, a back-out curve): its way runs
+/// The tension of the spring a menu or a side menu opens with (`motion::spring`, a back-out curve): its way runs
 /// past its end by `4c³ / (27 (c + 1)²)` of the way, about 4% at 1.04, and settles exactly on it. A menu, which grows
 /// half its size, so peaks at a scale of about 1.02.
 pub const OPEN_OVERSHOOT: f32 = 1.04;
+/// The tension of the spring a dialog opens with (`motion::spring`): its way runs past its end by about 14% at 2.1,
+/// so a dialog, which grows only from [`DIALOG_OPEN_SCALE`], peaks at a scale of about 1.02, as a menu does.
+pub const DIALOG_OVERSHOOT: f32 = 2.1;
 /// The share of [`MOTION_OPEN`] over which a menu or dialog fades in (eased out): it is solid while it still grows.
 pub const OPEN_FADE_SHARE: f32 = 0.5;
 /// How far a thing that arrives slides into its place, in points.

@@ -595,11 +595,13 @@ mod tests {
         assert_eq!(edge_at(window, pos2(-5.0, 400.0)), None);
     }
 
-    /// The window's pages as the app runs them, their glass baked by a baker of their own, on a clock the test moves.
+    /// The window's pages and its dialogs as the app runs them, their glass baked by a baker of their own, on a clock
+    /// the test moves.
     struct Running {
         ctx: egui::Context,
         pages: Pages,
         session: Session,
+        dialogs: dialogs::Dialogs,
         baker: Baker,
         time: f64,
         size: egui::Vec2,
@@ -624,6 +626,7 @@ mod tests {
                 ctx,
                 pages: Pages { sidebar_shown: sidebar, ..Pages::default() },
                 session,
+                dialogs: dialogs::Dialogs::default(),
                 baker: Baker::new(),
                 time: 10.0,
                 size: egui::vec2(1440.0, 900.0),
@@ -640,15 +643,21 @@ mod tests {
             self.time += after;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
-            let (pages, session, baker, size, time) = (&mut self.pages, &mut self.session, &mut self.baker, self.size, self.time);
+            let (pages, session, dialogs, baker) = (&mut self.pages, &mut self.session, &mut self.dialogs, &mut self.baker);
+            let (size, time) = (self.size, self.time);
             let mut wanted = Vec::new();
             let output = self.ctx.clone().run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
-                let wants = planned.wants();
+                let dialog = dialogs::before(&ctx, session.repos(), pages.menu_anchor(), dialogs);
+                let mut wants = planned.wants();
+                for want in dialog.iter().flat_map(dialogs::Plan::wants) {
+                    wants.add(want);
+                }
                 let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
-                for drawn in baker.frame(&ctx, &scene, wants.as_slice(), std::time::Duration::from_secs_f64(time)) {
+                let drawn = baker.frame(&ctx, &scene, wants.as_slice(), std::time::Duration::from_secs_f64(time));
+                for drawn in drawn.iter().filter(|drawn| !overlay::is_overlay_pane(drawn.id)) {
                     let mut mesh = Mesh::with_texture(drawn.texture);
                     mesh.add_rect_with_uv(drawn.rect, drawn.uv, Color32::WHITE);
                     painter.add(mesh);
@@ -657,6 +666,7 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
                     .show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), Mode::Light, None));
+                dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, Mode::Light, dialogs);
                 wanted = wants.as_slice().to_vec();
             });
             self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
@@ -900,6 +910,42 @@ mod tests {
         assert_eq!(moving_forks.1.len(), 2, "the forks' first frame baked no glass, or its time did not wait for it");
         a_swap(still_forks, moving_forks, Way::Deeper, (0, 1));
         a_swap(still_table, moving_table, Way::Back, (1, 0));
+    }
+
+    #[test]
+    fn a_menu_whose_line_opens_the_forks_shrinks_after_the_slow_frame_that_bakes_their_glass() {
+        let menu = dialogs::part_id(dialogs::Which::Menu);
+        let (mut window, _) = at_rest(true, true);
+        let repos = window.session.repos_mut().unwrap();
+        repos.clear_marks();
+        repos.pick(demo::FORKS_OF);
+        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        window.frame(0.01, vec![enter(true)]);
+        window.frame(0.02, vec![enter(false)]);
+        // Its first frame baked its glass; its opening runs from the next.
+        for after in [1.0, 0.5, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        assert!(overlay::shown(&window.ctx, menu).is_some_and(overlay::Shown::whole), "the menu is not open at rest");
+        // Its line "Show the forks", as it runs: the menu closes and the forks open, whose first frame bakes their
+        // toolbar's glass; the menu's ghost is left behind in that frame.
+        let repos = window.session.repos_mut().unwrap();
+        repos.close_menu();
+        repos.open_forks_plain();
+        let bakes = crate::baker::bakes();
+        window.frame(0.01, Vec::new());
+        assert!(crate::baker::bakes() > bakes && window.session.repos().unwrap().forks.is_some(), "the forks' first frame baked no glass");
+        assert_eq!(overlay::ghosts(&window.ctx).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [menu]);
+        let first = overlay::ghost_shown(&window.ctx, menu).expect("no ghost of the menu");
+        // That frame was slow: the ghost's time starts after it, as the swap's does, so it is still all there.
+        window.frame(5.0, Vec::new());
+        let held = overlay::ghost_shown(&window.ctx, menu).expect("the slow frame swallowed the menu's close");
+        assert!((held.opacity - first.opacity).abs() < 1e-3 && (held.scale - first.scale).abs() < 1e-3, "{held:?} after {first:?}");
+        window.frame(f64::from(theme::MOTION_CLOSE) * 0.75, Vec::new());
+        let closing = overlay::ghost_shown(&window.ctx, menu).expect("the ghost went before its time");
+        assert!(closing.scale < first.scale && closing.opacity < first.opacity, "{closing:?}");
+        window.frame(f64::from(theme::MOTION_CLOSE), Vec::new());
+        assert!(overlay::ghosts(&window.ctx).is_empty(), "the ghost outlived its time");
     }
 
     #[test]

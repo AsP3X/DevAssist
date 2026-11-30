@@ -37,14 +37,10 @@ pub enum Ease {
     Out,
     /// Slow at first and speeding into its end (cubic-in): for things that go, which leave with a quick last move.
     In,
-    /// A spring (back-out): fast at first, past its end once by a little ([`OPEN_OVERSHOOT`] sets how far) and back,
-    /// settling exactly on its end: for a menu or a dialog that springs open.
-    Spring,
 }
 
 /// The share of a movement made once `t` of its time has passed (`t` from 0 to 1, clamped), for `ease`: 0 at 0 and
-/// exactly 1 at 1. [`Ease::Linear`], [`Ease::Out`] and [`Ease::In`] never fall in between; [`Ease::Spring`] rises to
-/// one peak above 1 and falls from there to exactly 1.
+/// exactly 1 at 1, never falling in between.
 #[must_use]
 pub fn ease(ease: Ease, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -52,14 +48,20 @@ pub fn ease(ease: Ease, t: f32) -> f32 {
         Ease::Linear => t,
         Ease::Out => 1.0 - (1.0 - t).powi(3),
         Ease::In => t.powi(3),
-        Ease::Spring => {
-            if t >= 1.0 {
-                return 1.0;
-            }
-            let (left, tension) = (t - 1.0, OPEN_OVERSHOOT);
-            1.0 + (tension + 1.0) * left.powi(3) + tension * left.powi(2)
-        }
     }
+}
+
+/// A spring (back-out) of `tension`: the share of a movement made once `t` of its time has passed (`t` from 0 to 1,
+/// clamped), fast at first, past its end once by a little (the more the tension, the further: about 4% at
+/// [`OPEN_OVERSHOOT`]) and back, settling exactly on 1 at 1: for a menu or a dialog that springs open.
+#[must_use]
+pub fn spring(tension: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let left = t - 1.0;
+    1.0 + (tension + 1.0) * left.powi(3) + tension * left.powi(2)
 }
 
 /// The switch as kept in the context's data.
@@ -464,38 +466,39 @@ mod tests {
 
     #[test]
     fn the_spring_starts_at_0_rises_to_one_peak_above_1_and_settles_exactly_on_1() {
-        assert_eq!(ease(Ease::Spring, 0.0).to_bits(), 0.0f32.to_bits());
-        assert_eq!(ease(Ease::Spring, 1.0).to_bits(), 1.0f32.to_bits());
-        assert_eq!(ease(Ease::Spring, 2.0).to_bits(), 1.0f32.to_bits());
-        assert_eq!(ease(Ease::Spring, -1.0).to_bits(), 0.0f32.to_bits());
-        // The peak of a back-out of tension c: 1 + 4c³ / (27 (c + 1)²), at t = 1 - 2c / (3 (c + 1)).
-        let c = OPEN_OVERSHOOT;
-        let (peak, at) = (1.0 + 4.0 * c.powi(3) / (27.0 * (c + 1.0).powi(2)), 1.0 - 2.0 * c / (3.0 * (c + 1.0)));
-        assert!((ease(Ease::Spring, at) - peak).abs() < 1e-5, "{} at {at}, not {peak}", ease(Ease::Spring, at));
-        assert!(peak > 1.03 && peak < 1.05, "the spring runs past its end by {peak}");
-        // Rising until the peak, falling after it to exactly 1, and above 1 only once.
-        let (mut last, mut peaks, mut crossings) = (0.0f32, 0, 0);
-        let mut rising = true;
-        for step in 1..=1000u16 {
-            let t = f32::from(step) / 1000.0;
-            let now = ease(Ease::Spring, t);
-            assert!(now <= peak + 1e-6, "{now} at {t} is past the peak");
-            if t < at - 1e-3 {
-                assert!(now > last, "{now} after {last} at {t}: it falls before its peak");
+        for (c, least, most) in [(OPEN_OVERSHOOT, 1.03, 1.05), (crate::theme::DIALOG_OVERSHOOT, 1.13, 1.15)] {
+            assert_eq!(spring(c, 0.0).to_bits(), 0.0f32.to_bits());
+            assert_eq!(spring(c, 1.0).to_bits(), 1.0f32.to_bits());
+            assert_eq!(spring(c, 2.0).to_bits(), 1.0f32.to_bits());
+            assert_eq!(spring(c, -1.0).to_bits(), 0.0f32.to_bits());
+            // The peak of a back-out of tension c: 1 + 4c³ / (27 (c + 1)²), at t = 1 - 2c / (3 (c + 1)).
+            let (peak, at) = (1.0 + 4.0 * c.powi(3) / (27.0 * (c + 1.0).powi(2)), 1.0 - 2.0 * c / (3.0 * (c + 1.0)));
+            assert!((spring(c, at) - peak).abs() < 1e-5, "{} at {at}, not {peak}", spring(c, at));
+            assert!(peak > least && peak < most, "the spring of {c} runs past its end by {peak}");
+            // Rising until the peak, falling after it to exactly 1, and above 1 only once.
+            let (mut last, mut peaks, mut crossings) = (0.0f32, 0, 0);
+            let mut rising = true;
+            for step in 1..=1000u16 {
+                let t = f32::from(step) / 1000.0;
+                let now = spring(c, t);
+                assert!(now <= peak + 1e-6, "{now} at {t} is past the peak");
+                if t < at - 1e-3 {
+                    assert!(now > last, "{now} after {last} at {t}: it falls before its peak");
+                }
+                if t > at + 1e-3 {
+                    assert!(now <= last, "{now} after {last} at {t}: it rises after its peak");
+                }
+                if rising && now < last {
+                    rising = false;
+                    peaks += 1;
+                }
+                if last < 1.0 && now >= 1.0 {
+                    crossings += 1;
+                }
+                last = now;
             }
-            if t > at + 1e-3 {
-                assert!(now <= last, "{now} after {last} at {t}: it rises after its peak");
-            }
-            if rising && now < last {
-                rising = false;
-                peaks += 1;
-            }
-            if last < 1.0 && now >= 1.0 {
-                crossings += 1;
-            }
-            last = now;
+            assert_eq!((peaks, crossings), (1, 1), "{c}");
         }
-        assert_eq!((peaks, crossings), (1, 1));
     }
 
     #[test]

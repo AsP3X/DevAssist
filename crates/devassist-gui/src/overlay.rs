@@ -54,8 +54,8 @@ use egui::{
 use crate::baker::{self, Drawn, Want};
 use crate::motion::{self, Ease, ease};
 use crate::theme::{
-    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_CLOSE_SCALE, DIALOG_MARGIN, DIALOG_OPEN_SCALE, DIALOG_RADIUS, MENU_CLOSE_SCALE, MENU_GAP, MENU_OPEN_SCALE,
-    MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_FADE_SHARE, Palette, SUBMENU_GAP, Surface,
+    BUTTON_GAP, BUTTON_HEIGHT, DIALOG_CLOSE_SCALE, DIALOG_MARGIN, DIALOG_OVERSHOOT, DIALOG_OPEN_SCALE, DIALOG_RADIUS, MENU_CLOSE_SCALE, MENU_GAP, MENU_OPEN_SCALE,
+    MENU_RADIUS, MOTION_CLOSE, MOTION_OPEN, OPEN_FADE_SHARE, OPEN_OVERSHOOT, Palette, SUBMENU_GAP, Surface,
 };
 
 /// The glass pane of a dialog.
@@ -428,6 +428,16 @@ impl Morph {
             Morph::Dialog => DIALOG_CLOSE_SCALE,
         }
     }
+
+    /// The tension of the spring it opens with ([`motion::spring`]): each kind's own, so that a dialog, which grows
+    /// less of its size than a menu, still springs past it by as much.
+    #[must_use]
+    pub fn tension(self) -> f32 {
+        match self {
+            Morph::Menu => OPEN_OVERSHOOT,
+            Morph::Dialog => DIALOG_OVERSHOOT,
+        }
+    }
 }
 
 /// How a part of the overlay is drawn in a frame: how opaque its pane is (0 to 1), how opaque what it paints over its
@@ -448,7 +458,7 @@ pub struct Shown {
 
 impl Shown {
     /// A part `t` of [`MOTION_OPEN`] into its opening (0 to 1, clamped), morphing as `morph`, about `anchor`: grown
-    /// from its opening scale by the spring ([`Ease::Spring`]), its pane faded in over the first [`OPEN_FADE_SHARE`]
+    /// from its opening scale by its spring ([`Morph::tension`]), its pane faded in over the first [`OPEN_FADE_SHARE`]
     /// of the time (eased out), a menu's lines over the whole time (eased out), a dialog's with its pane. Exactly
     /// whole at 1.
     #[must_use]
@@ -460,7 +470,7 @@ impl Shown {
             Morph::Menu => ease(Ease::Out, t),
             Morph::Dialog => opacity,
         };
-        Shown { opacity, content, scale: start + (1.0 - start) * ease(Ease::Spring, t), anchor }
+        Shown { opacity, content, scale: start + (1.0 - start) * motion::spring(morph.tension(), t), anchor }
     }
 
     /// A part last shown as `self`, `t` of [`MOTION_CLOSE`] into its close (0 to 1, clamped), morphing as `morph`:
@@ -565,8 +575,8 @@ struct Fades {
     panes: Vec<std::ops::Range<usize>>,
     /// The pass of `regions` and `panes`.
     pass: u64,
-    /// The opening whose time runs for each part (its flag's id), and the last pass it was drawn in: a part not here
-    /// for its opening has not started its time yet ([`part`]).
+    /// The opening of each part (its flag's id), and the last pass it was drawn in: a part not here for its opening is
+    /// drawn in its first frame ([`part`]), and waits for no bake after it.
     begun: HashMap<Id, (Id, u64)>,
     /// How each part was shown, and in which pass.
     shown: HashMap<Id, (u64, Shown)>,
@@ -671,17 +681,17 @@ pub fn part<R>(ui: &mut Ui, part: Part, contents: impl FnOnce(&mut Ui) -> R) -> 
 /// How far into its opening (0 to 1 of [`MOTION_OPEN`]) the part `id`, opened in the pass `since`, is in this pass.
 /// Its time starts in the first frame it is drawn in; when that frame baked glass (a slow frame: the bake blocks), it
 /// is drawn at its start in it and its time starts in the next frame, which is asked for, so a long first frame costs
-/// the opening nothing. With motion off it is open at once.
+/// the opening nothing. It waits for that one frame at most: its time runs from the next even when that one bakes
+/// too. With motion off it is open at once.
 fn opening_time(ctx: &Context, id: Id, since: u64) -> f32 {
     let now = ctx.cumulative_pass_nr();
     let key = id.with(("open", since));
     let store = fades(ctx);
-    let begun = store.lock().begun.get(&id).is_some_and(|(known, _)| *known == key);
+    let begun = store.lock().begun.insert(id, (key, now)).is_some_and(|(known, _)| known == key);
     if !begun && motion::on(ctx) && baker::baked_now(ctx) {
         ctx.request_repaint();
         return 0.0;
     }
-    store.lock().begun.insert(id, (key, now));
     motion::flag_from(ctx, key, true, false, MOTION_OPEN, Ease::Linear)
 }
 
@@ -739,8 +749,8 @@ fn finish(ctx: &Context) {
 /// the [`ghost_layer`], shrinking about its anchor and fading out over [`MOTION_CLOSE`] from how it was last shown
 /// ([`Shown::closing`]); under them the scrim of a dialog that went, fading out (eased out) from how it was painted
 /// last, while no dialog shows its own (a dialog that comes takes the scrim over as it stood, see [`part`], so it
-/// never thins between two). A ghost whose time is over is dropped and asks for no frame more. With motion off there
-/// are no ghosts.
+/// never thins between two). A ghost's time starts in the pass it is left in, or in the next when that pass baked
+/// glass. A ghost whose time is over is dropped and asks for no frame more. With motion off there are no ghosts.
 pub fn fade_out(ctx: &Context) {
     let now = ctx.cumulative_pass_nr();
     let moving = motion::on(ctx);
@@ -767,9 +777,18 @@ pub fn fade_out(ctx: &Context) {
     let live_scrim = fades.scrim.is_some_and(|(pass, _)| pass == now);
     // The baker drops its pictures with a new theme or backdrop: a ghost's glass whose texture went is not painted.
     let textures = ctx.tex_manager();
+    // A ghost left behind in a pass that baked glass (a slow frame: what replaced it, or the page that came, was baked)
+    // is painted as it was and its time starts in the next pass, which is asked for: the slow frame costs its close
+    // nothing. Only in the pass it was left in, so it waits one frame at most.
+    let held = baker::baked_now(ctx);
     let (mut paint, mut left, mut scrim) = (Vec::new(), Vec::new(), None::<(Scrim, f32)>);
     for ghost in &mut fades.ghosts {
-        let t = motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), true, false, MOTION_CLOSE, Ease::Linear);
+        let t = if held && ghost.since == now {
+            ctx.request_repaint();
+            0.0
+        } else {
+            motion::flag_from(ctx, ghost.id.with(("ghost", ghost.since)), true, false, MOTION_CLOSE, Ease::Linear)
+        };
         if t >= 1.0 {
             continue;
         }
@@ -1319,7 +1338,7 @@ mod tests {
 
     /// The point in its opening (0 to 1) where a part's spring peaks, and the scale it peaks at, for `morph`.
     fn peak(morph: Morph) -> (f32, f32) {
-        let c = theme::OPEN_OVERSHOOT;
+        let c = morph.tension();
         let at = 1.0 - 2.0 * c / (3.0 * (c + 1.0));
         (at, morph.open_scale() + (1.0 - morph.open_scale()) * (1.0 + 4.0 * c.powi(3) / (27.0 * (c + 1.0).powi(2))))
     }
@@ -1327,8 +1346,9 @@ mod tests {
     #[test]
     fn a_part_springs_from_its_opening_scale_past_its_size_to_exactly_whole_and_is_solid_halfway() {
         let at = pos2(10.0, 20.0);
-        for (morph, start, top) in [(Morph::Menu, theme::MENU_OPEN_SCALE, 1.02), (Morph::Dialog, theme::DIALOG_OPEN_SCALE, 1.005)] {
+        for (morph, start, tension) in [(Morph::Menu, theme::MENU_OPEN_SCALE, theme::OPEN_OVERSHOOT), (Morph::Dialog, theme::DIALOG_OPEN_SCALE, theme::DIALOG_OVERSHOOT)] {
             assert_eq!(morph.open_scale().to_bits(), start.to_bits());
+            assert_eq!(morph.tension().to_bits(), tension.to_bits());
             // At 0: nothing of it, at its opening scale, about its anchor.
             let first = super::Shown::at(0.0, morph, at);
             assert_eq!(
@@ -1348,11 +1368,11 @@ mod tests {
                 Morph::Menu => assert!(early.content > 0.0 && early.content < early.opacity && solid.content < 1.0, "{early:?} {solid:?}"),
                 Morph::Dialog => assert_eq!(early.content.to_bits(), early.opacity.to_bits()),
             }
-            // At its peak: past its size, about 1.02 for a menu, a little for a dialog, and not whole.
+            // At its peak: past its size, about 1.02 for a menu and for a dialog alike, and not whole.
             let (when, most) = peak(morph);
             let springing = super::Shown::at(when, morph, at);
             assert!((springing.scale - most).abs() < 1e-5 && springing.scale > 1.0 && !springing.whole(), "{morph:?}: {springing:?}");
-            assert!((springing.scale - top).abs() < 0.005, "{morph:?} peaks at {}", springing.scale);
+            assert!((springing.scale - 1.02).abs() < 0.002, "{morph:?} peaks at {}", springing.scale);
             // Never past the peak, rising to it and falling from it.
             let mut last = 0.0;
             for step in 0..=200u8 {
@@ -1370,6 +1390,40 @@ mod tests {
             assert!((transform * at - at).length() < 1e-4);
             assert!((transform * pos2(110.0, 20.0) - pos2(10.0 + 100.0 * early.scale, 20.0)).length() < 1e-3);
         }
+    }
+
+    /// How far into its opening the part `id` is in each of the passes `frames` (egui's clock, and whether the pass
+    /// baked glass), on a context with motion on; the part opened in the first.
+    fn opening_times(frames: &[(f64, bool)]) -> Vec<f32> {
+        let ctx = context();
+        motion::set_on(&ctx, true);
+        let id = Id::new("a part that waits for its glass");
+        let (mut since, mut times) = (None, Vec::new());
+        for (time, bake) in frames {
+            let input = RawInput { screen_rect: Some(window()), time: Some(*time), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                if *bake {
+                    crate::baker::mark_baked(ui.ctx());
+                }
+                let opened = *since.get_or_insert(ui.ctx().cumulative_pass_nr());
+                times.push(opening_time(ui.ctx(), id, opened));
+            })
+            .drop_without_applying_deltas();
+        }
+        times
+    }
+
+    #[test]
+    fn a_part_waits_for_the_glass_of_its_first_frame_and_one_frame_at_most() {
+        let half = f64::from(MOTION_OPEN) / 2.0;
+        // Its first frame baked: drawn at its start, its time starting in the next frame, however long the first took.
+        let times = opening_times(&[(0.0, true), (5.0, false), (5.0 + half, false)]);
+        assert_eq!(times[..2], [0.0, 0.0]);
+        assert!((times[2] - 0.5).abs() < 1e-3, "{times:?}");
+        // Its next frame baked too: it waits no more, its time runs from that frame.
+        let times = opening_times(&[(0.0, true), (5.0, true), (5.0 + half, true), (5.0 + 2.0 * half, false)]);
+        assert_eq!(times[..2], [0.0, 0.0]);
+        assert!((times[2] - 0.5).abs() < 1e-3 && times[3] >= 1.0, "it waited for every frame that baked: {times:?}");
     }
 
     #[test]

@@ -467,6 +467,14 @@ pub fn baked_now(ctx: &Context) -> bool {
     ctx.data(|data| data.get_temp::<u64>(baked_id())) == Some(now)
 }
 
+/// Notes on `ctx` that a baker made a picture in this pass, as [`Baker::frame`] does: for the tests of what waits for
+/// a bake.
+#[cfg(test)]
+pub(crate) fn mark_baked(ctx: &Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(baked_id(), pass));
+}
+
 /// Makes and keeps the window's pictures.
 #[derive(Default)]
 pub struct Baker {
