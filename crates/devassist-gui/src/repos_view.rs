@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use devassist_core::repos::gitops::LocalRepo;
-use devassist_core::repos::state::{Repos, Row, group_key};
+use devassist_core::repos::state::{JobShares, Repos, Row, group_key};
 use devassist_core::sys::paths;
 
 use crate::assets::Icon;
@@ -174,6 +174,8 @@ pub fn lines(repos: &Repos) -> Vec<Line> {
         watched: repos.watched.iter().map(|path| paths::compared(path)).collect(),
         marked: repos.marked.iter().map(String::as_str).collect(),
     };
+    // How far each repository of a running job is, found once for all rows.
+    let shares = repos.job_shares();
     repos
         .rows()
         .into_iter()
@@ -186,7 +188,7 @@ pub fn lines(repos: &Repos) -> Vec<Line> {
                 collapsed,
                 filtered: repos.list_filtering(),
             }),
-            Row::Repo(repo) => Line::Repo(repo_line(repos, repo, &known)),
+            Row::Repo(repo) => Line::Repo(repo_line(repos, repo, (&known, &shares))),
         })
         .collect()
 }
@@ -225,8 +227,8 @@ struct Known<'a> {
     marked: HashSet<&'a str>,
 }
 
-/// The line of one repository, `known` the core's watched and ticked ones.
-fn repo_line(repos: &Repos, repo: &LocalRepo, known: &Known<'_>) -> RepoLine {
+/// The line of one repository, `known` the core's watched and ticked ones and `shares` the running job's items.
+fn repo_line(repos: &Repos, repo: &LocalRepo, (known, shares): (&Known<'_>, &JobShares<'_>)) -> RepoLine {
     RepoLine {
         key: repo.folder.clone(),
         name: repo.folder.clone(),
@@ -238,7 +240,7 @@ fn repo_line(repos: &Repos, repo: &LocalRepo, known: &Known<'_>) -> RepoLine {
         branch: repo.branch.clone(),
         changes: changes(repo),
         pulls: pulls(repos, repo),
-        origin: origin(repos, repo),
+        origin: origin(shares, repo),
     }
 }
 
@@ -270,8 +272,8 @@ fn pulls(repos: &Repos, repo: &LocalRepo) -> Pulls {
 }
 
 /// How the repository stands to its remote: busy when a job has it, else what the last check found.
-fn origin(repos: &Repos, repo: &LocalRepo) -> Origin {
-    if let Some((share, text)) = repos.job_share_of(&repo.folder) {
+fn origin(shares: &JobShares<'_>, repo: &LocalRepo) -> Origin {
+    if let Some((share, text)) = shares.get(&repo.folder) {
         return Origin::Busy { share, text };
     }
     if !repo.ready {
@@ -636,5 +638,23 @@ mod tests {
         assert_eq!(by("old-blog").origin, Origin::Failed("Not found on GitHub".to_owned()));
         assert_eq!(by("sandbox").changes, Changes::Uncommitted);
         assert!(by("homelab").watched);
+    }
+
+    #[test]
+    fn a_run_under_way_is_said_on_each_row_as_the_core_says_it_of_that_row() {
+        let mut repos = crate::demo::many(200);
+        crate::demo::show(&mut repos, "progress").unwrap();
+        let mut busy = 0;
+        for line in lines(&repos) {
+            if let Line::Repo(repo) = line {
+                let said = match repo.origin {
+                    Origin::Busy { share, text } => Some((share, text)),
+                    _ => None,
+                };
+                busy += usize::from(said.is_some());
+                assert_eq!(said, repos.job_share_of(&repo.key), "{}", repo.key);
+            }
+        }
+        assert!(busy > 0, "no row is busy");
     }
 }

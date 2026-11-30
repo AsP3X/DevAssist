@@ -631,6 +631,22 @@ impl ForksView {
     }
 }
 
+/// The running job's items by name (`Repos::job_shares`).
+pub struct JobShares<'a>(HashMap<&'a str, &'a crate::task::job::Item>);
+
+impl JobShares<'_> {
+    /// What `Repos::job_share_of` says of `folder`.
+    pub fn get(&self, folder: &str) -> Option<(f32, String)> {
+        self.0.get(folder).map(|item| item_share(item))
+    }
+}
+
+/// How far a job's item is, from 0 to 1, and its state in a few words.
+fn item_share(item: &crate::task::job::Item) -> (f32, String) {
+    let share = item.bar_fill().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+    (share, item.short_state())
+}
+
 /// The actions menu: what it is about and which line is highlighted.
 pub struct Menu {
     pub repos: Vec<String>,
@@ -4010,8 +4026,20 @@ impl Repos {
     pub fn job_share_of(&self, folder: &str) -> Option<(f32, String)> {
         let job = self.job.as_ref().filter(|job| job.running())?;
         let item = job.items.iter().find(|item| item.name == folder)?;
-        let share = item.bar_fill().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
-        Some((share, item.short_state()))
+        Some(item_share(item))
+    }
+
+    /// `job_share_of` for every repository at once: the running job's
+    /// items by name, found once, for a caller that asks it of many rows.
+    pub fn job_shares(&self) -> JobShares<'_> {
+        let mut items = HashMap::new();
+        if let Some(job) = self.job.as_ref().filter(|job| job.running()) {
+            // The first item of a name, as `job_share_of` finds it.
+            for item in &job.items {
+                items.entry(item.name.as_str()).or_insert(item);
+            }
+        }
+        JobShares(items)
     }
 
     fn watch_every(&self) -> Duration {
