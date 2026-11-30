@@ -596,15 +596,18 @@ pub const MOTION_GLIDE: f32 = 0.22;
 /// place, in seconds.
 pub const MOTION_ARRIVE: f32 = 0.20;
 /// How long a page takes to swap with another in its place, in seconds: the old one slides [`PAGE_SLIDE`] away over
-/// the whole time and fades out over its first [`PAGE_OUT_SHARE`] (both eased in), as the next slides in by as much
-/// from the other side over the whole time and fades in from [`PAGE_IN_FROM`] of it to its end (both eased out).
+/// the whole time (eased out) and fades out linearly over its first [`PAGE_OUT_SHARE`], as the next slides in by as
+/// much from the other side over the whole time (eased out) and fades in linearly from [`PAGE_IN_FROM`] to
+/// [`PAGE_IN_UNTIL`] of it.
 pub const MOTION_PAGE: f32 = 0.28;
 /// The share of [`MOTION_PAGE`] over which the page that goes fades out: gone before the page that comes is half
 /// there, so the two never blur into one.
 pub const PAGE_OUT_SHARE: f32 = 0.45;
 /// The share of [`MOTION_PAGE`] at which the page that comes starts to fade in, once the page that goes is mostly
-/// gone.
-pub const PAGE_IN_FROM: f32 = 0.25;
+/// gone, with most of its slide still to come.
+pub const PAGE_IN_FROM: f32 = 0.15;
+/// The share of [`MOTION_PAGE`] by which the page that comes has faded in whole, while it still slides.
+pub const PAGE_IN_UNTIL: f32 = 0.70;
 /// The size, as a share of its own, a menu or a side menu opens from.
 pub const MENU_OPEN_SCALE: f32 = 0.5;
 /// The size, as a share of its own, a dialog opens from.

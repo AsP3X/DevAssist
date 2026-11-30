@@ -848,8 +848,8 @@ mod tests {
     /// comes (`new`) and of the page that goes (`old`): without motion the new page is whole at its place at once and the
     /// old is gone, no ghost; with motion the new page starts from nothing, [`theme::PAGE_SLIDE`] off its place on the
     /// side `way` comes from, while the ghost of the old is whole where it was; half its time later the new page has
-    /// slid seven eighths of the way in and faded a third of its fade in (both eased out), while the ghost, slid an
-    /// eighth of the way away (eased in), has faded out already; just before the end the ghost is still painted; just
+    /// slid seven eighths of the way in (eased out) and faded seven elevenths in (linearly), while the ghost, slid
+    /// seven eighths of the way away (eased out), has faded out already; just before the end the ghost is still painted; just
     /// past it the ghost is gone and the new page is whole at its place; at rest no frame is asked for. The glass wanted
     /// and the panes painted are the still window's throughout.
     fn a_swap(still: &SwapFrames, moving: &SwapFrames, way: Way, (new, old): (usize, usize)) {
@@ -876,11 +876,11 @@ mod tests {
         }
         let half = &moving[0];
         let (at, colour) = half.0[new].unwrap();
-        assert!(close(at, place + way.from() * 0.125, colour, f32::from(ink.a()) * 19.0 / 27.0), "half: the new page at {at:?} {colour:?}");
+        assert!(close(at, place + way.from() * 0.125, colour, f32::from(ink.a()) * 7.0 / 11.0), "half: the new page at {at:?} {colour:?}");
         let (at, colour) = half.0[old].unwrap();
-        assert!(close(at, was + way.away() * 0.125, colour, 0.0), "half: the ghost at {at:?} {colour:?}");
+        assert!(close(at, was + way.away() * 0.875, colour, 0.0), "half: the ghost at {at:?} {colour:?}");
         let ghost = half.1.expect("no ghost half way");
-        assert!(ghost.opacity.abs() < 1e-3 && (ghost.offset - way.away() * 0.125).length() < 1e-3, "half: {ghost:?}");
+        assert!(ghost.opacity.abs() < 1e-3 && (ghost.offset - way.away() * 0.875).length() < 1e-3, "half: {ghost:?}");
         assert!(moving[1].1.is_some() && moving[1].0[old].is_some(), "the ghost went before its time");
         assert_eq!((moving[2].0[new], moving[2].0[old], moving[2].1), (Some((place, ink)), None, None), "just past its time");
         assert_eq!(moving[4].0, still[4].0, "at rest");

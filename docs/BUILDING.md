@@ -139,8 +139,8 @@ The times and sizes are constants in `theme.rs`:
 | `OPEN_OVERSHOOT`, `DIALOG_OVERSHOOT` | The tension of a menu's and of a dialog's spring (`motion::spring`): both peak at a scale of about 1.02 |
 | `OPEN_FADE_SHARE` | The share of `MOTION_OPEN` after which the pane is solid; a menu's lines take the whole time |
 | `MOTION_CLOSE`, `MENU_CLOSE_SCALE`, `DIALOG_CLOSE_SCALE` | A menu or dialog shrinking towards this share of its size as it fades out |
-| `MOTION_PAGE`, `PAGE_SLIDE` | The forks and the table swapping: each slides this far over the whole time |
-| `PAGE_OUT_SHARE`, `PAGE_IN_FROM` | The share of `MOTION_PAGE` over which the page that goes fades out, and the share from which the page that comes fades in |
+| `MOTION_PAGE`, `PAGE_SLIDE` | The forks and the table swapping: each slides this far over the whole time, eased out |
+| `PAGE_OUT_SHARE`, `PAGE_IN_FROM`, `PAGE_IN_UNTIL` | The share of `MOTION_PAGE` over which the page that goes fades out, and the shares between which the page that comes fades in (both fades linear), so each is seen sliding most of its way |
 | `MOTION_GLIDE`, `GLIDE_REACH` | A mark gliding to another place, and how far from its place a row that glides after a fold starts, at most |
 | `MOTION_ARRIVE`, `ARRIVE_SLIDE` | What a part brings fading in and sliding this far |
 | `PRESSED_STRENGTH`, `PRESS_SINK` | How much stronger a pressed tint is, and how far the content sinks |
