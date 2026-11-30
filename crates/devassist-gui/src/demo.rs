@@ -976,6 +976,9 @@ pub(crate) mod tests {
         press_the_keys_of_the_empty_demo(&mut window, before);
         run_every_line_of_the_menu(&mut window, before);
         run_every_line_of_the_side_menu(&mut window, before);
+        right_click_everything_on_the_table(&mut window, before);
+        close_the_menu_opened_by_a_right_click(&mut window, before);
+        rest_and_aim_toward_the_side_menu(&mut window, before);
         press_every_button_of_the_dialogs(&mut window, before);
         click_everything_in_each_overlay(&mut window, before);
         type_into_every_field(&mut window, before);
@@ -986,12 +989,275 @@ pub(crate) mod tests {
         win.step = 0.02;
         press_every_key_on_the_forks(&mut win, before);
         click_everything_on_the_forks(&mut win, before);
+        right_click_everything_on_the_forks(&mut win, before);
+        run_and_close_the_fork_menu(&mut win, before);
+        press_every_page_of_the_sidebar(&mut win, before);
         type_into_the_forks_filter(&mut win, before);
         walk_the_fetch_dialog_over_the_forks(&mut win, before);
         walk_the_ways_into_the_forks(&mut win, before);
         for back in [Key::Escape, Key::Backspace] {
             through_the_forks_and_back_on_one_window(&mut win, back, before);
         }
+    }
+
+    /// The demo's window with motion on, driven on egui's clock as the test moves it: every press lands at a moment it
+    /// chooses, inside the animations it starts.
+    struct Moving {
+        window: Window,
+        /// egui's clock at the last frame, in seconds.
+        time: f64,
+        before: [usize; 5],
+    }
+
+    impl Moving {
+        /// One frame `after` seconds after the last, with `events`.
+        fn frame(&mut self, after: f64, events: Vec<Event>) {
+            frame_after(&mut self.window, &mut self.time, after, events);
+        }
+
+        /// The pointer onto `at`, the primary button pressed there a hundredth of a second later and let go two later,
+        /// and one frame after it.
+        fn click(&mut self, at: egui::Pos2) {
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(0.01, vec![Event::PointerMoved(at)]);
+            self.frame(0.01, vec![button(true)]);
+            self.frame(0.02, vec![button(false)]);
+            self.frame(0.01, Vec::new());
+        }
+
+        /// As [`Moving::click`], with the secondary button.
+        fn right_click(&mut self, at: egui::Pos2) {
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            self.frame(0.01, vec![Event::PointerMoved(at)]);
+            self.frame(0.01, vec![button(true)]);
+            self.frame(0.02, vec![button(false)]);
+            self.frame(0.01, Vec::new());
+        }
+
+        /// `key` pressed, and let go two hundredths of a second later.
+        fn key(&mut self, key: Key) {
+            self.frame(0.01, vec![key_event(key, Modifiers::NONE, true)]);
+            self.frame(0.02, vec![key_event(key, Modifiers::NONE, false)]);
+        }
+
+        /// The window on a fresh demo, motion still on, and the clock taken from egui's.
+        fn fresh(&mut self) {
+            self.window.restart(crate::session::Session::demo(repos()));
+            self.time = self.window.ctx.input(|input| input.time);
+            self.later();
+        }
+
+        /// A second later, so that no click is part of a double click with the one before, and every animation is at
+        /// its end.
+        fn later(&mut self) {
+            self.frame(1.0, Vec::new());
+            self.frame(0.02, Vec::new());
+        }
+
+        /// How far the overlay's part `which` is open in the last frame, from 0 to 1; 1 when it is not shown.
+        fn opened(&self, which: Which) -> f32 {
+            crate::overlay::shown(&self.window.ctx, crate::dialogs::part_id(which)).map_or(1.0, |shown| shown.opacity)
+        }
+
+        /// Frames a fiftieth of a second apart until the overlay's part `which` is drawn (at most five), then on until
+        /// it is `share` of the way open: the moment a press lands in its opening.
+        fn land_in_the_opening(&mut self, which: Which, share: f32) {
+            for _ in 0..5 {
+                if self.window.shows(which) && self.window.painted {
+                    break;
+                }
+                self.frame(0.02, Vec::new());
+            }
+            assert!(self.window.shows(which), "{which:?} did not open");
+            assert!(self.window.repaint, "{which:?} opening asks for no frame");
+            let opened = self.opened(which);
+            assert!(opened < 1.0, "{which:?} is open already");
+            self.frame(f64::from(crate::theme::MOTION_OPEN * share), Vec::new());
+            let opened = self.opened(which);
+            assert!(opened > 0.0 && opened < 1.0, "{which:?} is not on its way open: {opened}");
+        }
+
+        /// Checks, after the press `what`, what [`held_in`] checks, and that the status line says only the demo's
+        /// words or the held notice.
+        fn held(&self, what: &str, expect: Expect) {
+            still_held(&self.window, what, expect, self.before);
+            says_held_or_nothing(&self.window, what);
+        }
+
+        /// The middle of a point on the row `key`, away from its tick and its "…".
+        fn on_row(&self, key: &str) -> egui::Pos2 {
+            let lines = crate::repos_view::lines(self.window.repos());
+            let dots = table::dots_rect(self.window.layout().panel, &lines, 0.0, key).unwrap();
+            pos(dots.center().x - 400.0, dots.center().y)
+        }
+
+        /// The row's "…" of `key`, where it is.
+        fn dots(&self, key: &str) -> egui::Pos2 {
+            let lines = crate::repos_view::lines(self.window.repos());
+            table::dots_rect(self.window.layout().panel, &lines, 0.0, key).unwrap().center()
+        }
+    }
+
+    /// The top row's "Update all" pressed a third into its hover's tint, its press let go half into the press's own
+    /// fade: refused once; then, while the status line's words cross-fade, `u`: refused once more; then the pointer
+    /// swept to and fro over the rows faster than their tints: nothing changes.
+    fn press_during_the_tints(moving: &mut Moving, update_all: egui::Pos2) {
+        use crate::theme::{MOTION_PRESS, MOTION_TINT};
+        let stamp = moving.window.repos().status_stamp();
+        moving.frame(0.01, vec![Event::PointerMoved(update_all)]);
+        let press = |pressed| Event::PointerButton { pos: update_all, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        moving.frame(f64::from(MOTION_TINT) / 3.0, vec![press(true)]);
+        assert!(moving.window.repaint, "the hover's tint asks for no frame");
+        moving.frame(f64::from(MOTION_PRESS) / 2.0, vec![press(false)]);
+        moving.frame(0.01, Vec::new());
+        moving.held("Update all pressed during its tint", Expect::Held);
+        assert_eq!(moving.window.repos().status_stamp(), stamp + 1, "Update all pressed during its tint was refused other than once");
+        // The status line's words changed: they cross-fade, and `u` lands in the fade.
+        moving.frame(0.01, vec![key_event(Key::U, Modifiers::NONE, true), Event::Text("u".to_owned())]);
+        moving.frame(0.02, vec![key_event(Key::U, Modifiers::NONE, false)]);
+        moving.held("u during the status line's fade", Expect::Held);
+        assert_eq!(moving.window.repos().status_stamp(), stamp + 2, "u during the fade was refused other than once");
+        // To and fro over five rows, a frame a hundredth of a second, each row left before its tint arrives.
+        let was = table_now(&moving.window);
+        let rows: Vec<egui::Pos2> = ["homelab", "notes", "dotfiles", "api", "web"].iter().map(|key| moving.on_row(key)).collect();
+        for round in 0..4 {
+            for at in &rows {
+                moving.frame(0.01, vec![Event::PointerMoved(*at)]);
+            }
+            moving.held(&format!("the pointer swept over the rows, round {round}"), Expect::Free);
+        }
+        assert_eq!(table_now(&moving.window), was, "a sweep of the pointer changed the table");
+    }
+
+    /// The row's menu on api, its Update clicked a third into its opening: refused once, the menu closed; a click at
+    /// once where its "Move to a group" stood, on its ghost: the ghost takes nothing (no dialog opens, no line runs; the
+    /// screen under it takes the click, as it would with no ghost: the controller's ruling of Task 4); the menu again,
+    /// its "Move to a group" a third in: the group dialog opens, once; its Cancel a third into the dialog's opening:
+    /// closed; a click at once where its Move stood, on its ghost: nothing is moved, nothing opens.
+    fn press_while_the_menu_and_a_dialog_open_and_close(moving: &mut Moving) {
+        moving.fresh();
+        let api = moving.dots("api");
+        let line_of =
+            |pane: egui::Rect, item: MenuItem| menu::line_rects(pane)[menu::shown().iter().position(|shown| *shown == item).unwrap()].center();
+        moving.click(api);
+        moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
+        let pane = moving.window.menu_pane().unwrap();
+        let stamp = moving.window.repos().status_stamp();
+        moving.click(line_of(pane, MenuItem::Update));
+        moving.held("the menu's Update a third into its opening", Expect::Held);
+        assert_eq!(moving.window.repos().status_stamp(), stamp + 1, "Update a third into the opening was refused other than once");
+        assert!(!moving.window.open(), "the menu stayed after its Update");
+        moving.click(line_of(pane, MenuItem::Group));
+        assert!(moving.window.ghosted(), "the click did not land during the menu's ghost");
+        moving.frame(0.01, Vec::new());
+        moving.held("a click on the menu's ghost", Expect::Free);
+        assert!(!moving.window.open() && moving.window.repos().mode == Mode::List, "a click on the menu's ghost opened something");
+        assert_eq!(moving.window.repos().status_stamp(), stamp + 1, "a click on the menu's ghost ran a line");
+        // The menu again, on a fresh demo: Move to a group a third in.
+        moving.fresh();
+        moving.click(api);
+        moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
+        let pane = moving.window.menu_pane().unwrap();
+        moving.click(line_of(pane, MenuItem::Group));
+        moving.held("the menu's Move to a group a third into its opening", Expect::Free);
+        moving.land_in_the_opening(Which::Group, 1.0 / 3.0);
+        let groups = moving.window.repos().groups();
+        let buttons = moving.window.buttons();
+        let place = |words: &str| buttons.iter().find(|(_, said)| said == words).map(|(place, _)| place.center()).unwrap();
+        moving.click(place("Cancel"));
+        moving.held("the group dialog's Cancel a third into its opening", Expect::Free);
+        assert!(!moving.window.open(), "Cancel a third into the opening left the group dialog open");
+        moving.click(place("Move"));
+        assert!(moving.window.ghosted(), "the click did not land during the group dialog's ghost");
+        moving.frame(0.01, Vec::new());
+        moving.held("a click on the group dialog's ghost", Expect::Free);
+        assert!(!moving.window.open() && moving.window.repos().groups() == groups, "a click on the group dialog's ghost moved or opened something");
+    }
+
+    /// Fast reversals: the menu on homelab by Enter, Esc a third into its opening, Enter again a third into its ghost,
+    /// Esc again at once; a right click on homelab's row and, a third into that menu's opening, one on notes': the
+    /// menu moves there, then Esc. Nothing is left open, and nothing runs.
+    fn reverse_the_menu_fast(moving: &mut Moving) {
+        use crate::theme::MOTION_CLOSE;
+        moving.fresh();
+        moving.click(moving.on_row("homelab"));
+        moving.later();
+        moving.key(Key::Enter);
+        moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
+        moving.key(Key::Escape);
+        moving.held("Esc a third into the menu's opening", Expect::Free);
+        moving.frame(f64::from(MOTION_CLOSE) / 3.0, Vec::new());
+        assert!(moving.window.ghosted(), "no ghost after the Esc");
+        moving.key(Key::Enter);
+        moving.held("Enter again during the menu's ghost", Expect::Free);
+        moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
+        moving.key(Key::Escape);
+        moving.held("Esc again at once", Expect::Free);
+        moving.later();
+        moving.right_click(moving.on_row("homelab"));
+        moving.land_in_the_opening(Which::Menu, 1.0 / 3.0);
+        let notes = moving.on_row("notes") + egui::vec2(60.0, 0.0);
+        moving.right_click(notes);
+        moving.frame(0.02, Vec::new());
+        moving.frame(0.02, Vec::new());
+        assert!(
+            moving.window.shows(Which::Menu) && moving.window.screen_menu() == Some("notes"),
+            "the right click on notes did not move the menu there"
+        );
+        assert_eq!(moving.window.screen_menu_at(), Some(menu::Anchor::Point(notes)));
+        moving.held("a right click on notes a third into homelab's menu", Expect::Free);
+        moving.key(Key::Escape);
+        moving.held("Esc on notes' menu", Expect::Free);
+    }
+
+    /// The group home folded and unfolded by its keys, and the first of its rows clicked a third into their arrival,
+    /// where it lies once arrived: that row is highlighted.
+    fn press_during_an_arrival(moving: &mut Moving) {
+        use crate::theme::MOTION_ARRIVE;
+        moving.fresh();
+        moving.window.session.repos_mut().unwrap().pick("group::home");
+        moving.frame(0.02, Vec::new());
+        moving.key(Key::ArrowLeft);
+        moving.held("the group home folded", Expect::Free);
+        moving.later();
+        let rows = crate::repos_view::lines(moving.window.repos()).len();
+        moving.key(Key::ArrowRight);
+        let lines = crate::repos_view::lines(moving.window.repos());
+        assert!(lines.len() > rows, "the group home did not unfold");
+        let header = lines.iter().position(|line| matches!(line, crate::repos_view::Line::Group(group) if group.key == "group::home")).unwrap();
+        let first = match &lines[header + 1] {
+            crate::repos_view::Line::Repo(repo) => repo.key.clone(),
+            crate::repos_view::Line::Group(_) => panic!("no row in the group home"),
+        };
+        assert!(moving.window.repaint, "the unfolded rows' arrival asks for no frame");
+        moving.frame(f64::from(MOTION_ARRIVE) / 3.0 - 0.06, Vec::new());
+        moving.click(moving.on_row(&first));
+        moving.held("a click on a row a third into its arrival", Expect::Free);
+        assert_eq!(moving.window.repos().selected.as_deref(), Some(first.as_str()), "the click on the arriving row did not highlight it");
+    }
+
+    #[test]
+    fn a_demo_with_motion_on_runs_nothing_pressed_mid_animation_and_then_asks_for_no_frame() {
+        let _live = crate::session::tests::live_git();
+        let mut window = Window::new(crate::session::Session::demo(repos()));
+        crate::motion::set_on(&window.ctx, true);
+        window.frame_at(Vec::new(), Some(0.0));
+        // The capsule's place, asked of the context before the clock is moved by hand (the probe's pass runs on it).
+        let update_all = capsule_of(&window)[1].center();
+        let mut moving = Moving { window, time: 0.0, before: reached_now() };
+        moving.later();
+        press_during_the_tints(&mut moving, update_all);
+        press_while_the_menu_and_a_dialog_open_and_close(&mut moving);
+        reverse_the_menu_fast(&mut moving);
+        press_during_an_arrival(&mut moving);
+        // Past every animation's time: nothing is left on its way, no ghost, no overlay, and no frame is asked for.
+        moving.frame(1.0, vec![Event::PointerGone]);
+        for _ in 0..3 {
+            moving.frame(0.1, Vec::new());
+        }
+        assert!(!moving.window.ghosted() && !moving.window.open(), "a ghost or an overlay stayed");
+        assert_eq!(moving.window.repaint_delay, std::time::Duration::MAX, "the still window asks for a frame");
+        moving.held("the end of the walk with motion on", Expect::Free);
     }
 
     /// A run a demo plays: its name, what asks for it, and its title and end among [`play_ends`].
@@ -1594,20 +1860,26 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every line of the row's menu, by its letter and by a click, each on a fresh demo.
+    /// Every line of the row's menu, by its letter and by a click, each on a fresh demo, the menu opened by the row's
+    /// "…" and by a right click on its row.
     fn run_every_line_of_the_menu(window: &mut Window, before: [usize; 5]) {
-        // The row's menu, opened by its "…" on the ticked api (so it is for api and web): every line it shows, by
-        // its letter and by a click. A line that asks for work is refused; Move to a group and Remove open their
-        // dialogs, whose buttons come next.
-        for item in menu::shown().iter().copied() {
+        // The row's menu, opened by its "…" on the ticked api, or by a right click on its row (so it is for api and
+        // web): every line it shows, by its letter and by a click. A line that asks for work is refused; Move to a
+        // group and Remove open their dialogs, whose buttons come next.
+        for (item, by_right_click) in menu::shown().iter().copied().flat_map(|item| [(item, false), (item, true)]) {
             for by_click in [false, true] {
                 fresh(window, unchanged);
                 let lines = crate::repos_view::lines(window.repos());
                 let dots = table::dots_rect(window.layout().panel, &lines, 0.0, "api").unwrap();
-                window.click(dots.center());
+                if by_right_click {
+                    window.right_click(pos(dots.center().x - 400.0, dots.center().y));
+                } else {
+                    window.click(dots.center());
+                }
                 window.frame(Vec::new());
                 assert!(window.shows(Which::Menu), "the menu did not open");
-                let what = format!("the menu's {item:?} by {}", if by_click { "a click" } else { "its letter" });
+                let opened = if by_right_click { ", opened by a right click" } else { "" };
+                let what = format!("the menu's {item:?} by {}{opened}", if by_click { "a click" } else { "its letter" });
                 if by_click {
                     let at = menu::line_rects(window.menu_pane().unwrap())[menu::shown().iter().position(|shown| *shown == item).unwrap()];
                     window.click(at.center());
@@ -2093,6 +2365,388 @@ pub(crate) mod tests {
         assert!(!window.open(), "a fresh Esc left the menu open at the end");
         still_held(window, "the menu again", Expect::Free, before);
         says_held_or_nothing(window, "the menu again");
+    }
+
+    /// What the Repositories screen of `window` shows that a press could change, but for the overlay: the highlight,
+    /// the ticks, the lines shown, the sort, the filter, who has the keyboard, the core's line and how often it spoke.
+    fn table_now(window: &Window) -> String {
+        let repos = window.repos();
+        let focused = window.ctx.memory(egui::Memory::focused);
+        format!(
+            "{:?} {:?} {} {} {:?} {focused:?} {:?} {}",
+            repos.selected,
+            repos.marked,
+            crate::repos_view::lines(repos).len(),
+            repos.sort == devassist_core::repos::state::SortMode::Name,
+            repos.list_filter,
+            repos.status,
+            repos.status_stamp()
+        )
+    }
+
+    /// Every control of the toolbar and the top row of the Repositories screen of `window` as its last frame placed
+    /// them, with their words: the filter field, the sort, the selection bar's items, the capsule's and the main button.
+    fn table_controls(window: &Window) -> Vec<(String, egui::Rect)> {
+        let layout = window.layout();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window.size[0], window.size[1]));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut controls = Vec::new();
+        window
+            .ctx
+            .clone()
+            .run_ui(input, |ui| {
+                let plan = repos_screen::plan(ui.painter(), &layout, &window.session).unwrap();
+                controls = repos_screen::control_places(ui.painter(), &plan);
+            })
+            .drop_without_applying_deltas();
+        controls
+    }
+
+    /// Every place of the Repositories screen of `window` (as its last frame drew it) a person can point at, by name:
+    /// across each line of the table in view (its tick, its "…" and seven places along it, a group's header too), every
+    /// text of the head, the room under the last line, the status bar, and every control of the toolbar and the top
+    /// row (the filter field among them).
+    fn table_places(window: &Window) -> Vec<(String, egui::Pos2)> {
+        let layout = window.layout();
+        let lines = crate::repos_view::lines(window.repos());
+        let body = table::body_rect(layout.panel);
+        let tick_x = layout.panel.left() + crate::columns::columns(layout.panel.width()).check.left + 8.0;
+        let (mut places, mut last) = (Vec::new(), body.top());
+        for line in &lines {
+            let key = match line {
+                crate::repos_view::Line::Group(group) => group.key.clone(),
+                crate::repos_view::Line::Repo(repo) => repo.key.clone(),
+            };
+            let dots = table::dots_rect(layout.panel, &lines, 0.0, &key).unwrap();
+            if dots.height() <= 0.0 {
+                continue;
+            }
+            last = last.max(dots.bottom());
+            places.push((format!("the tick of {key}"), pos(tick_x, dots.center().y)));
+            places.push((format!("the \"…\" of {key}"), dots.center()));
+            for eighth in 1..8u8 {
+                places.push((
+                    format!("the line of {key}, {eighth} eighths along"),
+                    pos(body.left() + body.width() * f32::from(eighth) / 8.0, dots.center().y),
+                ));
+            }
+        }
+        let texts_in = |room: egui::Rect| {
+            window.texts.iter().filter(move |(_, rect, _)| room.contains(rect.center())).map(|(words, rect, _)| (words.clone(), rect.center()))
+        };
+        let heads: Vec<(String, egui::Pos2)> = texts_in(table::head_rect(layout.panel)).collect();
+        assert!(heads.iter().any(|(words, _)| words == TABLE_HEAD), "the table's head is not drawn: {heads:?}");
+        places.extend(heads.into_iter().map(|(words, at)| (format!("the head {words}"), at)));
+        if last + 8.0 < body.bottom() {
+            places.push(("the room under the last line".to_owned(), pos(body.center().x, f32::midpoint(last, body.bottom()))));
+        }
+        // The window's shell draws the status bar's words, not this screen: its room is pointed at.
+        places.push(("the status bar".to_owned(), layout.status.center()));
+        places.extend(table_controls(window).into_iter().map(|(words, rect)| (format!("the control {words}"), rect.center())));
+        places
+    }
+
+    /// What the row's "…" of `key` leaves on a fresh demo in `probe`: the highlight, the ticks, what the menu acts on,
+    /// its line, and how often the core spoke.
+    fn as_its_dots_leave(probe: &mut Window, key: &str) -> String {
+        fresh(probe, unchanged);
+        let lines = crate::repos_view::lines(probe.repos());
+        let dots = table::dots_rect(probe.layout().panel, &lines, 0.0, key).unwrap();
+        probe.click(dots.center());
+        probe.frame(Vec::new());
+        assert!(probe.shows(Which::Menu), "the \"…\" of {key} opened no menu");
+        let repos = probe.repos();
+        format!("{:?} {:?} {:?} {:?} {}", repos.selected, repos.marked, repos.chosen(), repos.menu_highlight(), repos.status_stamp())
+    }
+
+    /// A right click on every place of [`table_places`], each on a fresh demo: on a repository's row (its tick and its
+    /// "…" too) it opens that row's menu at the pointer, leaving the highlight and the ticks as the row's "…" does;
+    /// anywhere else it does nothing at all (no tick, no fold, no sort, no keyboard in the filter, nothing pressed).
+    /// Nothing runs, is written or reaches out, and the status line says only the demo's words.
+    fn right_click_everything_on_the_table(window: &mut Window, before: [usize; 5]) {
+        fresh(window, unchanged);
+        let places = table_places(window);
+        let panel = window.layout().panel;
+        let mut probe = Window::new(crate::session::Session::demo(repos()));
+        let mut dotted: HashMap<String, String> = HashMap::new();
+        let mut menus = 0;
+        for (name, at) in &places {
+            fresh(window, unchanged);
+            let was = table_now(window);
+            let row = table::repo_at(panel, &crate::repos_view::lines(window.repos()), 0.0, *at).map(str::to_owned);
+            window.right_click(*at);
+            window.frame(Vec::new());
+            let what = format!("a right click on {name} at {at:?}");
+            still_held(window, &what, Expect::Free, before);
+            says_held_or_nothing(window, &what);
+            let Some(key) = row else {
+                assert!(!window.open(), "{what}: an overlay opened");
+                assert_eq!(table_now(window), was, "{what}: it acted");
+                continue;
+            };
+            menus += 1;
+            assert!(window.shows(Which::Menu), "{what}: no menu");
+            assert_eq!((window.screen_menu(), window.screen_menu_at()), (Some(key.as_str()), Some(menu::Anchor::Point(*at))), "{what}");
+            let wanted = dotted.entry(key.clone()).or_insert_with(|| as_its_dots_leave(&mut probe, &key)).clone();
+            let repos = window.repos();
+            let left = format!("{:?} {:?} {:?} {:?} {}", repos.selected, repos.marked, repos.chosen(), repos.menu_highlight(), repos.status_stamp());
+            assert_eq!(left, wanted, "{what}: not as the row's \"…\" leaves it");
+        }
+        assert!(menus >= 12 * 9, "only {menus} right clicks landed on a repository's row");
+        assert!(places.len() > menus + 20, "only {} places off the rows", places.len() - menus);
+    }
+
+    /// The row's menu opened by a right click on homelab's row, closed by Esc, by a click outside it (on a group's
+    /// header) and by a right click outside it (on the same header), each on a fresh demo: it closes, and nothing under
+    /// it acts (the header is not highlighted, nothing folds).
+    fn close_the_menu_opened_by_a_right_click(window: &mut Window, before: [usize; 5]) {
+        for how in ["Esc", "a click outside", "a right click outside"] {
+            fresh(window, unchanged);
+            let layout = window.layout();
+            let lines = crate::repos_view::lines(window.repos());
+            let row = table::dots_rect(layout.panel, &lines, 0.0, "homelab").unwrap();
+            let header = table::dots_rect(layout.panel, &lines, 0.0, "group::home").unwrap();
+            let (on_row, outside) = (pos(row.center().x - 400.0, row.center().y), pos(header.center().x - 400.0, header.center().y));
+            window.right_click(on_row);
+            window.frame(Vec::new());
+            assert!(window.shows(Which::Menu) && !window.menu_pane().unwrap().contains(outside), "the menu on homelab is not open beside its header");
+            let opened = table_now(window);
+            match how {
+                "Esc" => window.key(Key::Escape),
+                "a click outside" => window.click(outside),
+                _ => window.right_click(outside),
+            }
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            let what = format!("the menu opened by a right click, closed by {how}");
+            assert!(!window.open() && window.repos().mode == Mode::List, "{what}: it stayed open");
+            assert_eq!(table_now(window), opened, "{what}: it acted under the menu");
+            still_held(window, &what, Expect::Free, before);
+            says_held_or_nothing(window, &what);
+        }
+    }
+
+    /// A frame of `window` at egui's clock `*time` moved on by `after` seconds, with `events`.
+    fn frame_after(window: &mut Window, time: &mut f64, after: f64, events: Vec<Event>) {
+        *time += after;
+        window.frame_at(events, Some(*time));
+    }
+
+    /// The row's menu on the ticked api (for api and web), its side menu opened by the pointer resting on Migrate
+    /// (not before its time, at it), then kept open by a straight move toward it across the line above, lighting none
+    /// of them, and its first line (Move) clicked on the way's end: the Move dialog opens. Nothing runs, is written or
+    /// reaches out at any step.
+    fn rest_and_aim_toward_the_side_menu(window: &mut Window, before: [usize; 5]) {
+        use crate::theme::SUBMENU_INTENT;
+        fresh(window, unchanged);
+        let lines = crate::repos_view::lines(window.repos());
+        let dots = table::dots_rect(window.layout().panel, &lines, 0.0, "api").unwrap();
+        window.click(dots.center());
+        window.frame(Vec::new());
+        assert!(window.shows(Which::Menu) && window.repos().migrate_highlight().is_none(), "no menu on api, or its side menu open");
+        let migrate = menu::migrate_line_rect(window.menu_pane().unwrap());
+        let mut time = window.ctx.input(|input| input.time) + 1.0;
+        // Onto Migrate from the line above, then still.
+        frame_after(window, &mut time, 0.0, vec![Event::PointerMoved(migrate.center() - egui::vec2(0.0, migrate.height()))]);
+        frame_after(window, &mut time, 0.02, vec![Event::PointerMoved(migrate.center())]);
+        frame_after(window, &mut time, f64::from(SUBMENU_INTENT) - 0.04, Vec::new());
+        assert_eq!(window.repos().migrate_highlight(), None, "the side menu opened before its rest");
+        still_held(window, "resting on Migrate, not long enough", Expect::Free, before);
+        frame_after(window, &mut time, 0.05, Vec::new());
+        frame_after(window, &mut time, 0.02, Vec::new());
+        assert_eq!(window.repos().migrate_highlight(), Some(MigrateItem::Folder), "a rest on Migrate did not open the side menu");
+        let side = window.submenu_pane().expect("the side menu is not drawn after the rest");
+        still_held(window, "a rest on Migrate", Expect::Free, before);
+        says_held_or_nothing(window, "a rest on Migrate");
+        // A straight move to the side menu's first line, a step every hundredth of a second.
+        let target = menu::side_line_rects(side)[0].center();
+        for step in 1..=16u8 {
+            let at = migrate.center().lerp(target, f32::from(step) / 16.0);
+            frame_after(window, &mut time, 0.01, vec![Event::PointerMoved(at)]);
+            let what = format!("step {step} of the aim at the side menu");
+            assert_eq!(
+                (window.repos().menu_highlight(), window.submenu_pane().is_some()),
+                (Some(MenuItem::Migrate), true),
+                "{what}: the side menu closed or another line lit"
+            );
+            still_held(window, &what, Expect::Free, before);
+        }
+        let button = |pressed| Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame_after(window, &mut time, 0.02, vec![button(true)]);
+        frame_after(window, &mut time, 0.02, vec![button(false)]);
+        frame_after(window, &mut time, 0.02, Vec::new());
+        assert!(window.shows(Which::Folder), "the side menu's Move, reached by the aim, opened no dialog");
+        still_held(window, "the side menu's Move, reached by the aim", Expect::Free, before);
+        says_held_or_nothing(window, "the side menu's Move, reached by the aim");
+    }
+
+    /// A right click at `at` on `win` over four frames, as [`Window::right_click`] gives one, and a frame after it in
+    /// which an overlay it opened is drawn.
+    fn right_click_on(win: &mut Win, at: egui::Pos2) {
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], Vec::new(), Vec::new()] {
+            win.frame(events);
+        }
+    }
+
+    /// The fork whose row in the last frame of `win` holds `at`, with the lines its menu offers.
+    fn fork_row_at(win: &Win, at: egui::Pos2) -> Option<(String, usize)> {
+        let plan = win.plan.as_ref()?;
+        let row = plan.rows.iter().find(|row| win.row(&row.owner).contains(at))?;
+        let fork = win.view().forks.iter().find(|fork| fork.owner == row.owner)?;
+        Some((row.owner.clone(), devassist_core::repos::forks::ForkMenuLine::of(fork).len()))
+    }
+
+    /// Checks that the fork menu of `owner` is open on `win` after the press `what`, drawn, that fork highlighted, and
+    /// that nothing ran, was written or reached out, nor was said.
+    fn fork_menu_open(win: &Win, what: &str, owner: &str, before: [usize; 5]) {
+        let repos = win.repos();
+        assert!(repos.mode == Mode::ForkMenu && repos.fork_menu().is_some_and(|menu| menu.fork == owner), "{what}: no menu for {owner}");
+        assert!(crate::overlay::is_open(&win.ctx) && win.menu.is_some(), "{what}: the fork menu is not drawn");
+        assert_eq!(win.chosen().as_deref(), Some(owner), "{what}: its fork is not highlighted");
+        assert_eq!(repos.fork_notice(), None, "{what}: the core said something");
+        held_in(repos, what, Expect::Free, before);
+        said_in(repos, what, Says::HeldOrNothing);
+    }
+
+    /// A right click on every place of [`forks_presses`] on the forks screen, each on a fresh one: on a fork's row (its
+    /// buttons too) it opens that fork's menu at the pointer, the fork highlighted, and Esc closes it leaving only that
+    /// highlight; a fork whose row offers no button gets no menu, only the highlight; anywhere else (the button back,
+    /// the top row, the toolbar, the head, the status bar, the room under the rows) it does nothing at all.
+    fn right_click_everything_on_the_forks(win: &mut Win, before: [usize; 5]) {
+        fresh_forks(win);
+        let presses = forks_presses(win, true);
+        let mut menus = 0;
+        for (name, at, _, _) in presses {
+            fresh_forks(win);
+            let was = forks_now(win).unwrap();
+            let fork = fork_row_at(win, at);
+            right_click_on(win, at);
+            let what = format!("a right click on {name}");
+            match fork {
+                Some((owner, lines)) if lines > 0 => {
+                    menus += 1;
+                    fork_menu_open(win, &what, &owner, before);
+                    win.key(Key::Escape, None);
+                    win.frame(Vec::new());
+                    forks_left(win, &format!("{what}, then Esc"), &OnForks::Picked(owner), &was, before);
+                }
+                Some((owner, _)) => forks_left(win, &what, &OnForks::Picked(owner), &was, before),
+                None => forks_left(win, &what, &OnForks::Nothing, &was, before),
+            }
+        }
+        assert!(menus >= 12, "only {menus} right clicks opened a fork's menu");
+    }
+
+    /// Every page of the sidebar clicked, double-clicked and right-clicked, each on a fresh demo on the Repositories
+    /// page: a click goes to its page (its item pressed and let go), a right click does nothing at all; nothing runs,
+    /// is written or reaches out, and no overlay opens.
+    fn press_every_page_of_the_sidebar(win: &mut Win, before: [usize; 5]) {
+        use crate::shell::Page;
+        fresh_win(win, unchanged);
+        let rows = crate::shell::page_rows(win.pages_layout().sidebar);
+        assert_eq!(rows.len(), Page::ALL.len(), "the sidebar does not show every page");
+        for (page, rect) in rows {
+            for how in ["a click", "a double click", "a right click"] {
+                fresh_win(win, unchanged);
+                assert_eq!(win.pages.page, Page::Repositories);
+                match how {
+                    "a right click" => right_click_on(win, rect.center()),
+                    "a double click" => {
+                        win.click(rect.center());
+                        win.click(rect.center());
+                    }
+                    _ => win.click(rect.center()),
+                }
+                win.frame(Vec::new());
+                let what = format!("{how} on the sidebar's {}", page.name());
+                held_in(win.repos(), &what, Expect::Free, before);
+                said_in(win.repos(), &what, Says::HeldOrNothing);
+                assert!(!crate::overlay::is_open(&win.ctx), "{what}: an overlay opened");
+                let wanted = if how == "a right click" { Page::Repositories } else { page };
+                assert_eq!(win.pages.page, wanted, "{what}: not on the page it should be");
+            }
+        }
+        // The sidebar's round button and the window's own three (close, maximise, minimise: they ask the window, not
+        // the core; none is drawn on macOS), clicked and right-clicked: the page stays, nothing runs.
+        let layout = win.pages_layout();
+        let caption = |index: f32| {
+            let right = layout.captions.right() - index * crate::theme::CAPTION_BUTTON;
+            pos(right - crate::theme::CAPTION_BUTTON / 2.0, layout.captions.center().y)
+        };
+        let places =
+            [("the sidebar's button", layout.toggle.center()), ("close", caption(0.0)), ("maximise", caption(1.0)), ("minimise", caption(2.0))];
+        for (name, at) in places {
+            for right in [false, true] {
+                fresh_win(win, unchanged);
+                if right {
+                    right_click_on(win, at);
+                } else {
+                    win.click(at);
+                }
+                win.frame(Vec::new());
+                let what = format!("a {}click on {name}", if right { "right " } else { "" });
+                held_in(win.repos(), &what, Expect::Free, before);
+                said_in(win.repos(), &what, Says::HeldOrNothing);
+                assert!(!crate::overlay::is_open(&win.ctx) && win.pages.page == Page::Repositories, "{what}: an overlay opened or the page changed");
+                // Only a click on the sidebar's button hides the sidebar.
+                assert_eq!(win.pages.sidebar_shown, right || name != "the sidebar's button", "{what}: the sidebar");
+            }
+        }
+    }
+
+    /// Opens the fork menu of `owner` by a right click on its row's middle, on `win` as it is.
+    fn open_fork_menu_on(win: &mut Win, owner: &str, before: [usize; 5]) {
+        let at = win.row(owner).center();
+        right_click_on(win, at);
+        fork_menu_open(win, &format!("a right click on the row of {owner}"), owner, before);
+    }
+
+    /// Every line of the fork menu on bob (who has both), clicked, each on a fresh forks screen: the held core refuses
+    /// it, once, bob highlighted, and the menu closes; then a fork menu closed by Esc, by a click outside (on the head)
+    /// and by a right click outside (there too): it closes, and nothing under it acts.
+    fn run_and_close_the_fork_menu(win: &mut Win, before: [usize; 5]) {
+        let lines = devassist_core::repos::forks::ForkMenuLine::ALL.len();
+        for index in 0..lines {
+            fresh_forks(win);
+            let was = forks_now(win).unwrap();
+            open_fork_menu_on(win, FORK_HIGHLIGHTED, before);
+            let rects = menu::fork_line_rects(win.menu.unwrap(), win.repos());
+            assert_eq!(rects.len(), lines, "bob's menu does not offer every line");
+            win.click(rects[index].center());
+            win.frame(Vec::new());
+            forks_left(win, &format!("the fork menu's line {index} on bob"), &OnForks::HeldOn(FORK_HIGHLIGHTED.to_owned()), &was, before);
+        }
+        fresh_forks(win);
+        let owner = win
+            .plan
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row.owner.clone())
+            .find(|owner| owner != FORK_HIGHLIGHTED && fork_row_at(win, win.row(owner).center()).is_some_and(|(_, lines)| lines > 0))
+            .expect("no other fork with a menu");
+        let head = win
+            .texts_in(table::head_rect(win.pages_layout().panel))
+            .into_iter()
+            .find(|(words, _)| words == FORKS_HEAD)
+            .map(|(_, rect)| rect.center())
+            .expect("no head");
+        for how in ["Esc", "a click outside", "a right click outside"] {
+            fresh_forks(win);
+            let was = forks_now(win).unwrap();
+            open_fork_menu_on(win, &owner, before);
+            assert!(!win.menu.unwrap().contains(head), "the fork menu lies over the head");
+            match how {
+                "Esc" => win.key(Key::Escape, None),
+                "a click outside" => win.click(head),
+                _ => right_click_on(win, head),
+            }
+            win.frame(Vec::new());
+            win.frame(Vec::new());
+            forks_left(win, &format!("the fork menu closed by {how}"), &OnForks::Picked(owner.clone()), &was, before);
+        }
     }
 
     fn pos(x: f32, y: f32) -> egui::Pos2 {

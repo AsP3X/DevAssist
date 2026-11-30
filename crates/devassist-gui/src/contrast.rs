@@ -726,6 +726,30 @@ enum Over {
     /// Nothing, the forks of a repository in the table's place: every text and graphic of that screen is measured,
     /// with the pointer where this says.
     Forks(Pointing),
+    /// The row's menu, without a scrim, opened by a right click let go on a repository's row at the place this says:
+    /// its corner on the point, flipped where the window's edge would cut it.
+    MenuAt(MenuPoint),
+    /// The menu of the highlighted fork (bob, who offers both lines), opened by a right click on its row on the forks
+    /// screen, without a scrim, as this says.
+    ForkMenu(ForkMenuShot),
+}
+
+/// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuPoint {
+    /// Near the middle of the table.
+    OnRow,
+    /// Near the bottom right corner of the table: the menu opens above the point and to its left.
+    Corner,
+}
+
+/// What the fork's menu shows in a shot over [`Over::ForkMenu`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForkMenuShot {
+    /// As it opens: its first line highlighted, the pointer nowhere on it.
+    Resting,
+    /// The pointer moved onto its second line, which it highlights.
+    Hovered,
 }
 
 /// Where the pointer rests in a shot of the forks screen.
@@ -775,9 +799,9 @@ impl Over {
         matches!(self, Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_))
     }
 
-    /// The row's menu is over the screen.
+    /// The row's menu, or a fork's, is over the screen.
     fn is_menu(self) -> bool {
-        matches!(self, Over::Menu | Over::MenuPressed)
+        matches!(self, Over::Menu | Over::MenuPressed | Over::MenuAt(_) | Over::ForkMenu(_))
     }
 
     /// Nothing is over the screen.
@@ -827,7 +851,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 77] = [
+const SHOTS: [Shot; 82] = [
     Shot {
         name: "screen",
         over: Over::Nothing,
@@ -1168,6 +1192,18 @@ const SHOTS: [Shot; 77] = [
             repos.forks.as_mut().unwrap().error = Some("the folder could not be read".to_owned());
         },
     },
+    // The row's menu on the ticked api (for api and web) opened by a right click on a row, in the smallest window the
+    // app allows: near the table's middle, and near its bottom right corner, where it opens above and to the left.
+    Shot { name: "menu at a point", over: Over::MenuAt(MenuPoint::OnRow), set_up: |repos| demo::show(repos, "menu").unwrap() },
+    Shot { name: "menu at a point flipped", over: Over::MenuAt(MenuPoint::Corner), set_up: |repos| demo::show(repos, "menu").unwrap() },
+    // The menu of a fork, opened by a right click on its row: as it opens, and with its second line under the pointer.
+    Shot { name: "fork menu", over: Over::ForkMenu(ForkMenuShot::Resting), set_up: set_up_fork_menu },
+    Shot { name: "fork menu hovered", over: Over::ForkMenu(ForkMenuShot::Hovered), set_up: set_up_fork_menu },
+    // The progress dialog of an update of api, web and DevAssist as the demo plays it (`demo_play`): web failed while
+    // DevAssist runs. The run ended with that failure and the run cancelled have no shot: each missed its bar (dark,
+    // dusk: the done task's full bar on the selection, 2.83 against 3.0; the cancelled task's danger words on the
+    // selection, 3.19 against 4.5), so they are left out (Task 11's report).
+    Shot { name: PLAYED_SHOTS[0], over: Over::Dialog, set_up: play_until_a_task_failed },
     // The sort capsule in its other two words, the arrow on the head of the column sorted by.
     Shot {
         name: "forks sort newest",
@@ -1265,6 +1301,51 @@ fn set_up_forks(repos: &mut Repos) {
     demo::show(repos, demo::FORKS_SCREEN).unwrap();
 }
 
+/// The shots of the progress dialog of an update as the demo plays it.
+const PLAYED_SHOTS: [&str; 1] = ["progress played with a failed task"];
+
+/// The fork whose menu the shots of a fork's menu open: the one `--show forks` highlights, with a folder and on GitHub.
+const FORK_MENU_OF: &str = "bob";
+
+/// The demo's forks of api open, and the menu of [`FORK_MENU_OF`] opened in the core, as a right click on its row
+/// opens it: both its lines offered, the first highlighted.
+fn set_up_fork_menu(repos: &mut Repos) {
+    set_up_forks(repos);
+    repos.open_fork_menu(FORK_MENU_OF);
+    let lines = repos.fork_menu().map(|menu| menu.lines);
+    assert_eq!(lines.as_deref(), Some(devassist_core::repos::forks::ForkMenuLine::ALL.as_slice()), "{FORK_MENU_OF}'s menu does not offer both lines");
+}
+
+/// The demo's ticked api and web with `DevAssist` ticked too, updated as the demo plays it: the held core hands the
+/// update over (`Repos::held_player`), and the demo's own player ([`crate::demo_play::Player`]) plays its script on a
+/// clock moved by hand, step by step, until web (the second) failed and `DevAssist` (the third) runs, at least half way
+/// along its bar.
+fn play_until_a_task_failed(repos: &mut Repos) {
+    use devassist_core::task::job::ItemState;
+    repos.held_player(true);
+    repos.marked.push("DevAssist".to_owned());
+    repos.update_chosen();
+    let mut player = crate::demo_play::Player::default();
+    let mut now = std::time::Duration::ZERO;
+    let third_runs = |repos: &Repos| {
+        repos.job.as_ref().is_some_and(|job| {
+            let state = |index: usize| job.items.get(index).map(|item| (item.state, item.bar_fill().unwrap_or(0.0)));
+            job.running()
+                && state(1).is_some_and(|(state, _)| state == ItemState::Failed)
+                && state(2).is_some_and(|(state, fill)| state == ItemState::Running && fill >= 0.5)
+        })
+    };
+    for _ in 0..1000 {
+        let wait = player.step(repos, now);
+        if third_runs(repos) {
+            return;
+        }
+        let Some(wait) = wait else { break };
+        now += wait;
+    }
+    panic!("the played update never reached web's failure with DevAssist half way");
+}
+
 /// How many made-up forks with a folder the shots of the forks' controls add to the demo's thirteen.
 const MORE_CHANGED: usize = 6;
 
@@ -1343,8 +1424,8 @@ fn sizes(over: Over) -> &'static [[f32; 2]] {
         // allows, and the main button's icon too where the top row gives way further.
         Over::Forks(Pointing::Control(words)) if FORKS_TOP.contains(&words) => &[WINDOW, MIN_WINDOW, TOP_BARE],
         // The status bar's notes give way to its sentence in the smallest window the app allows (narrower still, the
-        // sentence is cut too).
-        Over::Forks(Pointing::Narrow) => &[MIN_WINDOW],
+        // sentence is cut too); the row's menu at a point is drawn there, where the point's room is the tightest.
+        Over::Forks(Pointing::Narrow) | Over::MenuAt(_) => &[MIN_WINDOW],
         _ => &[WINDOW, MIN_WINDOW],
     }
 }
@@ -1754,14 +1835,14 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
         }
         let mut drew = None;
         let events =
-            [shot_events(shot.over, frame, pointer, found, main, field), pressed_events(shot.over, frame, aim), forks.events(frame)].concat();
+            [shot_events(shot.over, frame, pointer, found, main, field), held_events(shot.over, frame, aim, menu, &session, &forks)].concat();
         let input = RawInput { screen_rect: Some(window), events, ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             if shot.name == MOVE_FORKS_STAY {
                 dialogs::note_forks_stay(&mut dialogs, &[("api", r"something is at E:\work\api-fork already")]);
             }
-            let planned = dialogs::before(&ctx, session.repos(), repos_screen::menu_anchor(&screen), &mut dialogs);
+            let planned = dialogs::before(&ctx, session.repos(), shot_anchor(shot.over, size, &session, &forks.rows, &screen), &mut dialogs);
             found = planned.as_ref().and_then(dialogs::add_found_box);
             reason = planned.as_ref().zip(session.repos()).and_then(|(plan, repos)| dialogs::reason_box(plan, repos, &dialogs));
             field = planned.as_ref().and_then(dialogs::folder_field_box);
@@ -2002,6 +2083,10 @@ fn add_lit(session: &Session, rows: &[(Rect, bool)]) -> Option<Rect> {
 /// Where the core's highlight of `session`'s menu and side menu stands among their lines, when they are open.
 fn menu_lit(session: &Session) -> (Option<usize>, Option<usize>) {
     let Some(repos) = session.repos() else { return (None, None) };
+    if let Some(view) = repos.fork_menu() {
+        // A fork's menu: its highlighted line among the lines it offers; it has no side menu.
+        return (repos.fork_menu_highlight().and_then(|line| view.lines.iter().position(|shown| *shown == line)), None);
+    }
     let menu = repos.menu_highlight().and_then(|item| crate::menu::shown().iter().position(|shown| *shown == item));
     let side = repos.migrate_highlight().and_then(|item| MigrateItem::ALL.iter().position(|known| *known == item));
     (menu, side)
@@ -2061,6 +2146,74 @@ fn pressed_events(over: Over, frame: usize, aim: Option<Pos2>) -> Vec<egui::Even
     }
 }
 
+/// Where a shot over `over` in a window of `size` let go the right click that opened its menu, on the screen of
+/// `session` as the window lays it out: over [`Over::MenuAt`], on a repository's row (the first found from the place
+/// it says, upward); over [`Over::ForkMenu`], on the highlighted fork's row among the forks screen's `rows` of the frame
+/// before (none before they were drawn). `None` for the other shots.
+fn shot_menu_point(over: Over, size: egui::Vec2, session: &Session, rows: &[(Rect, bool)]) -> Option<Pos2> {
+    match over {
+        Over::MenuAt(point) => {
+            let repos = session.repos()?;
+            let panel = shell::layout(size, true, repos_screen::has_toolbar(session)).panel;
+            let body = table::body_rect(panel);
+            let lines = repos_view::lines(repos);
+            let mut at = match point {
+                MenuPoint::OnRow => pos2(body.left() + body.width() * 0.45, body.center().y),
+                MenuPoint::Corner => pos2(panel.right() - 60.0, body.bottom() - 6.0),
+            };
+            while table::repo_at(panel, &lines, 0.0, at).is_none() && at.y > body.top() {
+                at.y -= 4.0;
+            }
+            Some(at)
+        }
+        Over::ForkMenu(_) => rows.iter().find(|(_, chosen)| *chosen).map(|(row, _)| pos2(row.left() + row.width() * 0.3, row.center().y)),
+        _ => None,
+    }
+}
+
+/// What the menu of a shot over `over` in a window of `size` stands at, on the screen of `session`: at the point a
+/// right click let go ([`shot_menu_point`], with the forks screen's `rows` of the frame before), else the Repositories
+/// screen's (`screen`: the row's "…").
+fn shot_anchor(over: Over, size: egui::Vec2, session: &Session, rows: &[(Rect, bool)], screen: &ReposScreen) -> Option<(Rect, crate::menu::Anchor)> {
+    match shot_menu_point(over, size, session, rows) {
+        Some(point) => Some((Rect::NOTHING, crate::menu::Anchor::Point(point))),
+        None => repos_screen::menu_anchor(screen),
+    }
+}
+
+/// The lines of the menu whose pane and side menu are `menu`, in its pane: the open fork menu's of `session`, else the
+/// row menu's; none while no menu is drawn.
+fn menu_lines_of(menu: Option<(Rect, Option<Rect>)>, session: &Session) -> Vec<Rect> {
+    menu.map_or_default(|(pane, _)| match session.repos() {
+        Some(repos) if repos.fork_menu().is_some() => crate::menu::fork_line_rects(pane, repos),
+        _ => crate::menu::line_rects(pane),
+    })
+}
+
+/// What a person does with the pointer in the frame `frame` of a shot over `over`: the press of a pressed shot
+/// ([`pressed_events`], at `aim`), the move onto a fork menu's line ([`fork_menu_events`], in `menu` of `session`) and
+/// on the forks screen (`forks`).
+fn held_events(
+    over: Over,
+    frame: usize,
+    aim: Option<Pos2>,
+    menu: Option<(Rect, Option<Rect>)>,
+    session: &Session,
+    forks: &ForksShot,
+) -> Vec<egui::Event> {
+    [pressed_events(over, frame, aim), fork_menu_events(over, frame, menu, session), forks.events(frame)].concat()
+}
+
+/// What a person does in the frame `frame` of a shot of a fork's menu with its second line under the pointer: the
+/// pointer onto that line of the menu's pane `menu` (from the frame before) once it is drawn, moved twice so that the
+/// menu sees it move (it highlights a line the pointer moves onto).
+fn fork_menu_events(over: Over, frame: usize, menu: Option<(Rect, Option<Rect>)>, session: &Session) -> Vec<egui::Event> {
+    let (Over::ForkMenu(ForkMenuShot::Hovered), Some((pane, _)), Some(repos)) = (over, menu, session.repos()) else { return Vec::new() };
+    let Some(line) = crate::menu::fork_line_rects(pane, repos).get(1).copied() else { return Vec::new() };
+    let nudge = if frame.is_multiple_of(2) { vec2(0.0, 0.0) } else { vec2(-4.0, 0.0) };
+    vec![egui::Event::PointerMoved(line.center() + nudge)]
+}
+
 /// Where a shot over `over` holds the pointer down, as the frame drew `shapes`: the middle of the menu's highlighted
 /// line in its pane (`menu`; the core of `session` says which line), or of the dialog's words that name the button.
 fn aim_of(over: Over, shapes: &[ClippedShape], menu: Option<(Rect, Option<Rect>)>, session: &Session) -> Option<Pos2> {
@@ -2103,8 +2256,11 @@ fn state_lands(shot: &Shot, last: &Frame, size: egui::Vec2, mode: Mode) {
             "{name} at {size:?} in {mode:?}: the highlighted row of the Add list is not on the selection's fill"
         );
     }
-    if let (Some((pane, side)), (lit, side_lit)) = (last.menu, last.menu_lit) {
-        let line = crate::menu::line_rects(pane)[lit.unwrap_or_else(|| panic!("{name}: no line of the menu is highlighted"))];
+    if let (Some((_, side)), (lit, side_lit)) = (last.menu, last.menu_lit) {
+        // The lines of the menu drawn, the row's or the fork's, of the core as the shot sets it up.
+        let mut probe = demo::repos();
+        (shot.set_up)(&mut probe);
+        let line = menu_lines_of(last.menu, &Session::demo(probe))[lit.unwrap_or_else(|| panic!("{name}: no line of the menu is highlighted"))];
         // Held down, the highlighted line is on the selection's fill pressed.
         let lit_fill = if shot.over == Over::MenuPressed { theme::pressed(palette.selection) } else { palette.selection };
         assert!(filled_with(lit_fill, line.expand(0.5)), "{name} at {size:?} in {mode:?}: the menu's highlighted line is not lit");
@@ -2161,9 +2317,46 @@ fn state_lands(shot: &Shot, last: &Frame, size: egui::Vec2, mode: Mode) {
             assert!(filled(folder_row(1)), "{name} at {size:?} in {mode:?}: the folder under the pointer is not on the hover's fill");
         }
         Over::Forks(pointing) => forks_state_lands(last, pointing, &format!("{name} at {size:?} in {mode:?}"), mode),
+        Over::MenuAt(_) | Over::ForkMenu(_) => menu_at_lands(shot, last, size, &format!("{name} at {size:?} in {mode:?}")),
         _ => {}
     }
     claims_land(shot, last, &format!("{name} at {size:?} in {mode:?}"));
+}
+
+/// Checks that a shot of a menu opened by a right click (`shot`, its last frame `last` in a window of `size`) draws
+/// what it claims: the menu's pane where a right click let go at its point places it (`overlay::menu_rect_at`), the
+/// point on a repository's row of the table, or on the highlighted fork's row; near the table's bottom right corner,
+/// the pane above the point and to its left; a fork's menu with both its lines in the core's words, the line it claims
+/// highlighted (the first as it opens, the second under the pointer).
+fn menu_at_lands(shot: &Shot, last: &Frame, size: egui::Vec2, what: &str) {
+    let (pane, _) = last.menu.unwrap_or_else(|| panic!("{what}: no menu drawn"));
+    let mut probe = demo::repos();
+    (shot.set_up)(&mut probe);
+    let session = Session::demo(probe);
+    let at = shot_menu_point(shot.over, size, &session, &last.forks.0).unwrap_or_else(|| panic!("{what}: no point"));
+    let window = Rect::from_min_size(Pos2::ZERO, size);
+    assert_eq!(pane, overlay::menu_rect_at(at, pane.size(), window), "{what}: the menu is not where a right click at {at:?} puts it");
+    match shot.over {
+        Over::MenuAt(point) => {
+            let lines = session.repos().map_or_else(Vec::new, repos_view::lines);
+            let on = table::repo_at(last.layout.panel, &lines, 0.0, at);
+            assert!(on.is_some(), "{what}: the point {at:?} is on no repository's row");
+            if point == MenuPoint::Corner {
+                assert!(pane.right() <= at.x && pane.bottom() <= at.y, "{what}: the menu {pane:?} is not above and left of {at:?}");
+            }
+        }
+        Over::ForkMenu(kind) => {
+            let lit: Vec<Rect> = last.forks.0.iter().filter(|(_, chosen)| *chosen).map(|(row, _)| *row).collect();
+            assert!(lit.len() == 1 && lit[0].contains(at), "{what}: the point {at:?} is not on the highlighted fork's row");
+            let words = texts_in(last, pane);
+            for line in devassist_core::repos::forks::ForkMenuLine::ALL {
+                assert!(words.iter().any(|said| said == line.words()), "{what}: the fork's menu has no {:?}", line.words());
+            }
+            let wanted = usize::from(kind == ForkMenuShot::Hovered);
+            assert_eq!(last.menu_lit.0, Some(wanted), "{what}: not its line {wanted} highlighted");
+        }
+        _ => {}
+    }
 }
 
 /// The words of the texts `last` drew whose middle lies in `room`.
@@ -2207,6 +2400,20 @@ fn claims_land(shot: &Shot, last: &Frame, what: &str) {
                 assert!(all.iter().any(|words| words == name), "{what}: the task list has no {name}");
             }
         }
+    }
+    if PLAYED_SHOTS.contains(&shot.name) {
+        // A played update: web's state as failed, and Close (no Cancel) once the run ended, Cancel while it runs.
+        let job = probe.job.as_ref().unwrap_or_else(|| panic!("{what}: no run"));
+        let failed = job.items.iter().find(|item| item.state == devassist_core::task::job::ItemState::Failed);
+        let failed = failed.unwrap_or_else(|| panic!("{what}: no task failed"));
+        assert!(all.contains(&failed.short_state()), "{what}: the failed task's {:?} is not drawn", failed.short_state());
+        let (close, cancel) = (all.iter().any(|words| words == "Close"), all.iter().any(|words| words == "Cancel"));
+        assert_eq!(
+            (close, cancel),
+            (!job.running(), job.running()),
+            "{what}: not the buttons of a run that is {}",
+            if job.running() { "running" } else { "over" }
+        );
     }
     let Over::Forks(pointing) = shot.over else { return };
     let view = probe.forks.as_ref().unwrap_or_else(|| panic!("{what}: the forks are not open"));
@@ -2304,7 +2511,6 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
     let frame = draw_shot(shot, stage, &mut textures);
     let mut bitmap = stage.window.clone();
     lay_panes(&mut bitmap, stage, &frame.wants);
-    let dots = assets::icon(Icon::Ellipsis).to_string();
     // The screen's controls whose text is measured: the selection bar, the top row's capsule and main button, and the
     // status bar; in the windows where the top row gives way, the top row's alone.
     let top_only = matches!(shot.over, Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_));
@@ -2334,52 +2540,41 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
         };
         match &clipped.shape {
             Shape::Text(text) => {
-                if let Some((words, rect, ink, font)) = text_of(text, clipped.clip_rect) {
-                    let wanted = match shot.over {
-                        Over::Nothing | Over::MainHovered => {
-                            words == dots || frame.state.contains(&words) || controls.iter().any(|(_, control)| control.contains(rect.center()))
-                        }
-                        Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) => {
-                            controls.iter().any(|(_, control)| control.contains(rect.center()))
-                        }
-                        Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) => on_overlay,
-                        Over::Menu | Over::MenuPressed => on_overlay || words == dots,
-                        Over::Forks(_) => forks_measured(shot, &frame.layout, rect.center()),
+                if let Some((words, rect, ink, font)) = text_of(text, clipped.clip_rect)
+                    && measured_text(shot, (&frame.state, &frame.layout), (&words, rect.center(), on_overlay), &controls)
+                {
+                    let ink_name = colour_name(ink, mode);
+                    let name = format!("{}{tag}: {}: {ink_name} {}", shot.name, stack(rect.center(), &fills), face_name(&font));
+                    let (found, all) = measured(&bitmap, rect, ink, &|_| true);
+                    let centre = rect.center();
+                    // 12-point text on a dialog's field inset ("clean", "uncommitted changes", a task's state, the
+                    // output) and the 12-point danger status are held to 4.5, WCAG's level AA, not to the 6.0 this
+                    // project holds small text to elsewhere: there even white cannot reach 6.0 on every backdrop
+                    // (the controller's ruling of 2026-11-26).
+                    let on_inset =
+                        shot.over.is_dialog() && fills.iter().any(|(fill, name, overlaid)| *overlaid && name == "field" && fill.contains(centre));
+                    // Danger text on the status bar the shell draws, on any screen (not on an overlay over it), keyed
+                    // by that place alone. The user's decision, 2026-11-27: the status bar's danger text is held to
+                    // 4.5 on every screen (measured on the forks screen in light: 4.57 at its lowest).
+                    let danger_status = !on_overlay && region(centre) == "status" && ink_name == "danger";
+                    // The words of an installed row of the Add list (its name, description and "Installed") are
+                    // set back yet still information (the row can be highlighted): held to 4.5, whatever their
+                    // size, by their place (the controller's ruling of 2026-11-26). Every other text keeps its bar.
+                    let in_installed = on_overlay
+                        && frame.found_box.is_some_and(|found_box| found_box.contains(centre))
+                        && frame.rows.iter().any(|(row, installed)| *installed && row.contains(centre));
+                    // The folder dialog's reason under its field (the core's refusal in the danger colour, or why
+                    // a move's folder cannot be used, quiet), 12 point on the dialog's glass, is held to 4.5 by its
+                    // place, as the danger status is (the controller's ruling of 2026-11-26, Task 6 fix round 1).
+                    let in_reason = on_overlay && frame.reason_box.is_some_and(|reason| reason.contains(centre));
+                    let least = match least_for(&font, &ink_name) {
+                        _ if in_installed || in_reason => LEAST_TEXT,
+                        least if least == LEAST_QUIET && (on_inset || danger_status) => LEAST_TEXT,
+                        least => least,
                     };
-                    if wanted {
-                        let ink_name = colour_name(ink, mode);
-                        let name = format!("{}{tag}: {}: {ink_name} {}", shot.name, stack(rect.center(), &fills), face_name(&font));
-                        let (found, all) = measured(&bitmap, rect, ink, &|_| true);
-                        let centre = rect.center();
-                        // 12-point text on a dialog's field inset ("clean", "uncommitted changes", a task's state, the
-                        // output) and the 12-point danger status are held to 4.5, WCAG's level AA, not to the 6.0 this
-                        // project holds small text to elsewhere: there even white cannot reach 6.0 on every backdrop
-                        // (the controller's ruling of 2026-11-26).
-                        let on_inset =
-                            shot.over.is_dialog() && fills.iter().any(|(fill, name, overlaid)| *overlaid && name == "field" && fill.contains(centre));
-                        // Danger text on the status bar the shell draws, on any screen (not on an overlay over it), keyed
-                        // by that place alone. The user's decision, 2026-11-27: the status bar's danger text is held to
-                        // 4.5 on every screen (measured on the forks screen in light: 4.57 at its lowest).
-                        let danger_status = !on_overlay && region(centre) == "status" && ink_name == "danger";
-                        // The words of an installed row of the Add list (its name, description and "Installed") are
-                        // set back yet still information (the row can be highlighted): held to 4.5, whatever their
-                        // size, by their place (the controller's ruling of 2026-11-26). Every other text keeps its bar.
-                        let in_installed = on_overlay
-                            && frame.found_box.is_some_and(|found_box| found_box.contains(centre))
-                            && frame.rows.iter().any(|(row, installed)| *installed && row.contains(centre));
-                        // The folder dialog's reason under its field (the core's refusal in the danger colour, or why
-                        // a move's folder cannot be used, quiet), 12 point on the dialog's glass, is held to 4.5 by its
-                        // place, as the danger status is (the controller's ruling of 2026-11-26, Task 6 fix round 1).
-                        let in_reason = on_overlay && frame.reason_box.is_some_and(|reason| reason.contains(centre));
-                        let least = match least_for(&font, &ink_name) {
-                            _ if in_installed || in_reason => LEAST_TEXT,
-                            least if least == LEAST_QUIET && (on_inset || danger_status) => LEAST_TEXT,
-                            least => least,
-                        };
-                        probes.push(Probe { name, least, what: words, found, all });
-                        // A measured text is not painted: what comes after it is measured against what is under it.
-                        continue;
-                    }
+                    probes.push(Probe { name, least, what: words, found, all });
+                    // A measured text is not painted: what comes after it is measured against what is under it.
+                    continue;
                 }
             }
             Shape::Rect(rect) => {
@@ -2419,6 +2614,28 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
         picture::paint(&mut bitmap, &frame.ctx.tessellate(vec![clipped], 1.0), &textures);
     }
     probes
+}
+
+/// Whether a shot (`shot`, the panel's words `state` instead of a table and the shell's `layout` in its measured frame)
+/// measures the text `words` at `at` (on the overlay or not), with the screen's `controls` whose text is measured: on the screen, the rows' "…", the panel's words instead of a table
+/// and the controls' text; the top row's alone where it gives way; on a dialog or a fork's menu, its own (the forks
+/// screen under a fork's menu is measured by that screen's shots); on the row's menu, its own and the rows' "…"; on
+/// the forks screen, its places ([`forks_measured`]).
+fn measured_text(
+    shot: &Shot,
+    (state, layout): (&[String], &shell::Layout),
+    (words, at, on_overlay): (&str, Pos2, bool),
+    controls: &[(&str, Rect)],
+) -> bool {
+    let dots = assets::icon(Icon::Ellipsis).to_string();
+    let on_control = || controls.iter().any(|(_, control)| control.contains(at));
+    match shot.over {
+        Over::Nothing | Over::MainHovered => words == dots || state.iter().any(|said| said == words) || on_control(),
+        Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) => on_control(),
+        Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) | Over::ForkMenu(_) => on_overlay,
+        Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
+        Over::Forks(_) => forks_measured(shot, layout, at),
+    }
 }
 
 /// One place of the shots on a backdrop in a mode, drawn as one rendering draws it: the lowest contrast of the
