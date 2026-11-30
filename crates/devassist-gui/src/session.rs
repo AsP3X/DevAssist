@@ -156,6 +156,13 @@ impl Session {
         matches!(self, Session::Demo(held) if held.player.as_ref().is_some_and(Player::playing))
     }
 
+    /// Whether the session is a demo with a player: one that plays an update or a fetch of forks asked of it
+    /// ([`Session::playing_demo`]).
+    #[must_use]
+    pub fn has_player(&self) -> bool {
+        matches!(self, Session::Demo(held) if held.player.is_some())
+    }
+
     /// Stops what runs, for closing the window.
     pub fn close(&mut self) {
         if let Some(repos) = self.repos_mut() {
@@ -342,6 +349,48 @@ pub(crate) mod tests {
         let repos = session.repos().unwrap();
         assert!(repos.work_held() && !repos.busy && repos.job.as_ref().is_some_and(devassist_core::task::job::Job::running));
         assert!(repos.mode == devassist_core::repos::state::Mode::Progress, "nothing closes the demo's dialog by itself");
+    }
+
+    #[test]
+    fn only_a_demo_started_to_be_looked_at_plays_and_a_picture_stands_still() {
+        use devassist_core::repos::state::{HELD, update_job};
+        // Looked at (no --show, no --screenshot): a player, and Update plays.
+        let mut session = Session::start(Err("ignored in a demo".into()), &demo());
+        assert!(session.has_player() && !session.playing());
+        session.repos_mut().unwrap().update_chosen();
+        session.tick_at(Duration::ZERO);
+        let title = update_job(vec!["api".to_owned(), "web".to_owned()], None).title;
+        let repos = session.repos().unwrap();
+        assert!(session.playing() && repos.job.as_ref().is_some_and(|job| job.running() && job.title == title));
+        assert_eq!(repos.status, format!("{title}…"));
+        // A picture (--show of every name, or --screenshot): no player; Update says the held notice and nothing waits.
+        let pictures = crate::demo::SHOWS
+            .iter()
+            .map(|(name, _)| Launch { show: Some((*name).to_owned()), ..demo() })
+            .chain([Launch { screenshot: Some(std::env::temp_dir().join("devassist-gui-never-written.png")), ..demo() }]);
+        for launch in pictures {
+            let what = format!("{:?} {:?}", launch.show, launch.screenshot);
+            let mut session = Session::start(Err("ignored in a demo".into()), &launch);
+            assert!(!session.has_player(), "{what}: a picture has a player");
+            let stamp = session.repos().unwrap().job_stamp();
+            let repos = session.repos_mut().unwrap();
+            repos.marked = vec!["api".to_owned()];
+            repos.update_chosen();
+            assert_eq!(repos.status, HELD, "{what}: Update was not refused");
+            for at in 0..3 {
+                session.tick_at(Duration::from_secs(at));
+            }
+            let repos = session.repos().unwrap();
+            assert!(!session.playing() && repos.job_stamp() == stamp && repos.queue.is_empty() && !repos.waiting(), "{what}: something plays");
+        }
+        // Cancel on a story's run says the held notice, as before, and the run stands.
+        let launch = Launch { show: Some("progress".to_owned()), ..demo() };
+        let mut session = Session::start(Err("ignored in a demo".into()), &launch);
+        session.repos_mut().unwrap().cancel_work();
+        session.tick_at(Duration::from_secs(5));
+        let repos = session.repos().unwrap();
+        assert_eq!(repos.status, HELD);
+        assert!(repos.job.as_ref().is_some_and(|job| job.running() && !job.cancelling && !job.cancelled));
     }
 
     #[test]

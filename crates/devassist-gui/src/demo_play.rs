@@ -1,19 +1,20 @@
 //! The demo plays: a run the held demo is asked for (an update of repositories, a fetch or a clone of forks) is played
 //! instead of refused, as a script of the core's own job messages on a clock the window passes in. Nothing runs: each
-//! step is a message to the core's memory (`Repos::hold_job`, `Repos::hold_fork_job`, `Repos::on_msg`,
+//! step is a message to the core's memory (`Repos::hold_job`, `Repos::hold_forks_job`, `Repos::held_job_event`,
 //! `Repos::end_held_job`) or a change of the demo's made-up rows ([`demo::updated`], `Repos::hold_forks`). No git, no
 //! network, no folder is reached, whatever is pressed and however long a run plays.
 //!
 //! The scripts are the data below, in one place: what git says for a repository of an update ([`FETCHED`],
 //! [`BROUGHT`], the drawing's own lines for api), why one fails ([`LOCAL_CHANGES`]), and how a fetch of forks counts,
-//! pauses and goes on. Each run ends with the sentence a live run of its kind ends with, in the core's words.
+//! pauses and goes on. Each run is titled and ends with the core's own words for a live run of its kind
+//! (`update_job`, `update_one_result`, `update_batch_result`, `forks_title`, `forks_result`).
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use devassist_core::repos::forklines;
-use devassist_core::repos::gitops::ForkList;
-use devassist_core::repos::gitprogress;
-use devassist_core::repos::state::{HeldWish, Msg, Repos};
+use devassist_core::repos::gitops::{ForkList, ForksSaved};
+use devassist_core::repos::state::{self, CANCELLED, ForksTally, HeldWish, Repos};
 use devassist_core::task::job::{Job, JobEvent};
 
 use crate::demo;
@@ -22,19 +23,22 @@ use crate::theme::{PLAY_BURST, PLAY_BURST_FORKS, PLAY_SECOND, PLAY_STEP};
 /// One step of a played run, in the order the core's worker would send it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The run starts: an update of the rows `names` (by row name) under `title`, as a live update is named.
+    /// The run starts: an update of the rows `names` (by row name), `skipped` left out by an "Update all"
+    /// (`state::update_job`).
     Update {
-        /// The run's title.
-        title: String,
         /// The rows it updates, in their order.
         names: Vec<String>,
+        /// How many rows an "Update all" left out as up to date; None for the chosen rows.
+        skipped: Option<usize>,
     },
-    /// The run starts: a fetch of the forks of the row `repo`, having said `lines`, each with whether it is a progress
-    /// line.
+    /// The run starts: a fetch or a clone (`cloning`) of the forks of the rows `repos`, the first having said `lines`,
+    /// each with whether it is a progress line (`Repos::hold_forks_job`).
     Forks {
-        /// The row whose forks are fetched.
-        repo: String,
-        /// What the fetch said before it counts the forks.
+        /// The rows whose forks are fetched, in their order.
+        repos: Vec<String>,
+        /// Whether the forks are cloned, not yet there.
+        cloning: bool,
+        /// What the first fetch said before it counts the forks.
         lines: Vec<(String, bool)>,
     },
     /// The repository at this place of the run starts.
@@ -47,24 +51,17 @@ pub enum Step {
     Done(usize, String),
     /// The repository at this place failed, for this reason (git's words).
     Failed(usize, String),
-    /// These rows were brought up to date ([`demo::updated`]).
-    Updated(Vec<String>),
-    /// The forks of this row were fetched now ([`demo::played_forks`], fetched today).
+    /// This row was brought up to date ([`demo::updated`]), as its update is done.
+    Updated(String),
+    /// The forks of this row were fetched now ([`demo::played_forks`], fetched today), as its fetch is done.
     Fetched(String),
     /// The run ends with this result.
     End(Result<String, String>),
 }
 
-/// The core's word for a run that was cancelled, as its workers end one: `Repos::end_held_job` ends the run as
-/// cancelled with it and says "Cancelled.".
-const CANCELLED: &str = "cancelled";
-
 /// Why a played repository fails: git refusing to fast-forward a branch whose files have changes, which is the
 /// checkout's own trouble, not the network's. The dialog shows its first line.
 const LOCAL_CHANGES: &str = "error: Your local changes to the following files would be overwritten by merge:\n\tsrc/config.rs\nPlease commit your changes or stash them before you merge.\nAborting";
-
-/// The place, in a played update of at least [`FAILS_FROM`] repositories, of the one that fails: the second.
-const FAILING: usize = 1;
 
 /// How many repositories a played update has before one of them fails: with fewer, none does.
 const FAILS_FROM: usize = 3;
@@ -78,28 +75,42 @@ const FETCHED: [&str; 4] = [
     " * [new branch]      docs/setup -> origin/docs/setup",
 ];
 
-/// What the core says for each branch a played update brings into a repository other than api, each a step, in the
-/// core's words (`gitops::update`): `{branch}` is the row's, `{commits}` how far behind it was.
-const BROUGHT: [&str; 3] =
-    ["{branch}: fast-forwarded {commits}", "dev: fast-forwarded 3 commits", "docs/setup: new local branch that follows origin/docs/setup"];
+/// What the core's update says for the checked-out branch of a repository other than api when it was behind
+/// (`gitops::update`'s words): `{branch}` is the row's, `{commits}` how far behind it was.
+const BROUGHT_HEAD: &str = "{branch}: fast-forwarded {commits}";
+
+/// What the core's update says for the other branches it brings into a repository other than api, each a step
+/// (`gitops::update`'s words).
+const BROUGHT: [&str; 2] = ["dev: fast-forwarded 3 commits", "docs/setup: new local branch that follows origin/docs/setup"];
 
 /// The branch of api the drawing's update brings in last, after the lines it shows ([`demo::RUN_OUTPUT`]).
 const API_NEW_BRANCH: &str = "hotfix/tls-renewal: new local branch that follows origin/hotfix/tls-renewal";
+
+/// What the core's update says on a repository's line when it brought something, and when there was nothing new.
+const UPDATED: &str = "updated";
+/// See [`UPDATED`].
+const UP_TO_DATE: &str = "up to date";
+
+/// What the core's fetch of forks says of a repository that has none, on its line and in its output.
+const NO_FORKS: &str = "no forks";
+/// See [`NO_FORKS`].
+const NO_FORKS_LINE: &str = "It has no forks.";
 
 /// The script of the run `wish` asks for on the demo's `repos`: each step with when it is due, counted from the moment
 /// the run is taken. Reads nothing but `repos`.
 ///
 /// An update plays each repository in turn: its start, git's fetch, a step a branch, its end, about two seconds; of
-/// three or more, the second fails. A fetch of the forks of api plays the drawing's fetch: its opening lines, the count
-/// to 38 in bursts, one pause of twelve seconds at 24, counted down each second, then on to 38. A fetch or a clone of
-/// the forks of another row counts its six made-up forks without a pause. Each ends as a live run of its kind ends,
-/// the made-up rows changed first. `AllForks` plays the forks of api: in the demo only api has forks cloned.
+/// three or more, one with news fails (the second that has news). A fetch of the forks of api plays the drawing's
+/// fetch: its opening lines, the count to 38 in bursts, one pause of twelve seconds at 24, counted down each second,
+/// then on to 38. A fetch or a clone of the forks of another row counts its six made-up forks without a pause. Each
+/// row changes as its own part is done; the run ends as a live run of its kind ends.
 #[must_use]
 pub fn script(wish: &HeldWish, repos: &Repos) -> Vec<(Duration, Step)> {
     match wish {
-        HeldWish::Update(names) => update(names, repos),
-        HeldWish::ForksOf(repo) | HeldWish::CloneForks(repo) => fetch(repo, repos),
-        HeldWish::AllForks => fetch(demo::FORKS_OF, repos),
+        HeldWish::Update { names, skipped } => update(names, *skipped, repos),
+        HeldWish::ForksOf(repo) => fetch(std::slice::from_ref(repo), false, repos),
+        HeldWish::CloneForks(repo) => fetch(std::slice::from_ref(repo), true, repos),
+        HeldWish::AllForks(names) => fetch(names, false, repos),
     }
 }
 
@@ -123,14 +134,9 @@ impl Script {
     }
 }
 
-/// `count` repositories, as the core names them in a run's title.
-fn repositories(count: usize) -> String {
-    if count == 1 { "1 repository".to_owned() } else { format!("{count} repositories") }
-}
-
 /// What git says for the row `name` of `repos` in a played update: the fetch's lines, then a line a branch with news,
-/// each with whether that branch was brought in (a step). For api the drawing's lines; for a row that is not there
-/// (forgotten meanwhile), the lines of one with the demo's name.
+/// each with whether that branch was brought in (a step). For api the drawing's lines; for another row a template, the
+/// line of its checked-out branch only when it was behind.
 fn output(name: &str, repos: &Repos) -> (Vec<String>, Vec<(String, bool)>) {
     if name == demo::FORKS_OF {
         let (fetched, branches) = demo::RUN_OUTPUT.split_at(4);
@@ -141,10 +147,11 @@ fn output(name: &str, repos: &Repos) -> (Vec<String>, Vec<(String, bool)>) {
     }
     let row = repos.installed.iter().find(|row| row.folder == name);
     let (owner, repo, branch) = row.map_or(("acme", name, "main"), |row| (row.owner.as_str(), row.repo.as_str(), row.branch.as_str()));
-    let behind = row.and_then(|row| row.behind).unwrap_or(0).max(1);
+    let behind = row.and_then(|row| row.behind).unwrap_or(0);
     let commits = if behind == 1 { "1 commit".to_owned() } else { format!("{behind} commits") };
     let fill = |line: &str| line.replace("{owner}", owner).replace("{repo}", repo).replace("{branch}", branch).replace("{commits}", &commits);
-    (FETCHED.iter().map(|line| fill(line)).collect(), BROUGHT.iter().map(|line| (fill(line), true)).collect())
+    let head = (behind > 0).then(|| (fill(BROUGHT_HEAD), true));
+    (FETCHED.iter().map(|line| fill(line)).collect(), head.into_iter().chain(BROUGHT.iter().map(|line| (fill(line), true))).collect())
 }
 
 /// Whether the row `name` of `repos` has anything to bring in: behind on its branch, or new commits on another.
@@ -152,22 +159,27 @@ fn has_news(name: &str, repos: &Repos) -> bool {
     repos.installed.iter().any(|row| row.folder == name && (row.behind.unwrap_or(0) > 0 || row.remote_new > 0))
 }
 
-/// The script of an update of the rows `names` of `repos`.
-fn update(names: &[String], repos: &Repos) -> Vec<(Duration, Step)> {
-    let title = match names {
-        [only] => format!("Updating {only}"),
-        many => format!("Updating {}", repositories(many.len())),
-    };
+/// Which of `names` a played update fails: of three or more, the second that has news (one with nothing new has no
+/// merge to refuse), else none.
+fn failing(names: &[String], repos: &Repos) -> Option<usize> {
+    if names.len() < FAILS_FROM {
+        return None;
+    }
+    names.iter().enumerate().filter(|(_, name)| has_news(name, repos)).nth(1).map(|(index, _)| index)
+}
+
+/// The script of an update of the rows `names` of `repos`, `skipped` left out by an "Update all".
+fn update(names: &[String], skipped: Option<usize>, repos: &Repos) -> Vec<(Duration, Step)> {
     let mut play = Script::default();
-    play.now(Step::Update { title, names: names.to_vec() });
-    let (mut updated, mut current, mut failed) = (Vec::new(), 0, Vec::new());
+    play.now(Step::Update { names: names.to_vec(), skipped });
+    let fails = failing(names, repos);
+    let (mut updated, mut current, mut failed) = (0, 0, Vec::new());
     for (index, name) in names.iter().enumerate() {
         play.after(PLAY_STEP, Step::Start(index));
-        let fails = index == FAILING && names.len() >= FAILS_FROM;
-        if !fails && !has_news(name, repos) {
+        if !has_news(name, repos) {
             // Nothing new: git's fetch says nothing, and there is no branch to bring in.
             play.after(PLAY_STEP, Step::Steps(0, 0));
-            play.after(PLAY_STEP, Step::Done(index, "up to date".to_owned()));
+            play.after(PLAY_STEP, Step::Done(index, UP_TO_DATE.to_owned()));
             current += 1;
             continue;
         }
@@ -178,8 +190,8 @@ fn update(names: &[String], repos: &Repos) -> Vec<(Duration, Step)> {
             play.now(Step::Line(line, false));
         }
         play.now(Step::Steps(0, total));
-        if fails {
-            // The checked-out branch is merged first: its refusal ends the repository.
+        if fails == Some(index) {
+            // The checked-out branch is merged first: its refusal ends the repository, which stays as it was.
             play.after(PLAY_STEP, Step::Failed(index, LOCAL_CHANGES.to_owned()));
             failed.push(name.clone());
             continue;
@@ -192,92 +204,96 @@ fn update(names: &[String], repos: &Repos) -> Vec<(Duration, Step)> {
                 play.now(Step::Steps(done, total));
             }
         }
-        play.after(PLAY_STEP, Step::Done(index, "updated".to_owned()));
-        updated.push(name.clone());
+        play.after(PLAY_STEP, Step::Done(index, UPDATED.to_owned()));
+        play.now(Step::Updated(name.clone()));
+        updated += 1;
     }
-    let result = update_result(names, updated.len(), current, &failed);
-    play.after(PLAY_STEP, Step::Updated(updated));
-    play.now(Step::End(result));
-    play.steps
-}
-
-/// What a live update of `names` ends with when `updated` of them were updated, `current` were up to date already and
-/// `failed` failed: the core's sentences (`Repos::update_chosen`'s runs), one repository named, several counted.
-fn update_result(names: &[String], updated: usize, current: usize, failed: &[String]) -> Result<String, String> {
-    if let [only] = names
-        && failed.is_empty()
-    {
-        return Ok(if updated == 0 { format!("{only} is already up to date.") } else { format!("Updated {only}.") });
-    }
-    if !failed.is_empty() {
-        return Err(format!("Updated {updated}, {} failed: {}", failed.len(), failed.join(", ")));
-    }
-    Ok(if updated == 0 {
-        format!("All {} repositories are up to date.", names.len())
-    } else if current == 0 {
-        format!("Updated {updated}.")
+    let result = if let ([only], None) = (names, skipped) {
+        // One asked for itself never fails here (failures only from three on).
+        Ok(state::update_one_result(only, updated == 0))
     } else {
-        format!("Updated {updated}. {current} already up to date.")
-    })
-}
-
-/// The script of a fetch of the forks of the row `repo` of `repos`: api's as the drawing counts them, with its pause;
-/// another row's made-up six without one.
-fn fetch(repo: &str, repos: &Repos) -> Vec<(Duration, Step)> {
-    let mut play = Script::default();
-    let Some(list) = demo::played_forks(repo, repos) else {
-        // A row that is gone has no forks to fetch: the core's words for that.
-        play.now(Step::Forks { repo: repo.to_owned(), lines: Vec::new() });
-        play.after(PLAY_STEP, Step::Line("It has no forks.".to_owned(), false));
-        play.after(PLAY_STEP, Step::Done(0, "no forks".to_owned()));
-        play.now(Step::End(Ok(format!("{repo} has no forks."))));
-        return play.steps;
+        let skipped = skipped.unwrap_or(0);
+        state::update_batch_result(updated, current + skipped, &failed, names.len() + skipped)
     };
-    let story = repo == demo::FORKS_OF;
-    let total = if story { demo::FETCH_TOTAL } else { list.forks.len() };
-    let pause = story.then_some(demo::FETCH_DONE);
-    play.now(Step::Forks { repo: repo.to_owned(), lines: demo::fetch_opening(repo, total, &list.dest) });
-    for done in 1..=total {
-        if (done - 1) % PLAY_BURST_FORKS == 0 {
-            play.at += PLAY_BURST;
-        }
-        play.now(Step::Line(forklines::fetching(done, total), true));
-        if pause == Some(done) {
-            play.now(Step::Line(forklines::paused(demo::FETCH_PAUSE_WHY, demo::FETCH_LEFT), false));
-            play.now(Step::Line(forklines::countdown(demo::FETCH_LEFT), true));
-            for left in (0..demo::FETCH_LEFT).rev() {
-                play.after(PLAY_SECOND, Step::Line(forklines::countdown(left), true));
-            }
-            play.after(PLAY_BURST, Step::Line(forklines::going_on(), false));
-        }
-    }
-    let (note, sentence) = fetched_words(repo, total, &list);
-    play.after(PLAY_STEP, Step::Done(0, note));
-    play.now(Step::Fetched(repo.to_owned()));
-    play.now(Step::End(Ok(sentence)));
+    play.after(PLAY_STEP, Step::End(result));
     play.steps
 }
 
-/// What a live fetch of the `total` forks of the row `repo` into the collection `list` says as it ends: the note on its
-/// line in the dialog and the run's sentence, in the core's words (its fetch of forks). Every fork but those gone from
-/// GitHub was fetched now.
-fn fetched_words(repo: &str, total: usize, list: &ForkList) -> (String, String) {
+/// What collecting the `total` forks of `list` did, as the core counts it: every fork but those gone from GitHub
+/// fetched now.
+fn saved(total: usize, list: &ForkList, cloning: bool) -> ForksSaved {
     let gone = list.forks.iter().filter(|fork| fork.gone).count();
-    let folders = list.forks.iter().filter(|fork| fork.folder).count();
-    let branches: u32 = list.forks.iter().map(|fork| fork.branches).sum();
-    let pulls: u32 = list.forks.iter().map(|fork| fork.pulls).sum();
-    let fetched = total - gone;
-    let (gone_note, missed) = if gone > 0 {
-        (format!(", {gone} gone from GitHub"), format!(" {gone} are no longer on GitHub and were left as they are."))
-    } else {
-        (String::new(), String::new())
-    };
-    let note = format!("{total} forks, {fetched} fetched, {folders} with a folder{gone_note}");
-    let sentence = format!(
-        "Forks of {repo}: {total} in {}, {fetched} fetched now, {folders} with changes and a folder. {branches} branches, {pulls} pull requests.{missed}",
-        list.dest.display()
-    );
-    (note, sentence)
+    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    ForksSaved {
+        created: cloning,
+        fetched: count(total - gone),
+        unchanged: 0,
+        gone: count(gone),
+        failed: Vec::new(),
+        folders: count(list.forks.iter().filter(|fork| fork.folder).count()),
+        branches: list.forks.iter().map(|fork| fork.branches).sum(),
+        pulls: list.forks.iter().map(|fork| fork.pulls).sum(),
+    }
+}
+
+/// The note on a repository's line when collecting its forks did `saved`, in the core's words (its fetch of forks).
+fn saved_note(saved: &ForksSaved) -> String {
+    let mut note = format!("{} forks, {} fetched, {} with a folder", saved.fetched + saved.unchanged + saved.gone, saved.fetched, saved.folders);
+    if saved.gone > 0 {
+        note = format!("{note}, {} gone from GitHub", saved.gone);
+    }
+    note
+}
+
+/// The script of a fetch, or a clone (`cloning`), of the forks of the rows `names` of `repos`, one after another:
+/// api's as the drawing counts them, with its pause; another row's made-up six without one.
+fn fetch(names: &[String], cloning: bool, repos: &Repos) -> Vec<(Duration, Step)> {
+    let mut play = Script::default();
+    let mut tally = ForksTally::default();
+    let mut newest: Option<(PathBuf, ForksSaved)> = None;
+    for (index, repo) in names.iter().enumerate() {
+        let list = demo::played_forks(repo, repos);
+        let story = repo == demo::FORKS_OF;
+        let total = list.as_ref().map_or(0, |list| if story { demo::FETCH_TOTAL } else { list.forks.len() });
+        let lines = list.as_ref().map_or_else(Vec::new, |list| demo::fetch_opening(repo, total, &list.dest));
+        if index == 0 {
+            play.now(Step::Forks { repos: names.to_vec(), cloning, lines });
+        } else {
+            play.after(PLAY_STEP, Step::Start(index));
+            for (line, progress) in lines {
+                play.now(Step::Line(line, progress));
+            }
+        }
+        let Some(list) = list else {
+            // A row that is gone has no forks to fetch.
+            play.after(PLAY_STEP, Step::Line(NO_FORKS_LINE.to_owned(), false));
+            play.after(PLAY_STEP, Step::Done(index, NO_FORKS.to_owned()));
+            continue;
+        };
+        let pause = story.then_some(demo::FETCH_DONE);
+        for done in 1..=total {
+            if (done - 1) % PLAY_BURST_FORKS == 0 {
+                play.at += PLAY_BURST;
+            }
+            play.now(Step::Line(forklines::fetching(done, total), true));
+            if pause == Some(done) {
+                play.now(Step::Line(forklines::paused(demo::FETCH_PAUSE_WHY, demo::FETCH_LEFT), false));
+                play.now(Step::Line(forklines::countdown(demo::FETCH_LEFT), true));
+                for left in (0..demo::FETCH_LEFT).rev() {
+                    play.after(PLAY_SECOND, Step::Line(forklines::countdown(left), true));
+                }
+                play.after(PLAY_BURST, Step::Line(forklines::going_on(), false));
+            }
+        }
+        let saved = saved(total, &list, cloning);
+        tally.add(&saved);
+        play.after(PLAY_STEP, Step::Done(index, saved_note(&saved)));
+        play.now(Step::Fetched(repo.clone()));
+        newest = Some((list.dest, saved));
+    }
+    let result = state::forks_result(names, tally, newest.as_ref().map(|(dest, saved)| (dest.as_path(), saved)));
+    play.after(PLAY_STEP, Step::End(Ok(result)));
+    play.steps
 }
 
 /// Now, in seconds since 1970: the day a played fetch of forks was fetched on.
@@ -287,19 +303,19 @@ fn today() -> i64 {
 
 /// Does `step` to the demo's `repos`, in memory only.
 fn apply(step: &Step, repos: &mut Repos) {
-    let job = |event| Msg::Job(event);
     match step {
-        Step::Update { title, names } => repos.hold_job(gitprogress::job(title.clone(), names.clone(), 0)),
-        Step::Forks { repo, lines } => {
+        Step::Update { names, skipped } => repos.hold_job(state::update_job(names.clone(), *skipped)),
+        Step::Forks { repos: names, cloning, lines } => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let said: Vec<(&str, bool)> = lines.iter().map(|(line, progress)| (line.as_str(), *progress)).collect();
-            repos.hold_fork_job(repo, &said);
+            repos.hold_forks_job(&names, *cloning, &said);
         }
-        Step::Start(index) => repos.on_msg(job(JobEvent::Start(*index))),
-        Step::Steps(done, total) => repos.on_msg(job(JobEvent::Steps(*done, *total))),
-        Step::Line(line, progress) => repos.on_msg(job(JobEvent::Line(line.clone(), *progress))),
-        Step::Done(index, note) => repos.on_msg(job(JobEvent::Done(*index, note.clone()))),
-        Step::Failed(index, reason) => repos.on_msg(job(JobEvent::Failed(*index, reason.clone()))),
-        Step::Updated(names) => demo::updated(repos, names),
+        Step::Start(index) => repos.held_job_event(JobEvent::Start(*index)),
+        Step::Steps(done, total) => repos.held_job_event(JobEvent::Steps(*done, *total)),
+        Step::Line(line, progress) => repos.held_job_event(JobEvent::Line(line.clone(), *progress)),
+        Step::Done(index, note) => repos.held_job_event(JobEvent::Done(*index, note.clone())),
+        Step::Failed(index, reason) => repos.held_job_event(JobEvent::Failed(*index, reason.clone())),
+        Step::Updated(name) => demo::updated(repos, std::slice::from_ref(name)),
         Step::Fetched(repo) => {
             if let Some(list) = demo::played_forks(repo, repos) {
                 repos.hold_forks(repo, ForkList { fetched: Some(today()), ..list });
@@ -331,11 +347,13 @@ struct Run {
 }
 
 impl Player {
-    /// Plays what is due by `now` in the demo's `repos`: ends the run that plays as cancelled when Cancel was pressed,
-    /// takes the next run asked for when none plays, and plays every step whose time has come. Returns the wait until
-    /// the next step, or None when nothing plays.
+    /// Plays what is due by `now` in the demo's `repos`: ends the held run as cancelled when Cancel was pressed, takes
+    /// the next run asked for when none plays, and plays every step whose time has come. Returns the wait until the
+    /// next step, or None when nothing plays.
     pub fn step(&mut self, repos: &mut Repos, now: Duration) -> Option<Duration> {
-        if repos.take_held_cancel() && self.run.take().is_some() {
+        if repos.take_held_cancel() {
+            // Whoever's the run on screen is, the cancel ends it: never a "Cancelling…" that stays.
+            self.run = None;
             repos.end_held_job(Err(CANCELLED.to_owned()));
         }
         loop {
@@ -379,9 +397,9 @@ impl Run {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use devassist_core::repos::forks::{DayForm, day};
-    use devassist_core::repos::state::{Mode, Queued};
+    use devassist_core::repos::state::{Mode, Queued, forks_title, queued_words, update_batch_result, update_job, update_one_result};
     use devassist_core::task::job::ItemState;
 
     use super::*;
@@ -422,11 +440,57 @@ mod tests {
         }
     }
 
-    /// The update of the ticked api and web, with `DevAssist` ticked too: three, in their order on the list.
+    /// The rows of [`three`], in their order on the list.
+    fn three_names() -> Vec<String> {
+        ["api", "web", "DevAssist"].map(str::to_owned).to_vec()
+    }
+
+    /// The update of api, web and `DevAssist`, ticked: three.
     fn three(session: &mut Session) {
         let repos = of_mut(session);
-        repos.marked.push("DevAssist".to_owned());
+        repos.marked = three_names();
         repos.update_chosen();
+    }
+
+    /// The title of a run as the status line says it while it plays.
+    fn said_title(title: &str) -> String {
+        format!("{title}…")
+    }
+
+    /// What the core counts for the drawing's fetch of the forks of api: 38, one gone, the demo's thirteen in its
+    /// folder (6 with changes, 27 branches, 9 pull requests).
+    fn api_saved() -> ForksSaved {
+        ForksSaved { fetched: 37, gone: 1, folders: 6, branches: 27, pulls: 9, ..ForksSaved::default() }
+    }
+
+    /// The forks folder of api, as the demo's forks show it.
+    fn api_forks_folder() -> PathBuf {
+        devassist_core::repos::gitops::forks_folder(std::path::Path::new(r"D:\code\work\api")).unwrap()
+    }
+
+    /// The forks folder of homelab, beside its made-up checkout.
+    fn homelab_forks_folder() -> PathBuf {
+        devassist_core::repos::gitops::forks_folder(std::path::Path::new(r"D:\code\home\homelab")).unwrap()
+    }
+
+    /// What the core counts for a played fetch or clone of homelab's six made-up forks (6 with changes, 18 branches, 9
+    /// pull requests).
+    fn homelab_saved() -> ForksSaved {
+        ForksSaved { created: true, fetched: 6, folders: 6, branches: 18, pulls: 9, ..ForksSaved::default() }
+    }
+
+    /// The core's end of a played fetch of the forks of api alone, with the drawing's numbers.
+    pub(crate) fn api_forks_result() -> String {
+        let mut tally = ForksTally::default();
+        tally.add(&api_saved());
+        state::forks_result(&[demo::FORKS_OF.to_owned()], tally, Some((&api_forks_folder(), &api_saved())))
+    }
+
+    /// The core's end of a played clone of the forks of homelab.
+    pub(crate) fn homelab_forks_result() -> String {
+        let mut tally = ForksTally::default();
+        tally.add(&homelab_saved());
+        state::forks_result(&["homelab".to_owned()], tally, Some((&homelab_forks_folder(), &homelab_saved())))
     }
 
     /// The fetch of the forks of api from its forks screen.
@@ -444,7 +508,7 @@ mod tests {
     fn an_update_of_three_plays_each_with_one_failure_and_ends_with_the_result_line() {
         let mut session = playing();
         three(&mut session);
-        let wish = HeldWish::Update(vec!["api".to_owned(), "web".to_owned(), "DevAssist".to_owned()]);
+        let wish = HeldWish::Update { names: three_names(), skipped: None };
         let steps = script(&wish, of(&session));
         let starts: Vec<usize> = steps.iter().filter_map(|(_, step)| if let Step::Start(at) = step { Some(*at) } else { None }).collect();
         assert_eq!(starts, [0, 1, 2]);
@@ -465,14 +529,15 @@ mod tests {
         assert!(seen.contains(&vec![ItemState::Running, ItemState::Waiting, ItemState::Waiting]), "api never ran on its own");
         let repos = of(&session);
         let job = repos.job.as_ref().unwrap();
-        assert_eq!(job.title, "Updating 3 repositories");
+        assert_eq!(job.title, update_job(three_names(), None).title);
         assert_eq!(job.items.iter().map(|item| item.state).collect::<Vec<_>>(), [ItemState::Done, ItemState::Failed, ItemState::Done]);
         assert_eq!(job.items[1].note, "error: Your local changes to the following files would be overwritten by merge:");
         assert_eq!(job.items[0].steps, Some(demo::RUN_STEPS), "api ends as the drawing counts it");
         assert_eq!(job.items[2].steps, Some((3, 3)));
         assert!(job.items[0].output.iter().any(|line| line == demo::RUN_OUTPUT[0]) && job.items[2].output.len() >= 3);
-        assert_eq!(job.result, Some(Err("Updated 2, 1 failed: web".to_owned())));
-        assert!(repos.status == "Updated 2, 1 failed: web" && repos.status_error);
+        let failed = update_batch_result(2, 0, &["web".to_owned()], 3);
+        assert_eq!(job.result, Some(failed.clone()));
+        assert!(Err(repos.status.clone()) == failed && repos.status_error);
         // The two that succeeded are behind on nothing, their ahead as it was; the one that failed is as it was.
         assert_eq!(row(repos, "api").sync_counts(), (0, 0));
         assert_eq!((row(repos, "DevAssist").behind, row(repos, "DevAssist").ahead), (Some(0), Some(1)));
@@ -487,13 +552,14 @@ mod tests {
         repos.clear_marks();
         repos.pick("api");
         repos.update_chosen();
-        assert!(!script(&HeldWish::Update(vec!["api".to_owned()]), repos).iter().any(|(_, step)| matches!(step, Step::Failed(..))));
+        let wish = HeldWish::Update { names: vec!["api".to_owned()], skipped: None };
+        assert!(!script(&wish, repos).iter().any(|(_, step)| matches!(step, Step::Failed(..))));
         let mut now = Duration::ZERO;
         play_out(&mut session, &mut now, |_| {});
         let repos = of(&session);
-        assert_eq!(repos.job.as_ref().unwrap().title, "Updating api");
-        assert_eq!(repos.job.as_ref().unwrap().result, Some(Ok("Updated api.".to_owned())));
-        assert!(repos.status == "Updated api." && !repos.status_error);
+        assert_eq!(repos.job.as_ref().unwrap().title, update_job(vec!["api".to_owned()], None).title);
+        assert_eq!(repos.job.as_ref().unwrap().result, Some(Ok(update_one_result("api", false))));
+        assert!(repos.status == update_one_result("api", false) && !repos.status_error);
         assert_eq!(row(repos, "api").behind, Some(0));
         // Two do not fail either; one with nothing new is up to date.
         let mut session = playing();
@@ -507,7 +573,7 @@ mod tests {
             job.items.iter().map(|item| (item.state, item.note.as_str())).collect::<Vec<_>>(),
             [(ItemState::Done, "up to date"), (ItemState::Done, "updated")]
         );
-        assert_eq!(job.result, Some(Ok("Updated 1. 1 already up to date.".to_owned())));
+        assert_eq!(job.result, Some(update_batch_result(1, 1, &[], 2)));
     }
 
     /// The pause a fetch of forks shows with `left` seconds to go.
@@ -551,12 +617,11 @@ mod tests {
         assert!(waits[..12].iter().all(|wait| *wait == PLAY_SECOND), "{waits:?}");
         let repos = of(&session);
         let job = repos.job.as_ref().unwrap();
-        assert_eq!(job.title, "Updating the forks of api");
+        let api = [demo::FORKS_OF.to_owned()];
+        assert_eq!(job.title, forks_title(&api, false));
         let into = repos.forks.as_ref().unwrap().dest.clone();
-        let sentence = format!(
-            "Forks of api: 38 in {}, 37 fetched now, 6 with changes and a folder. 27 branches, 9 pull requests. 1 are no longer on GitHub and were left as they are.",
-            into.display()
-        );
+        assert_eq!(into, api_forks_folder());
+        let sentence = api_forks_result();
         assert_eq!(job.result, Some(Ok(sentence.clone())));
         assert_eq!(job.items[0].note, "38 forks, 37 fetched, 6 with a folder, 1 gone from GitHub");
         assert!(repos.status == sentence && !repos.status_error);
@@ -578,15 +643,10 @@ mod tests {
         play_out(&mut session, &mut now, |session| assert!(of(session).fork_progress().is_none_or(|progress| progress.pause.is_none())));
         let repos = of_mut(&mut session);
         assert_eq!(repos.fork_progress().map(|progress| (progress.done, progress.total)), Some((6, 6)));
-        assert!(
-            repos
-                .job
-                .as_ref()
-                .unwrap()
-                .result
-                .as_ref()
-                .is_some_and(|result| result.as_ref().is_ok_and(|said| said.starts_with("Forks of homelab: 6 in ")))
-        );
+        let homelab = ["homelab".to_owned()];
+        let job = repos.job.as_ref().unwrap();
+        assert_eq!(job.title, forks_title(&homelab, true), "titled as the live clone");
+        assert_eq!(job.result, Some(Ok(homelab_forks_result())));
         // homelab has forks now: they show, fetched today.
         repos.hide_job();
         repos.pick("homelab");
@@ -617,11 +677,16 @@ mod tests {
                 assert!(session.playing());
                 of_mut(&mut session).cancel_work();
                 assert!(of(&session).job.as_ref().unwrap().cancelling);
+                // What was said and what the rows were before the cancel's tick: that tick plays nothing more.
+                let said: Vec<_> = of(&session).job.as_ref().unwrap().items.iter().map(|item| item.output.clone()).collect();
+                let rows: Vec<Option<u32>> = of(&session).installed.iter().map(|row| row.behind).collect();
                 tick(&mut session, &mut now);
                 let repos = of(&session);
                 let job = repos.job.as_ref().unwrap();
                 assert!(!job.running() && job.cancelled, "step {at}: not cancelled");
-                assert!(repos.status == "Cancelled." && !repos.status_error, "step {at}: {}", repos.status);
+                assert!(repos.status == CANCELLED && !repos.status_error, "step {at}: {}", repos.status);
+                assert_eq!(job.items.iter().map(|item| item.output.clone()).collect::<Vec<_>>(), said, "step {at}: the cancel's tick played on");
+                assert_eq!(repos.installed.iter().map(|row| row.behind).collect::<Vec<_>>(), rows, "step {at}: the cancel's tick changed rows");
                 assert!(!session.playing());
                 let was =
                     (format!("{:?}", job.items.iter().map(|item| (&item.output, item.state, &item.note)).collect::<Vec<_>>()), repos.fork_progress());
@@ -649,7 +714,7 @@ mod tests {
         assert_eq!(session.tick_at(Duration::from_secs(10)), PLAY_STEP, "the run started: its first step is due a step later");
         assert_eq!(session.tick_at(Duration::from_millis(10_200)), PLAY_STEP.saturating_sub(Duration::from_millis(200)));
         let repos = of(&session);
-        assert!(repos.mode == Mode::Progress && repos.status == "Updating 3 repositories…" && !repos.waiting());
+        assert!(repos.mode == Mode::Progress && repos.status == said_title(&update_job(three_names(), None).title) && !repos.waiting());
         let mut now = Duration::from_millis(10_200);
         play_out(&mut session, &mut now, |session| assert!(!of(session).waiting()));
         assert_eq!(session.tick_at(now), TICK_IDLE, "the window sleeps again");
@@ -695,21 +760,22 @@ mod tests {
         of_mut(&mut session).hide_job();
         of_mut(&mut session).update_all_forks();
         let forks = Queued::Forks(vec![demo::FORKS_OF.to_owned()]).label();
-        assert_eq!(of(&session).status, format!("Queued: {forks}. It starts when the current task is done."));
+        assert_eq!(of(&session).status, queued_words(&forks, 1));
         // Played out, the first ends and the queued one plays after it.
         let mut stamps = Vec::new();
         play_out(&mut session, &mut now, |session| stamps.push(of(session).job_stamp()));
         assert!(stamps.contains(&first) && stamps.last() == Some(&(first + 1)), "{stamps:?}");
         assert_eq!(of(&session).job.as_ref().unwrap().result, Some(Ok(of(&session).status.clone())));
-        // A run of three fails; one asked while it plays waits while the failure is on screen, and plays once its
-        // dialog is closed.
-        of_mut(&mut session).hide_job();
+        // A run of three fails (on a fresh demo: here api and web were updated already, so none would); one asked
+        // while it plays waits while the failure is on screen, and plays once its dialog is closed.
+        let mut session = playing();
+        let base = of(&session).job_stamp();
         three(&mut session);
         tick(&mut session, &mut now);
-        assert_eq!(of(&session).job_stamp(), first + 2);
+        assert_eq!(of(&session).job_stamp(), base + 1);
         of_mut(&mut session).hide_job();
         of_mut(&mut session).update_all();
-        assert_eq!(of(&session).status, format!("Queued: {}. It starts when the current task is done.", Queued::UpdateAll.label()));
+        assert_eq!(of(&session).status, queued_words(&Queued::UpdateAll.label(), 1));
         // `l`: the run on screen again, as it fails.
         of_mut(&mut session).show_job();
         while of(&session).job.as_ref().is_some_and(Job::running) {
@@ -718,11 +784,11 @@ mod tests {
         assert!(of(&session).job.as_ref().unwrap().result.as_ref().is_some_and(Result::is_err));
         for _ in 0..5 {
             assert_eq!(tick(&mut session, &mut now), TICK_IDLE);
-            assert!(!session.playing() && of(&session).job_stamp() == first + 2, "it started over the failure");
+            assert!(!session.playing() && of(&session).job_stamp() == base + 1, "it started over the failure");
         }
         of_mut(&mut session).hide_job();
         tick(&mut session, &mut now);
-        assert!(session.playing() && of(&session).job_stamp() == first + 3);
+        assert!(session.playing() && of(&session).job_stamp() == base + 2);
         assert!(of(&session).job.as_ref().unwrap().title.starts_with("Updating "));
     }
 
@@ -730,6 +796,7 @@ mod tests {
     fn a_run_plays_on_through_the_forks_and_back_and_a_dropped_session_ends_it() {
         let _live = crate::session::tests::live_git();
         let before = devassist_core::sys::disk_reads_here();
+        let reached = crate::demo::tests::reached_now();
         let mut session = playing();
         three(&mut session);
         let mut now = Duration::ZERO;
@@ -745,7 +812,7 @@ mod tests {
         tick(&mut session, &mut now);
         of_mut(&mut session).close_forks();
         play_out(&mut session, &mut now, |_| {});
-        assert_eq!(of(&session).job.as_ref().unwrap().result, Some(Err("Updated 2, 1 failed: web".to_owned())));
+        assert_eq!(of(&session).job.as_ref().unwrap().result, Some(update_batch_result(2, 0, &["web".to_owned()], 3)));
         // Mid-run from the forks screen: back to the table, and it ends there.
         let mut session = playing();
         forks_of_api(&mut session);
@@ -763,5 +830,84 @@ mod tests {
         drop(session);
         assert!(!path.exists());
         assert_eq!(devassist_core::sys::disk_reads_here(), before, "the demo read the disk");
+        assert_eq!(crate::demo::tests::reached_now(), reached, "the demo reached a program, the clipboard, the network or the disk");
+    }
+
+    #[test]
+    fn each_row_of_an_update_changes_as_it_is_done_and_a_cancel_leaves_the_rest() {
+        let behind = |session: &Session| ["api", "web", "DevAssist"].map(|name| row(of(session), name).behind);
+        let mut session = playing();
+        let was = behind(&session);
+        assert_eq!(was, [Some(4), Some(0), Some(2)]);
+        let web_news = row(of(&session), "web").remote_new;
+        three(&mut session);
+        let mut now = Duration::ZERO;
+        // Up to api's end: api is behind on nothing as soon as it is done, the others not yet.
+        while of(&session).job.as_ref().is_none_or(|job| job.items[0].state != ItemState::Done) {
+            tick(&mut session, &mut now);
+            if of(&session).job.as_ref().is_some_and(|job| job.items[0].state == ItemState::Running) {
+                assert_eq!(behind(&session), was, "a row changed before its update was done");
+            }
+        }
+        assert_eq!(behind(&session), [Some(0), Some(0), Some(2)]);
+        // Cancelled while web plays: api stays updated, web and DevAssist as they were.
+        while of(&session).job.as_ref().is_some_and(|job| job.items[1].state != ItemState::Running) {
+            tick(&mut session, &mut now);
+        }
+        of_mut(&mut session).cancel_work();
+        tick(&mut session, &mut now);
+        assert!(of(&session).job.as_ref().unwrap().cancelled);
+        assert_eq!(behind(&session), [Some(0), Some(0), Some(2)]);
+        assert_eq!(row(of(&session), "web").remote_new, web_news, "the row not done changed");
+        // Played to its end, the failed row never changes.
+        let mut session = playing();
+        three(&mut session);
+        play_out(&mut session, &mut now, |session| assert_eq!(row(of(session), "web").remote_new, web_news, "the failed row changed"));
+        assert_eq!(behind(&session), [Some(0), Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn a_cancel_with_no_run_of_the_players_ends_the_run_on_screen() {
+        // A run the player did not start (a story's, which no demo with a player has) is cancelled: the player ends it
+        // as cancelled, never leaving "Cancelling…" standing.
+        let mut repos = demo::repos();
+        demo::show(&mut repos, "progress").unwrap();
+        repos.held_player(true);
+        repos.cancel_work();
+        assert!(repos.job.as_ref().unwrap().cancelling);
+        let mut player = Player::default();
+        assert_eq!(player.step(&mut repos, Duration::ZERO), None);
+        let job = repos.job.as_ref().unwrap();
+        assert!(!job.running() && job.cancelled && repos.status == CANCELLED && !player.playing());
+    }
+
+    #[test]
+    fn the_forks_of_every_row_play_one_after_another_after_a_clone_gave_another_row_forks() {
+        let mut session = playing();
+        let repos = of_mut(&mut session);
+        repos.clear_marks();
+        repos.pick("homelab");
+        repos.enter_row();
+        repos.run_menu(devassist_core::repos::state::MenuItem::Forks);
+        let mut now = Duration::ZERO;
+        play_out(&mut session, &mut now, |_| {});
+        of_mut(&mut session).hide_job();
+        of_mut(&mut session).update_all_forks();
+        let mut started = Vec::new();
+        play_out(&mut session, &mut now, |session| {
+            let job = of(session).job.as_ref().unwrap();
+            started.push(job.items.iter().map(|item| item.state).collect::<Vec<_>>());
+        });
+        // In their order on the list: homelab, then api.
+        let names = ["homelab".to_owned(), demo::FORKS_OF.to_owned()];
+        let job = of(&session).job.as_ref().unwrap();
+        assert_eq!(job.title, forks_title(&names, false));
+        assert!(started.contains(&vec![ItemState::Done, ItemState::Running]), "api never ran after homelab");
+        let mut tally = ForksTally::default();
+        tally.add(&api_saved());
+        tally.add(&homelab_saved());
+        assert_eq!(job.result, Some(Ok(state::forks_result(&names, tally, Some((&api_forks_folder(), &api_saved()))))));
+        // The last count is api's, the last to play.
+        assert_eq!(of(&session).fork_progress().map(|progress| (progress.done, progress.total)), Some((38, 38)));
     }
 }

@@ -531,7 +531,7 @@ fn show_push(repos: &mut Repos) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use devassist_core::repos::state::Mode;
     use devassist_core::task::job::ItemState;
     use egui::{Event, Key, Modifiers};
@@ -770,7 +770,7 @@ mod tests {
     /// the folders a folder field suggests, the checks of a typed folder when Import's or Move's Confirm or Add's
     /// Clone is pressed, Push's look at a folder address, the row menu's look for a forks folder. A held session
     /// makes none of them: it suggests the demo's own folders and checks what is typed by its text alone.
-    fn reached_now() -> [usize; 5] {
+    pub(crate) fn reached_now() -> [usize; 5] {
         use devassist_core::sys::{Reach, reached};
         let [program, clipboard, network, disk] = [Reach::Program, Reach::Clipboard, Reach::Network, Reach::Disk].map(reached);
         [program, clipboard, network, disk, crate::dialogs::disk_reads()]
@@ -832,30 +832,80 @@ mod tests {
         HeldOrFetching,
         /// That too, or this refusal of the core's in its own words: a press meant to be refused.
         OrRefused(&'a str),
-        /// The demo's own line, the held notice, or what a run the demo plays says ([`played_words`]), a run asked
-        /// while one plays queued as one of these (the core's labels, `Queued::label`).
-        Playing(&'a [String]),
+        /// The demo's own line, the held notice, or one of these words of a run the demo plays, each with whether it
+        /// is an error ([`played_words`]).
+        Playing(&'a [(String, bool)]),
     }
 
-    /// Every status line a run the demo plays may leave, each with whether it is an error, in one place: the run's
-    /// title as the core says a run that starts; its result as the core says a run's end (an error when it failed);
-    /// the core's "Cancelled."; the core's words for an Update all with nothing to update; and the core's queue words
-    /// for a run asked while one plays, queued as one of `labels`, with up to nine waiting.
-    fn played_words(repos: &Repos, labels: &[String]) -> Vec<(String, bool)> {
-        let mut words = vec![("Cancelled.".to_owned(), false), (format!("All {} repositories are up to date.", repos.installed.len()), false)];
-        if let Some(job) = &repos.job {
-            words.push((format!("{}…", job.title), false));
-            match &job.result {
-                Some(Ok(said)) => words.push((said.clone(), false)),
-                Some(Err(said)) if !job.cancelled => words.push((said.clone(), true)),
-                _ => {}
-            }
-        }
-        for label in labels {
-            words.push((format!("Queued: {label}. It starts when the current task is done."), false));
-            words.extend((2..10).map(|count| (format!("Queued: {label}. {count} tasks are waiting."), false)));
-        }
+    /// The status lines runs the demo plays may leave, each with whether it is an error, as one fixed list built from
+    /// the core's own words and the scripts' numbers: each run's title as a run that starts says it (`titles`), each
+    /// run's end (`ends`, an error when it failed), the core's `CANCELLED`, and the core's queue words for runs queued as
+    /// `queued` (each label with how many waited then).
+    fn played_words(titles: &[String], ends: &[Result<String, String>], queued: &[(String, usize)]) -> Vec<(String, bool)> {
+        use devassist_core::repos::state::{CANCELLED, queued_words};
+        let mut words = vec![(CANCELLED.to_owned(), false)];
+        words.extend(titles.iter().map(|title| (format!("{title}…"), false)));
+        words.extend(ends.iter().map(|end| match end {
+            Ok(said) => (said.clone(), false),
+            Err(said) => (said.clone(), true),
+        }));
+        words.extend(queued.iter().map(|(label, waiting)| (queued_words(label, *waiting), false)));
         words
+    }
+
+    /// The title and the end of each run the demo plays in the walks, from the core's own functions with the scripts'
+    /// numbers: an update of api, of api, web and `DevAssist` (web fails: it is the second with news), Update all (api,
+    /// web, `DevAssist` and old-blog, eight left out; web fails), the forks of api, and the clone of homelab's.
+    fn play_ends() -> PlayEnds {
+        use crate::demo_play::tests::{api_forks_result, homelab_forks_result};
+        use devassist_core::repos::state::{forks_title, update_batch_result, update_job, update_one_result};
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let web = names(&["web"]);
+        let all = names(&["api", "web", "DevAssist", "old-blog"]);
+        PlayEnds {
+            api: (update_job(names(&["api"]), None).title, Ok(update_one_result("api", false))),
+            three: (update_job(names(&["api", "web", "DevAssist"]), None).title, update_batch_result(2, 0, &web, 3)),
+            all: (update_job(all, Some(8)).title, update_batch_result(2, 9, &web, 12)),
+            forks: (forks_title(&names(&[FORKS_OF]), false), Ok(api_forks_result())),
+            clone: (forks_title(&names(&["homelab"]), true), Ok(homelab_forks_result())),
+        }
+    }
+
+    /// A run's title and its end.
+    type PlayEnd = (String, Result<String, String>);
+
+    /// The runs of [`play_ends`].
+    struct PlayEnds {
+        api: PlayEnd,
+        three: PlayEnd,
+        all: PlayEnd,
+        forks: PlayEnd,
+        clone: PlayEnd,
+    }
+
+    /// The words [`played_words`] allows for the one run `end`, nothing queued.
+    fn words_of((title, end): &PlayEnd) -> Vec<(String, bool)> {
+        played_words(std::slice::from_ref(title), std::slice::from_ref(end), &[])
+    }
+
+    #[test]
+    fn the_played_words_check_fails_on_a_sentence_no_script_says() {
+        use devassist_core::repos::state::update_job;
+        let api = play_ends().api;
+        let ended = |result: Result<String, String>| {
+            let mut repos = repos();
+            repos.hold_job(update_job(vec![FORKS_OF.to_owned()], None));
+            said_in(&repos, "the title", Says::Playing(&words_of(&api)));
+            repos.end_held_job(result);
+            repos
+        };
+        // The script's own end passes; another sentence, or the right one as an error, does not.
+        said_in(&ended(api.1.clone()), "the end", Says::Playing(&words_of(&api)));
+        for wrong in [Ok("Updated 3.".to_owned()), Err("Updated api.".to_owned()), Ok("Updated web.".to_owned())] {
+            let repos = ended(wrong.clone());
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| said_in(&repos, "a wrong end", Says::Playing(&words_of(&api)))));
+            assert!(checked.is_err(), "the check let {wrong:?} through");
+        }
     }
 
     /// What the status line may say after a press in the walked overlay `name` that is meant to change nothing.
@@ -875,8 +925,8 @@ mod tests {
             matches!(says, Says::HeldOrFetching) && repos.job.as_ref().is_some_and(|job| job.running() && repos.status == format!("{}…", job.title));
         let quiet = (repos.status == STATUS || repos.status == devassist_core::repos::state::HELD || running) && !repos.status_error;
         let refused = matches!(says, Says::OrRefused(words) if repos.status == words && repos.status_error);
-        let played = matches!(says, Says::Playing(labels)
-            if played_words(repos, labels).iter().any(|(words, error)| *words == repos.status && *error == repos.status_error));
+        let played =
+            matches!(says, Says::Playing(words) if words.iter().any(|(words, error)| *words == repos.status && *error == repos.status_error));
         assert!(quiet || refused || played, "{what}: the status line says {:?} (an error: {}), allowed {says:?}", repos.status, repos.status_error);
     }
 
@@ -944,8 +994,8 @@ mod tests {
         }
     }
 
-    /// A run a demo plays: its name, and what asks for it.
-    type PlayedAsk = (&'static str, fn(&mut Repos));
+    /// A run a demo plays: its name, what asks for it, and its title and end among [`play_ends`].
+    type PlayedAsk = (&'static str, fn(&mut Repos), fn(PlayEnds) -> PlayEnd);
 
     /// A press in the walk of a playing demo: its name, and what presses it on the window.
     type WindowPress = (&'static str, Box<dyn Fn(&mut Window)>);
@@ -958,25 +1008,41 @@ mod tests {
     /// "Fetch the forks", Update all forks, and the menu's "Clone the forks" on a repository without forks.
     fn played_asks() -> [PlayedAsk; 6] {
         [
-            ("an update of api", |repos| {
-                one_chosen(repos, FORKS_OF);
-                repos.update_chosen();
-            }),
-            ("an update of three", |repos| {
-                repos.marked.push("DevAssist".to_owned());
-                repos.update_chosen();
-            }),
-            ("Update all", Repos::update_all),
-            ("a fetch of the forks of api on their screen", |repos| {
-                show_forks(repos);
-                repos.update_shown_forks();
-            }),
-            ("Update all forks", Repos::update_all_forks),
-            ("a clone of the forks of homelab", |repos| {
-                one_chosen(repos, "homelab");
-                repos.enter_row();
-                repos.run_menu(MenuItem::Forks);
-            }),
+            (
+                "an update of api",
+                |repos| {
+                    one_chosen(repos, FORKS_OF);
+                    repos.update_chosen();
+                },
+                |ends| ends.api,
+            ),
+            (
+                "an update of three",
+                |repos| {
+                    repos.marked.push("DevAssist".to_owned());
+                    repos.update_chosen();
+                },
+                |ends| ends.three,
+            ),
+            ("Update all", Repos::update_all, |ends| ends.all),
+            (
+                "a fetch of the forks of api on their screen",
+                |repos| {
+                    show_forks(repos);
+                    repos.update_shown_forks();
+                },
+                |ends| ends.forks,
+            ),
+            ("Update all forks", Repos::update_all_forks, |ends| ends.forks),
+            (
+                "a clone of the forks of homelab",
+                |repos| {
+                    one_chosen(repos, "homelab");
+                    repos.enter_row();
+                    repos.run_menu(MenuItem::Forks);
+                },
+                |ends| ends.clone,
+            ),
         ]
     }
 
@@ -988,9 +1054,10 @@ mod tests {
     }
 
     /// Plays the run `ask` asks for on a fresh playing demo in `window`, a frame drawn after each step, checking after
-    /// every step what [`held_in`] and [`said_in`] check. With `cancel`, Cancel is pressed after that step: the next
-    /// ends the run, cancelled, and nothing plays after it. The steps it played.
-    fn play_on(window: &mut Window, what: &str, ask: fn(&mut Repos), cancel: Option<usize>, before: [usize; 5]) -> usize {
+    /// every step what [`held_in`] checks, and that the status line says only the demo's words, the held notice or
+    /// `words`. With `cancel`, Cancel is pressed after that step: the next ends the run, cancelled, and nothing plays
+    /// after it. The steps it played.
+    fn play_on(window: &mut Window, what: &str, ask: fn(&mut Repos), words: &[(String, bool)], cancel: Option<usize>, before: [usize; 5]) -> usize {
         window.restart(crate::session::Session::playing_demo(repos()));
         ask(window.session.repos_mut().unwrap());
         let mut now = std::time::Duration::ZERO;
@@ -1001,30 +1068,30 @@ mod tests {
             steps += 1;
             let step = format!("{what}, step {steps}");
             held_in(window.repos(), &step, Expect::Free, before);
-            said_in(window.repos(), &step, Says::Playing(&[]));
+            said_in(window.repos(), &step, Says::Playing(words));
             if cancel == Some(steps) {
                 assert!(window.session.playing() && window.shows(Which::Progress), "{step}: no run to cancel");
                 window.press("Cancel");
                 held_in(window.repos(), &format!("{step}, Cancel"), Expect::Free, before);
-                said_in(window.repos(), &format!("{step}, Cancel"), Says::Playing(&[]));
+                said_in(window.repos(), &format!("{step}, Cancel"), Says::Playing(words));
                 assert!(window.job().cancelling, "{step}: Cancel did not reach the run");
                 now += window.session.tick_at(now);
                 window.frame(Vec::new());
                 let repos = window.repos();
                 assert!(!window.session.playing() && repos.job.as_ref().is_some_and(|job| job.cancelled && !job.running()), "{step}: not cancelled");
-                assert_eq!(repos.status, "Cancelled.", "{step}: the run's end said otherwise");
+                assert_eq!(repos.status, devassist_core::repos::state::CANCELLED, "{step}: the run's end said otherwise");
                 let was = played_so_far(repos);
                 for _ in 0..5 {
                     now += window.session.tick_at(now);
                     window.frame(Vec::new());
                     held_in(window.repos(), &format!("{step}, after its cancel"), Expect::Free, before);
-                    said_in(window.repos(), &format!("{step}, after its cancel"), Says::Playing(&[]));
+                    said_in(window.repos(), &format!("{step}, after its cancel"), Says::Playing(words));
                     assert_eq!(played_so_far(window.repos()), was, "{step}: it played on after its cancel");
                 }
                 return steps;
             }
             if !window.session.playing() {
-                assert!(window.repos().job.as_ref().is_some_and(|job| job.result.is_some()), "{step}: it ended without a result");
+                assert!(window.repos().job.as_ref().is_some_and(|job| job.result.is_some() && !job.cancelled), "{step}: it ended without a result");
                 return steps;
             }
             assert!(steps < 1000, "{what}: it never ended");
@@ -1036,12 +1103,16 @@ mod tests {
         let _live = crate::session::tests::live_git();
         let before = reached_now();
         let mut window = Window::new(crate::session::Session::playing_demo(repos()));
-        for (what, ask) in played_asks() {
-            let steps = play_on(&mut window, what, ask, None, before);
+        for (what, ask, end) in played_asks() {
+            let words = words_of(&end(play_ends()));
+            let steps = play_on(&mut window, what, ask, &words, None, before);
             assert!(steps > 3, "{what}: {steps} steps");
+            // It ended with exactly its end.
+            let (_, end) = end(play_ends());
+            assert_eq!(window.repos().job.as_ref().unwrap().result.as_ref(), Some(&end), "{what}: it ended otherwise");
             // Cancelled early, half way and late.
             for at in [1, steps / 2, steps - 2] {
-                play_on(&mut window, &format!("{what}, cancelled at {at}"), ask, Some(at), before);
+                play_on(&mut window, &format!("{what}, cancelled at {at}"), ask, &words, Some(at), before);
             }
         }
     }
@@ -1066,15 +1137,15 @@ mod tests {
     }
 
     /// What the walk of a playing demo checks after the press `what`: nothing ran, was written or reached out, and the
-    /// status line says only the demo's words, the held notice or a played run's words, `labels` the queue's.
-    fn still_playing(repos: &Repos, what: &str, labels: &[String], before: [usize; 5]) {
+    /// status line says only the demo's words, the held notice or `words`.
+    fn still_playing(repos: &Repos, what: &str, words: &[(String, bool)], before: [usize; 5]) {
         held_in(repos, what, Expect::Free, before);
-        said_in(repos, what, Says::Playing(labels));
+        said_in(repos, what, Says::Playing(words));
     }
 
     /// Plays on in `window` until nothing plays, checking each step; a failed run's dialog is closed with Close, so
     /// what was asked meanwhile plays.
-    fn play_out_on(window: &mut Window, now: &mut std::time::Duration, labels: &[String], before: [usize; 5]) {
+    fn play_out_on(window: &mut Window, now: &mut std::time::Duration, labels: &[(String, bool)], before: [usize; 5]) {
         for steps in 1..5000 {
             *now += window.session.tick_at(*now);
             window.frame(Vec::new());
@@ -1093,17 +1164,31 @@ mod tests {
 
     #[test]
     fn a_playing_demo_runs_nothing_whatever_is_pressed_while_it_plays() {
-        use devassist_core::repos::state::Queued;
+        use devassist_core::repos::state::{Queued, update_batch_result, update_job};
         let _live = crate::session::tests::live_git();
         let before = reached_now();
         let label = |task: Queued| task.label();
         let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
-        let labels = [
-            label(Queued::Update(names(&["api", "web"]))),
-            label(Queued::UpdateAll),
-            label(Queued::Forks(names(&[FORKS_OF]))),
-            label(Queued::Forks(names(&["homelab"]))),
+        // The runs in turn: api and web; Update all twice, asked while api had not been updated (api, web, DevAssist and
+        // old-blog, eight left out), the first played after api and web were, so only DevAssist has news and nothing
+        // fails, the second with nothing new at all; the forks of api; those of homelab.
+        let ends = play_ends();
+        let all = update_job(names(&["api", "web", "DevAssist", "old-blog"]), Some(8)).title;
+        let titles = [update_job(names(&["api", "web"]), None).title, all, ends.forks.0.clone(), ends.clone.0.clone()];
+        let results = [
+            update_batch_result(2, 0, &[], 2),
+            update_batch_result(1, 11, &[], 12),
+            update_batch_result(0, 12, &[], 12),
+            ends.forks.1.clone(),
+            ends.clone.1.clone(),
         ];
+        let queued = [
+            (label(Queued::UpdateAll), 1),
+            (label(Queued::UpdateAll), 2),
+            (label(Queued::Forks(names(&[FORKS_OF]))), 3),
+            (label(Queued::Forks(names(&["homelab"]))), 4),
+        ];
+        let labels = played_words(&titles, &results, &queued);
         let mut window = Window::new(crate::session::Session::playing_demo(repos()));
         let mut now = std::time::Duration::ZERO;
         let mut step = |window: &mut Window, what: &str| {
@@ -1150,6 +1235,9 @@ mod tests {
             press(&mut window);
             window.frame(Vec::new());
             still_playing(window.repos(), what, &labels, before);
+            if what == "l" {
+                assert!(window.shows(Which::Progress) && window.job().running(), "l did not show the run where it is");
+            }
             step(&mut window, &format!("a step after {what}"));
         }
         assert_eq!(window.repos().job_stamp(), 1, "a run asked while one played did not wait for it");
@@ -1157,9 +1245,20 @@ mod tests {
         // Each asked run played, in turn: the update, Update all twice, the forks of api, those of homelab.
         assert_eq!(window.repos().job_stamp(), 5);
         assert!(window.repos().job.as_ref().unwrap().title.ends_with("homelab"));
+    }
 
+    #[test]
+    fn a_playing_demo_runs_nothing_whatever_is_pressed_on_the_forks_while_it_plays() {
+        use devassist_core::repos::state::Queued;
+        let _live = crate::session::tests::live_git();
+        let before = reached_now();
+        let ends = play_ends();
         // The forks screen's "Fetch the forks", and `u` there while it plays; back to the table and to the forks.
-        let labels = [label(Queued::Forks(names(&[FORKS_OF])))];
+        let labels = played_words(
+            std::slice::from_ref(&ends.forks.0),
+            std::slice::from_ref(&ends.forks.1),
+            &[(Queued::Forks(vec![FORKS_OF.to_owned()]).label(), 1)],
+        );
         let mut opened = repos();
         show_forks(&mut opened);
         let mut win = Win::new(crate::session::Session::playing_demo(opened));
