@@ -245,6 +245,29 @@ pub struct Behind<'a> {
     pub rim_scale: f32,
     /// Pixels per point of the pane's picture.
     pub picture_scale: f32,
+    /// `soft` and `rim` as the shader takes them, made once ([`Encoded`]); `None` to make them at each pane.
+    pub encoded: Option<Encoded<'a>>,
+}
+
+/// The two pictures of a [`Behind`] in display colours as bytes ([`encode`]), as the glass shader takes them, each
+/// with a key that names those bytes on the GPU ([`gpu::new_key`]): made once for a backdrop and lent to every pane
+/// drawn over it, so that a pane neither encodes them nor copies them to the GPU again. They must be `encode` of that
+/// `Behind`'s own `soft` and `rim`.
+// New code, not from Quill.
+#[derive(Clone, Copy)]
+pub struct Encoded<'a> {
+    /// `soft`'s bytes and their key.
+    pub soft: (&'a [u8], u64),
+    /// `rim`'s bytes and their key.
+    pub rim: (&'a [u8], u64),
+}
+
+/// A picture in linear light (as [`prepare`] makes it) as the glass shader takes it: premultiplied RGBA bytes in
+/// display colours.
+// New code, not from Quill: the shader's own encoding, made public so it can be done once.
+#[must_use]
+pub fn encode(bitmap: &Bitmap) -> Vec<u8> {
+    to_display(bitmap).bytes()
 }
 
 /// One pane: its rectangle in points (x, y, width, height), its corner radius, and the numbers it is drawn with.
@@ -454,11 +477,16 @@ fn glass(program: &Program, behind: &Behind<'_>, pane: &Pane, size: (usize, usiz
         "u_light" => [light[0], light[1], 0.0, 0.0],
         _ => [0.0; 4],
     });
-    let encode = |bitmap: &Bitmap| Bitmap { w: bitmap.w, h: bitmap.h, px: bitmap.px.iter().map(|p| recode(*p, to_gamma)).collect() }.bytes();
-    let (soft, sharp) = (encode(behind.soft), encode(behind.rim));
+    let made;
+    let ((soft, soft_key), (sharp, sharp_key)) = if let Some(encoded) = behind.encoded {
+        ((encoded.soft.0, Some(encoded.soft.1)), (encoded.rim.0, Some(encoded.rim.1)))
+    } else {
+        made = (encode(behind.soft), encode(behind.rim));
+        ((made.0.as_slice(), None), (made.1.as_slice(), None))
+    };
     let inputs = [
-        gpu::Input { rgba: &soft, w: whole(behind.soft.w)?, h: whole(behind.soft.h)?, mirror: true },
-        gpu::Input { rgba: &sharp, w: whole(behind.rim.w)?, h: whole(behind.rim.h)?, mirror: true },
+        gpu::Input { rgba: soft, w: whole(behind.soft.w)?, h: whole(behind.soft.h)?, mirror: true, key: soft_key },
+        gpu::Input { rgba: sharp, w: whole(behind.rim.w)?, h: whole(behind.rim.h)?, mirror: true, key: sharp_key },
     ];
     let bytes = gpu::run(program, (whole(size.0)?, whole(size.1)?), &block, &inputs)?;
     Bitmap::from_bytes(size.0, size.1, &bytes).ok_or_else(|| "the GPU returned a picture of the wrong size".to_owned())
@@ -482,7 +510,7 @@ mod tests {
 
     impl Backdrop {
         fn as_behind(&self) -> Behind<'_> {
-            Behind { soft: &self.soft, rim: &self.rim, scale: self.scale, rim_scale: self.scale, picture_scale: self.scale }
+            Behind { soft: &self.soft, rim: &self.rim, scale: self.scale, rim_scale: self.scale, picture_scale: self.scale, encoded: None }
         }
     }
 
@@ -688,13 +716,38 @@ mod tests {
 
     // After Quill's test of the same name, over the photo instead of a checkerboard.
     #[test]
+    fn a_pane_over_a_backdrop_encoded_once_is_the_same_picture_byte_for_byte() {
+        // The shader's own encoding is what was done at each pane before.
+        let picture = photo(1);
+        let (soft, rim) = (prepare(&picture, 24.0, 1.0), prepare(&picture, 4.8, 1.0));
+        let old = |bitmap: &Bitmap| Bitmap { w: bitmap.w, h: bitmap.h, px: bitmap.px.iter().map(|p| recode(*p, to_gamma)).collect() }.bytes();
+        let (soft_bytes, rim_bytes) = (encode(&soft), encode(&rim));
+        assert!(soft_bytes == old(&soft) && rim_bytes == old(&rim));
+        if !shader_runs() {
+            return;
+        }
+        let keys = [gpu::new_key(), gpu::new_key()];
+        let plain = Behind { soft: &soft, rim: &rim, scale: 1.0, rim_scale: 1.0, picture_scale: 1.0, encoded: None };
+        let encoded = Encoded { soft: (&soft_bytes, keys[0]), rim: (&rim_bytes, keys[1]) };
+        let once = Behind { encoded: Some(encoded), ..plain };
+        // A capsule, a menu and a dialog; each drawn twice over the encoded backdrop: the first copies it to the GPU,
+        // the second finds it there.
+        for rect in [[30.0, 20.0, 120.0, 36.0], [40.0, 30.0, 240.0, 330.0], [10.0, 10.0, 480.0, 260.0]] {
+            let pane = pane(rect, 18.0, true);
+            let before = draw(&plain, &pane).unwrap().bytes();
+            assert_eq!(draw(&once, &pane).unwrap().bytes(), before, "{rect:?}: first");
+            assert_eq!(draw(&once, &pane).unwrap().bytes(), before, "{rect:?}: again");
+        }
+    }
+
+    #[test]
     fn the_rim_bends_what_is_behind_it_and_the_middle_does_not() {
         if !shader_runs() {
             return;
         }
         let picture = photo(2);
         let (soft, rim) = (prepare(&picture, 0.0, 2.0), prepare(&picture, 0.0, 2.0));
-        let behind = Behind { soft: &soft, rim: &rim, scale: 2.0, rim_scale: 2.0, picture_scale: 2.0 };
+        let behind = Behind { soft: &soft, rim: &rim, scale: 2.0, rim_scale: 2.0, picture_scale: 2.0, encoded: None };
         let clear = |refraction: u8| {
             let material = Material::read(&json!({"type": "liquid_glass", "variant": "clear", "appearance": "light",
                 "advanced": {"refraction": refraction, "highlight": 0, "blur": 0}}))
@@ -725,7 +778,7 @@ mod tests {
         let mut backdrop = Bitmap::new(10, 10);
         backdrop.fill([0.5, 0.5, 0.5, 1.0]);
         let soft = prepare(&backdrop, 0.0, 0.1);
-        let behind = Behind { soft: &soft, rim: &soft, scale: 0.1, rim_scale: 0.1, picture_scale: 1.0 };
+        let behind = Behind { soft: &soft, rim: &soft, scale: 0.1, rim_scale: 0.1, picture_scale: 1.0, encoded: None };
         let picture = frosted(&behind, &pane([0.0, 0.0, 30.0, 30.0], 0.0, false)).unwrap();
         let middle = picture.px[15 * picture.w + 15];
         for (x, y) in [(0, 0), (1, 1), (0, 10), (10, 0), (2, 2), (2, 15), (15, 2)] {
@@ -747,9 +800,9 @@ mod tests {
             let pane = material_pane(RECT, 32.0, "frosted", appearance);
             let (blur, rim_blur) = (pane.params.blur, pane.params.blur * RIM_BLUR);
             let (soft, rim) = (prepare(&picture, blur, 1.0), prepare(&picture, rim_blur, 1.0));
-            let full = frosted(&Behind { soft: &soft, rim: &rim, scale: 1.0, rim_scale: 1.0, picture_scale: 1.0 }, &pane).unwrap();
+            let full = frosted(&Behind { soft: &soft, rim: &rim, scale: 1.0, rim_scale: 1.0, picture_scale: 1.0, encoded: None }, &pane).unwrap();
             let (soft, rim) = (prepare(&half, blur, 0.5), prepare(&half, rim_blur, 0.5));
-            let coarse = frosted(&Behind { soft: &soft, rim: &rim, scale: 0.5, rim_scale: 0.5, picture_scale: 1.0 }, &pane).unwrap();
+            let coarse = frosted(&Behind { soft: &soft, rim: &rim, scale: 0.5, rim_scale: 0.5, picture_scale: 1.0, encoded: None }, &pane).unwrap();
             assert_eq!((coarse.w, coarse.h), (full.w, full.h), "the picture keeps its own scale");
             let channels = f64::from(u32::try_from(full.px.len() * 4).unwrap());
             let total: f64 = full.px.iter().zip(&coarse.px).flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| f64::from((a - b).abs()))).sum();
@@ -780,7 +833,7 @@ mod tests {
             assert_eq!((sheet.w, sheet.h), (soft.w, soft.h), "the sheet is the size of what it frosts");
             assert!(sheet.px.iter().all(|p| (p[3] - 1.0).abs() < 1e-4), "{appearance}: the sheet is opaque");
             let pane = Pane { rect: RECT, radius: 16.0, params };
-            let drawn = frosted(&Behind { soft: &soft, rim: &soft, scale: 1.0, rim_scale: 1.0, picture_scale: 1.0 }, &pane).unwrap();
+            let drawn = frosted(&Behind { soft: &soft, rim: &soft, scale: 1.0, rim_scale: 1.0, picture_scale: 1.0, encoded: None }, &pane).unwrap();
             let (shape, centre) = (pane.shape(), pane.centre());
             let mut compared = 0;
             for y in 0..drawn.h {
@@ -842,7 +895,7 @@ mod tests {
                 for appearance in ["light", "dark"] {
                     let pane = material_pane(RECT, RADIUS, kind, appearance);
                     let (soft, rim) = (prepare(&picture, pane.params.blur, at), prepare(&picture, pane.params.blur * RIM_BLUR, at));
-                    let behind = Behind { soft: &soft, rim: &rim, scale: at, rim_scale: at, picture_scale: at };
+                    let behind = Behind { soft: &soft, rim: &rim, scale: at, rim_scale: at, picture_scale: at, encoded: None };
                     let drawn = draw(&behind, &pane).unwrap();
                     assert_eq!((drawn.w, drawn.h), (260 * usize::from(scale), 140 * usize::from(scale)));
                     let cpu = frosted(&behind, &pane).unwrap();

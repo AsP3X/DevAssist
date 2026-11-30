@@ -13,8 +13,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use devassist_glass::gpu;
 use devassist_glass::material::Params;
-use devassist_glass::pane::{self, Behind, Pane, RIM_BLUR, sigma};
+use devassist_glass::pane::{self, Behind, Encoded, Pane, RIM_BLUR, sigma};
 use devassist_glass::raster::{self, Bitmap};
 use egui::{Color32, Context, Pos2, Rect, Stroke, TextureHandle, TextureId, TextureOptions};
 use image::RgbaImage;
@@ -302,11 +303,14 @@ pub fn wallpaper(scene: &Scene) -> Option<Wallpaper> {
 }
 
 /// The wallpaper made ready for panes of one blur, each copy as coarse as what it shows allows: blurred in linear
-/// light for their body, and, once a glass pane needs it, only lightly for its rim.
+/// light for their body, and, once a glass pane needs it, only lightly for its rim; and, once the glass shader is to
+/// draw over them, the two as the shader takes them, each with its key on the GPU (`pane::Encoded`), made once for
+/// every pane instead of at each.
 struct Prepared {
     soft: Bitmap,
     scale: f32,
     rim: Option<(Bitmap, f32)>,
+    encoded: Option<[(Vec<u8>, u64); 2]>,
 }
 
 /// `wallpaper` (display colours) blurred by `radius` points in linear light, at the scale the blur and what the
@@ -330,14 +334,27 @@ fn prepare_coarse(wallpaper: &Wallpaper, scene: &Scene, radius: f32) -> (Bitmap,
 fn behind<'a>(prepared: &'a mut HashMap<u32, Prepared>, wallpaper: &Wallpaper, scene: &Scene, params: &Params, picture_scale: f32) -> Behind<'a> {
     let kept = prepared.entry(params.blur.to_bits()).or_insert_with(|| {
         let (soft, scale) = prepare_coarse(wallpaper, scene, params.blur);
-        Prepared { soft, scale, rim: None }
+        Prepared { soft, scale, rim: None, encoded: None }
     });
     if params.glass && kept.rim.is_none() {
         kept.rim = Some(prepare_coarse(wallpaper, scene, params.blur * RIM_BLUR));
     }
+    // Only the glass shader reads them, and it runs only with a GPU device.
+    if params.glass
+        && gpu::ready()
+        && kept.encoded.is_none()
+        && let Some((rim, _)) = &kept.rim
+    {
+        kept.encoded = Some([(pane::encode(&kept.soft), gpu::new_key()), (pane::encode(rim), gpu::new_key())]);
+    }
     // A frosted pane shows no rim; it is lent the body's picture, which it doesn't read.
     let (rim, rim_scale) = kept.rim.as_ref().map_or((&kept.soft, kept.scale), |(rim, scale)| (rim, *scale));
-    Behind { soft: &kept.soft, rim, scale: kept.scale, rim_scale, picture_scale }
+    let encoded = kept
+        .encoded
+        .as_ref()
+        .filter(|_| params.glass)
+        .map(|[soft, rim]| Encoded { soft: (soft.0.as_slice(), soft.1), rim: (rim.0.as_slice(), rim.1) });
+    Behind { soft: &kept.soft, rim, scale: kept.scale, rim_scale, picture_scale, encoded }
 }
 
 /// What `pane` draws `want` as in `scene`, or `None` for one without area.

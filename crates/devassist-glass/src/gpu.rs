@@ -2,7 +2,8 @@
 // Imports: `crate::app::lock` is `crate::sync::lock`.
 // Renamed: `install_for_tests` is `install_own_device`, public and in every build (no longer `#[cfg(test)]`).
 // Its doc text is Quill's, written when it was test-only.
-// New code, not from Quill: `ADAPTER`, which `install_own_device` fills with its adapter's kind, and `software`.
+// New code, not from Quill: `ADAPTER`, which `install_own_device` fills with its adapter's kind, and `software`;
+// `Input::key`, `new_key` and `Gpu::inputs`, which keep the textures of the inputs that come again.
 
 //! Runs a compiled shader on the GPU and reads the picture it drew back into memory.
 //!
@@ -35,6 +36,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ROW_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 /// How long to wait for the GPU to hand a picture back.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How many inputs with a key the device keeps as textures: the newest; a window's panes share two.
+const INPUTS_KEPT: usize = 4;
 
 /// The window's GPU device, with what has been built on it for shaders.
 struct Gpu {
@@ -45,7 +48,12 @@ struct Gpu {
     pipelines: Mutex<HashMap<u64, Arc<Built>>>,
     /// Held while one picture is drawn and read back.
     busy: Mutex<()>,
+    /// The textures of the last inputs that came with a key, newest last: each key, its size and its texture.
+    inputs: Mutex<Vec<KeptInput>>,
 }
+
+/// An input's texture kept on the device: its key, its size and the texture.
+type KeptInput = (u64, (u32, u32), wgpu::Texture);
 
 struct Built {
     pipeline: wgpu::RenderPipeline,
@@ -73,7 +81,7 @@ pub fn install(device: wgpu::Device, queue: wgpu::Queue) {
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(VERTEX)),
     });
     // A second call would only find the same device already kept.
-    let _ = GPU.set(Gpu { device, queue, vertex, pipelines: Mutex::default(), busy: Mutex::default() });
+    let _ = GPU.set(Gpu { device, queue, vertex, pipelines: Mutex::default(), busy: Mutex::default(), inputs: Mutex::default() });
 }
 
 /// Whether there is a GPU device to run shaders on.
@@ -119,6 +127,17 @@ pub struct Input<'a> {
     pub h: u32,
     /// Whether the picture mirrors past its edges; else its edge pixels repeat.
     pub mirror: bool,
+    /// A number that names these bytes for as long as they are given under it ([`new_key`]): the device keeps the
+    /// texture made of them and uses it again when they come again, instead of copying them to the GPU again. `None`
+    /// for bytes given once.
+    pub key: Option<u64>,
+}
+
+/// A number no other call gives, for [`Input::key`].
+#[must_use]
+pub fn new_key() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The value of a future that is ready at once, as wgpu's are outside the browser.
@@ -240,6 +259,32 @@ impl Gpu {
         })
     }
 
+    /// The texture of `input`: the one kept under its key when it has one of that size, else made of its bytes now
+    /// (and kept under its key, the oldest kept going when there are more than [`INPUTS_KEPT`]).
+    fn input_texture(&self, input: &Input<'_>) -> wgpu::Texture {
+        let size = (input.w, input.h);
+        if let Some(key) = input.key
+            && let Some((.., texture)) = lock(&self.inputs).iter().find(|(kept, at, _)| *kept == key && *at == size)
+        {
+            return texture.clone();
+        }
+        let texture = self.texture(size, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            input.rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(input.w * 4), rows_per_image: Some(input.h) },
+            wgpu::Extent3d { width: input.w, height: input.h, depth_or_array_layers: 1 },
+        );
+        if let Some(key) = input.key {
+            let mut kept = lock(&self.inputs);
+            kept.retain(|(other, ..)| *other != key);
+            kept.push((key, size, texture.clone()));
+            let over = kept.len().saturating_sub(INPUTS_KEPT);
+            kept.drain(..over);
+        }
+        texture
+    }
+
     fn draw(&self, program: &Program, size: (u32, u32), block: &[u8], inputs: &[Input<'_>]) -> Result<Vec<u8>, String> {
         let built = self.built(program);
         let uniforms = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -256,13 +301,7 @@ impl Gpu {
             if input.w == 0 || input.h == 0 || input.rgba.len() != bytes {
                 return Err("a picture given to the shader has the wrong size".to_owned());
             }
-            let texture = self.texture((input.w, input.h), wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                input.rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(input.w * 4), rows_per_image: Some(input.h) },
-                wgpu::Extent3d { width: input.w, height: input.h, depth_or_array_layers: 1 },
-            );
+            let texture = self.input_texture(input);
             views.push(texture.create_view(&wgpu::TextureViewDescriptor::default()));
             let address = if input.mirror { wgpu::AddressMode::MirrorRepeat } else { wgpu::AddressMode::ClampToEdge };
             samplers.push(self.device.create_sampler(&wgpu::SamplerDescriptor {
