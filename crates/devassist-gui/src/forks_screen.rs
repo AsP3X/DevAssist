@@ -402,8 +402,10 @@ fn title_and_top(painter: &Painter, layout: &Layout, whole: &str, actions: [f32;
 #[must_use]
 pub fn plan(view: &ForksView, layout: &Layout, painter: &Painter) -> Plan {
     let panel = layout.panel;
-    let chosen = view.chosen().map(|fork| fork.owner.clone());
-    let rows = view.rows().into_iter().map(|fork| row(fork, chosen.as_ref() == Some(&fork.owner))).collect();
+    // The core's rows once: the highlighted one is found among them.
+    let shown = view.rows();
+    let chosen = view.chosen_in(&shown).map(|fork| fork.owner.clone());
+    let rows = shown.into_iter().map(|fork| row(fork, chosen.as_ref() == Some(&fork.owner))).collect();
     let sorted = match view.sort {
         ForkSort::Changed => Sorted::Ahead,
         ForkSort::Newest => Sorted::Newest,

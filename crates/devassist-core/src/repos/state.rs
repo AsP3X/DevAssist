@@ -623,7 +623,12 @@ impl ForksView {
 
     /// The highlighted fork, or the first one when none is.
     pub fn chosen(&self) -> Option<&gitops::ForkInfo> {
-        let rows = self.rows();
+        self.chosen_in(&self.rows())
+    }
+
+    /// `chosen`, among `rows`: what `rows` gave, for a caller that has
+    /// them already.
+    pub fn chosen_in<'a>(&self, rows: &[&'a gitops::ForkInfo]) -> Option<&'a gitops::ForkInfo> {
         self.selected
             .as_ref()
             .and_then(|owner| rows.iter().find(|fork| &fork.owner == owner).copied())
