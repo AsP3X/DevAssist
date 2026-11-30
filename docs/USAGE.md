@@ -649,17 +649,30 @@ The window's controls move from one look to the next instead of switching:
 - The bars for ahead and behind, and the progress bar, grow or shrink to their
   new length. A progress bar that starts over goes back at once.
 - The words on the status bar fade into the next ones.
-- A menu or a dialog fades in and settles from a little smaller, and fades out
-  when it closes.
-- What a screen or a part brings fades in and slides a few points into its
-  place: the sidebar when it is shown, the forks screen when it opens and the
-  table when you go back, the folder field's suggestions, the pause line of a
-  fetch of forks, and the rows of a group when it is unfolded. The rows below a
-  fold glide up or down.
+- A menu springs open from the corner nearest what opened it: from half its
+  size, a little past its size and back. Its lines come in just behind its
+  pane. A side menu springs from its edge next to its line. A dialog springs
+  the same way from 86% of its size, out of the button or the menu line you
+  clicked, or out of its middle when a key opened it. When a menu or a dialog
+  closes it shrinks back towards where it came from and fades out.
+- The forks screen and the table swap as a pair: going to the forks, the table
+  slides 32 points to the left and is gone in the first half of the swap while
+  the forks slide in from the right and fade in; going back, the other way.
+  All the screen draws goes with its page: the actions in the top row, the
+  toolbar and the panel. Going back halfway through turns both around from
+  where they are.
+- What a part brings fades in and slides a few points into its place: the
+  sidebar when it is shown, the forks screen when you come back to it from
+  another page, the folder field's suggestions, the pause line of a fetch of
+  forks, and the rows of a group when it is unfolded. The rows below a fold
+  glide up or down.
 
 The panes of glass do not move: the sidebar hiding, a dialog growing and the
 forks replacing the table change their glass in one step, and only what is on
-them fades in. A click while something moves acts where it will come to rest.
+them fades in, grows or slides. New glass takes a moment to make; a menu or a
+dialog that opens, one that closes and a swap of pages wait for that frame and
+start after it, so it never cuts them short. A click while something moves acts
+where it will come to rest.
 `--no-motion` draws every change at its end at once. A `--screenshot` run
 never moves. There is no setting for it, and the system's own "reduce motion"
 setting is not read.

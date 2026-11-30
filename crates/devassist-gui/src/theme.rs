@@ -583,8 +583,8 @@ pub const MOTION_TINT: f32 = 0.12;
 /// How long a control takes to sink as it is pressed, and to come back as it is let go, in seconds.
 pub const MOTION_PRESS: f32 = 0.08;
 /// How long a menu or dialog takes to open, in seconds: it grows from its opening scale ([`MENU_OPEN_SCALE`],
-/// [`DIALOG_OPEN_SCALE`]) past its size and springs back to it ([`OPEN_OVERSHOOT`]), and is solid after the first
-/// [`OPEN_FADE_SHARE`] of this time.
+/// [`DIALOG_OPEN_SCALE`]) past its size and springs back to it ([`OPEN_OVERSHOOT`], [`DIALOG_OVERSHOOT`]), and is
+/// solid after the first [`OPEN_FADE_SHARE`] of this time.
 pub const MOTION_OPEN: f32 = 0.26;
 /// How long a menu or dialog takes to close, in seconds: its last picture shrinks from the scale it had towards its
 /// closing scale ([`MENU_CLOSE_SCALE`], [`DIALOG_CLOSE_SCALE`]) while it fades out.

@@ -46,11 +46,15 @@ What changed in each version of DevAssist. The format follows
 - **The window's controls move.** A control's tint, a pressed control, the
   highlight of the table and of the forks, the chosen segment and the
   sidebar's chosen page, the ahead and behind bars, the progress bar and the
-  status notice change smoothly instead of at once. Menus and dialogs fade in
-  and settle, and fade out. What a screen or a part brings fades in and slides
-  into place: the sidebar, the forks screen and the table, a folder field's
-  suggestions, a fetch's pause line and the rows of an unfolded group, and the
-  rows below a fold glide. The glass panes themselves never move.
+  status notice change smoothly instead of at once. Menus and dialogs spring
+  open from what opened them (a dialog from the button or line you clicked)
+  and shrink back as they close. The forks screen and the table swap as a
+  pair: one slides out as the other slides in, the top row's actions with
+  them. What a part brings fades in and slides into place: the sidebar, a
+  folder field's suggestions, a fetch's pause line and the rows of an unfolded
+  group, and the rows below a fold glide. The glass panes themselves never
+  move, and a movement that starts in a frame that made new glass starts after
+  it.
   `--no-motion` draws every change at its end at once; a `--screenshot` run
   never moves. There is no setting for it, and the system's "reduce motion"
   setting is not read.

@@ -135,10 +135,14 @@ The times and sizes are constants in `theme.rs`:
 |---|---|
 | `MOTION_TINT` | A control's tint following the pointer (hover, chosen, ticked) |
 | `MOTION_PRESS` | A control sinking when pressed and coming back |
-| `MOTION_OPEN`, `OPEN_SCALE` | A menu or dialog fading in and growing from this share of its size |
-| `MOTION_CLOSE` | A menu or dialog fading out |
+| `MOTION_OPEN`, `MENU_OPEN_SCALE`, `DIALOG_OPEN_SCALE` | A menu or dialog springing open from this share of its size |
+| `OPEN_OVERSHOOT`, `DIALOG_OVERSHOOT` | The tension of a menu's and of a dialog's spring (`motion::spring`): both peak at a scale of about 1.02 |
+| `OPEN_FADE_SHARE` | The share of `MOTION_OPEN` after which the pane is solid; a menu's lines take the whole time |
+| `MOTION_CLOSE`, `MENU_CLOSE_SCALE`, `DIALOG_CLOSE_SCALE` | A menu or dialog shrinking towards this share of its size as it fades out |
+| `MOTION_PAGE`, `PAGE_SLIDE` | The forks and the table swapping: each slides this far over the whole time |
+| `PAGE_OUT_SHARE`, `PAGE_IN_FROM` | The share of `MOTION_PAGE` over which the page that goes fades out, and the share from which the page that comes fades in |
 | `MOTION_GLIDE`, `GLIDE_REACH` | A mark gliding to another place, and how far from its place a row that glides after a fold starts, at most |
-| `MOTION_ARRIVE`, `ARRIVE_SLIDE` | What a screen or a part brings fading in and sliding this far |
+| `MOTION_ARRIVE`, `ARRIVE_SLIDE` | What a part brings fading in and sliding this far |
 | `PRESSED_STRENGTH`, `PRESS_SINK` | How much stronger a pressed tint is, and how far the content sinks |
 | `SUBMENU_INTENT`, `SUBMENU_GRACE` | The rest that opens the side menu, and how long it stays open while the pointer goes to it |
 
@@ -152,6 +156,25 @@ every hit rect is the final one. Hiding the sidebar, a dialog
 growing or the forks screen replacing the table change their glass in one step,
 and only what is drawn on it fades in or slides. The tests count the bakes with
 motion on and off and require the same number.
+
+How the overlay moves (`overlay.rs`): each menu, side menu and dialog is a
+`Part`, drawn at its final places and then faded and scaled as its `Shown` says
+(`Shown::at`: the spring, about the part's anchor). The anchor is
+`menu_origin` for a menu, `side_origin` for a side menu, and `dialog_origin`
+for a dialog: the press of the primary button that opened it, in its pass or
+the one before (`opened_by`), or its middle. A part that is no longer drawn
+leaves its last picture as a `Ghost` (`fade_out`): paint only, on its own layer,
+shrinking about the same anchor (`Shown::closing`). How the pages swap
+(`swap.rs`): with motion on, `Pages::draw` keeps the page's last picture
+(`widgets::arriving_in`, no pane in it); when the table and the forks change
+places, that picture becomes the page's ghost, paint only, cut to the page's
+area (the top row's actions, the toolbar and the panel), sliding away
+(`swap::leaving`) while the new page comes (`swap::coming`).
+
+A frame that bakes glass is slow, so the time of what starts in it starts in
+the next frame (`baker::baked_now`): a part's opening (`opening_time`), a ghost
+left behind in that frame, and a swap. Each waits for that one frame at most,
+so a window that bakes again and again still moves.
 
 In tests motion is off. Every test context is made by `widgets::tests::context()`
 or `widgets::tests::bare()`, which turn it off (a test checks that no other
@@ -335,7 +358,8 @@ use. The root package turns it on as a dev-dependency.
 | `src/widgets.rs` | The small pieces the screens are drawn with: checkbox, cut-off text, capsule of actions, text field, and the folder field with its suggestions (`folder_field`) |
 | `src/repos_screen.rs` | The Repositories screen: its toolbar, its keys and what it shows when there is no table |
 | `src/forks_screen.rs` | The forks of one repository, a screen of the Repositories page that takes the table's place while the core has an overview of forks open: its top row, toolbar, columns, keys and status bar |
-| `src/overlay.rs` | What every menu and dialog shares: the shield, the scrim, the pane's glass, the buttons and how Tab walks them |
+| `src/overlay.rs` | What every menu and dialog shares: the shield, the scrim, the pane's glass, the buttons and how Tab walks them, and how they spring open and shrink shut |
+| `src/swap.rs` | How the table and the forks swap as a pair: the ghost of the page that goes, and how each page is painted during the swap |
 | `src/menu.rs` | The row's menu: its lines, in the core's words and keys, the side menu of Migrate (its pane is placed by `overlay.rs`) and when it opens and closes, and the small menu of a fork |
 | `src/dialogs/mod.rs` | The bridge from the core's mode to the overlay, and the parts the dialogs share |
 | `src/dialogs/progress.rs` | The progress of a run, and the count and pause of a fetch of forks |
