@@ -1397,7 +1397,7 @@ mod tests {
     fn opening_times(frames: &[(f64, bool)]) -> Vec<f32> {
         let ctx = context();
         motion::set_on(&ctx, true);
-        let id = Id::new("a part that waits for its glass");
+        let id = Id::unique("a part that waits for its glass");
         let (mut since, mut times) = (None, Vec::new());
         for (time, bake) in frames {
             let input = RawInput { screen_rect: Some(window()), time: Some(*time), ..Default::default() };

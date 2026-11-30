@@ -1163,6 +1163,14 @@ fn pane_part(shape: &egui::Shape, sheet: &mut Option<Rect>) -> bool {
     }
 }
 
+/// The middle of what is seen of `clipped`: of its shape cut to its clip (a row half under its panel's edge is seen in
+/// the panel), or of the whole shape when none of it is seen.
+fn seen_middle(clipped: &egui::epaint::ClippedShape) -> egui::Pos2 {
+    let bounds = clipped.shape.visual_bounding_rect();
+    let seen = bounds.intersect(clipped.clip_rect);
+    if seen.is_positive() { seen.center() } else { bounds.center() }
+}
+
 /// Whether a part of the window is arriving now, kept in the context's data while its `contents` are drawn.
 #[derive(Clone, Copy, Debug)]
 struct Within;
@@ -1188,26 +1196,23 @@ pub(crate) fn within_arrival(ctx: &Context) -> bool {
 /// nothing, and two arrivals never stack: a part that arrives inside one that is arriving takes the outer's alone.
 /// Gives back what `contents` returned.
 pub(crate) fn arriving<R>(ctx: &Context, layer: egui::LayerId, arrival: Arrival, rooms: &[Rect], contents: impl FnOnce() -> R) -> R {
-    arriving_in(ctx, layer, Arriving { area: Rect::NOTHING, page: arrival, rest: arrival, keep: false }, rooms, contents).0
+    arriving_in(ctx, layer, Arriving { area: Rect::NOTHING, arrival, keep: false }, rooms, contents).0
 }
 
-/// How [`arriving_in`] paints what is drawn: what lies in `area` as `page` and the rest as `rest`, and whether the
-/// picture of what lies in `area` is kept.
+/// How [`arriving_in`] paints what is drawn, and whether the picture of what lies in `area` is kept.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Arriving {
-    /// The page's area: a shape whose middle lies in it is the page's.
+    /// The page's area: a shape whose middle, as far as it is seen (cut to its clip), lies in it is the page's.
     pub area: Rect,
-    /// How the page's shapes are painted.
-    pub page: Arrival,
-    /// How the other shapes are painted.
-    pub rest: Arrival,
+    /// How what is drawn is painted.
+    pub arrival: Arrival,
     /// Whether the page's shapes are given back as painted, for a ghost.
     pub keep: bool,
 }
 
-/// [`arriving`], with each shape whose middle lies in `how.area` painted as `how.page` and the rest as `how.rest`.
-/// With `how.keep`, also gives back the page's shapes (no pane among them) as they were painted, each cut to the room
-/// it lies in and to the area: the page's last picture, which a ghost repaints when another page comes in its place.
+/// [`arriving`] as `how.arrival` says. With `how.keep`, also gives back the page's shapes (those whose seen middle
+/// lies in `how.area`, no pane among them) as they were painted, each cut to the room it lies in and to the area: the
+/// page's last picture, which a ghost repaints when another page comes in its place.
 pub(crate) fn arriving_in<R>(
     ctx: &Context,
     layer: egui::LayerId,
@@ -1215,7 +1220,7 @@ pub(crate) fn arriving_in<R>(
     rooms: &[Rect],
     contents: impl FnOnce() -> R,
 ) -> (R, Vec<egui::epaint::ClippedShape>) {
-    let moving = (!how.page.whole() || !how.rest.whole()) && !within_arrival(ctx);
+    let moving = !how.arrival.whole() && !within_arrival(ctx);
     if !moving && !how.keep {
         return (contents(), Vec::new());
     }
@@ -1237,11 +1242,11 @@ pub(crate) fn arriving_in<R>(
                 if pane_part(&clipped.shape, &mut sheet) {
                     return;
                 }
-                let at = clipped.shape.visual_bounding_rect().center();
+                let at = seen_middle(clipped);
                 let room = rooms.iter().find(|room| room.contains(at));
                 let inside = how.area.contains(at);
                 if moving {
-                    let arrival = if inside { how.page } else { how.rest };
+                    let arrival = how.arrival;
                     if let Some(room) = room {
                         clipped.clip_rect = clipped.clip_rect.intersect(*room);
                     }
@@ -1280,6 +1285,29 @@ pub(crate) mod tests {
         let ctx = Context::default();
         crate::motion::set_on(&ctx, false);
         ctx
+    }
+
+    #[test]
+    fn a_shape_half_out_of_the_page_area_is_the_pages_by_the_part_of_it_that_is_seen() {
+        let ctx = bare();
+        let area = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 100.0));
+        // A row whose middle lies under the area's edge, but cut to the area: all that is seen of it is in the area.
+        let row = Rect::from_min_max(egui::pos2(10.0, 80.0), egui::pos2(190.0, 140.0));
+        let below = Rect::from_min_max(egui::pos2(10.0, 120.0), egui::pos2(190.0, 140.0));
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+        let mut kept = Vec::new();
+        ctx.run_ui(input, |ui| {
+            let how = Arriving { area, arrival: Arrival::WHOLE, keep: true };
+            kept = arriving_in(&ui.ctx().clone(), ui.layer_id(), how, &[area], || {
+                ui.painter().with_clip_rect(area).rect_filled(row, 0.0, Color32::RED);
+                // Not cut: wholly outside the area, not the page's.
+                ui.painter().rect_filled(below, 0.0, Color32::BLUE);
+            })
+            .1;
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(matches!(&kept[0].shape, egui::Shape::Rect(rect) if rect.rect == row) && area.contains_rect(kept[0].clip_rect));
     }
 
     /// Every test context comes from [`bare`], so none has motion on by accident: no other place in the crate's

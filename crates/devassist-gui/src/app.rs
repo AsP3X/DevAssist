@@ -331,29 +331,29 @@ impl Pages {
         let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
-        // The page that comes in another's place (the toolbar's and the panel's contents) swaps with it as a pair
-        // (`swap`): the forks come from the right as the table's ghost leaves to the left, the table back from the left
-        // as the forks' leave to the right. What the screen draws elsewhere (in the top row, in the status bar) fades in
-        // and slides a little from the same side. Its glass is whole at once.
+        // The page that comes in another's place (all the screen draws: its actions in the top row, its toolbar, its
+        // panel) swaps with it as a pair (`swap`): the forks come from the right as the table's ghost leaves to the
+        // left, the table back from the left as the forks' leave to the right. The forks after another page come as a
+        // thing that arrives does, a little from the right. Its glass is whole at once.
         let key = match &planned.forks {
             Some(_) => On::Forks(session.repos().and_then(|repos| repos.forks.as_ref()).map_or_default(|view| view.repo.clone())),
             None if planned.on_repositories => On::Table,
             None => On::Elsewhere,
         };
         let came = widgets::came(&ctx, screen_arrival(), key.clone());
-        let rest = match (&came, &key) {
-            (Some((since, _)), On::Forks(_)) => widgets::arrive(&ctx, screen_arrival().with(*since), vec2(ARRIVE_SLIDE, 0.0)),
-            (Some((since, On::Forks(_))), On::Table) => widgets::arrive(&ctx, screen_arrival().with(*since), vec2(-ARRIVE_SLIDE, 0.0)),
-            _ => widgets::Arrival::WHOLE,
-        };
         let swap = came.as_ref().and_then(|(since, from)| way(from, &key).map(|way| (*since, way)));
-        let page = self.swap.page(&ctx, &key, swap).unwrap_or(rest);
+        let page = self.swap.page(&ctx, &key, swap).unwrap_or_else(|| match (&came, &key) {
+            (Some((since, _)), On::Forks(_)) => widgets::arrive(&ctx, screen_arrival().with(*since), vec2(ARRIVE_SLIDE, 0.0)),
+            _ => widgets::Arrival::WHOLE,
+        });
         let layer = ui.layer_id();
-        // What comes stays inside the glass it is drawn on: the top row's and the toolbar's capsules, the panel.
+        // What comes stays inside the glass it is drawn on: the top row's and the toolbar's capsules, the panel, and
+        // the top row's room for the actions (the main button is a fill, no glass).
         let mut rooms: Vec<egui::Rect> = planned.wants().as_slice().iter().map(|want| want.rect).collect();
-        rooms.push(planned.layout.panel);
-        let area = planned.layout.toolbar.union(planned.layout.panel);
-        let how = widgets::Arriving { area, page, rest, keep: motion::on(&ctx) };
+        rooms.extend([planned.layout.panel, planned.layout.actions]);
+        let area = planned.layout.actions.union(planned.layout.toolbar).union(planned.layout.panel);
+        // The placeholder never swaps: its picture is not kept.
+        let how = widgets::Arriving { area, arrival: page, keep: motion::on(&ctx) && key != On::Elsewhere };
         let ((), kept) = widgets::arriving_in(&ctx, layer, how, &rooms, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
         self.swap.after(&ctx, layer, (&key, page), kept, area);
         // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
@@ -889,8 +889,9 @@ mod tests {
 
     #[test]
     fn a_page_slides_out_as_the_next_slides_in_and_back_the_other_way_and_no_glass_moves_or_bakes_more() {
-        // The forks table's head, the Repositories table's head, and a row of the sidebar, which never moves.
-        let words = ["Fork", "Repository", "Docker"];
+        // The forks table's head, the Repositories table's head, a row of the sidebar, which never moves, and each page's
+        // main button in the top row, outside the toolbar and the panel, which swaps with its page.
+        let words = ["Fork", "Repository", "Docker", "Fetch the forks", "Add repository"];
         let open = |window: &mut Running| demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
         let back = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
         let mut seen = Vec::new();
@@ -911,6 +912,8 @@ mod tests {
         assert_eq!(moving_forks.1.len(), 2, "the forks' first frame baked no glass, or its time did not wait for it");
         a_swap(still_forks, moving_forks, Way::Deeper, (0, 1));
         a_swap(still_table, moving_table, Way::Back, (1, 0));
+        a_swap(still_forks, moving_forks, Way::Deeper, (3, 4));
+        a_swap(still_table, moving_table, Way::Back, (4, 3));
     }
 
     #[test]
@@ -1235,7 +1238,11 @@ mod tests {
     fn what_comes_with_the_forks_stays_inside_the_glass_it_is_drawn_on() {
         let (mut window, _) = at_rest(true, true);
         demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
-        window.frame(0.01, Vec::new());
+        // The swap's first frame bakes the forks' glass, and its time starts in the next: a third of it later, all that
+        // comes is on its way.
+        for after in [0.01, 0.01, f64::from(theme::MOTION_PAGE) / 3.0] {
+            window.frame(after, Vec::new());
+        }
         let first: Vec<_> = window.inks.iter().cloned().zip(window.clips.iter().map(|(_, clip)| *clip)).collect();
         window.frame(0.5, Vec::new());
         let glass: Vec<egui::Rect> = window.wanted.iter().map(|want| want.rect).collect();
@@ -1253,7 +1260,11 @@ mod tests {
                 checked += 1;
             }
         }
+        // The top row's actions among them, and its main button (a fill, no glass) cut to the top row's room for them.
         assert!(checked > 3, "too few coming texts on glass: {checked}");
+        let ((_, came, coming), clip) = first.iter().find(|((words, ..), _)| words == "Fetch the forks").expect("no main button");
+        assert!(*came != window.ink("Fetch the forks").unwrap().0 && coming.a() < 255, "the main button was not on its way");
+        assert!(window.layout().actions.contains_rect(*clip), "the main button is cut to {clip:?}");
     }
 
     #[test]

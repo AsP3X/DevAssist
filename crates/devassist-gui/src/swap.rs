@@ -128,10 +128,12 @@ impl<K: Clone + PartialEq> Swap<K> {
     /// Before the place is drawn, in every pass it is drawn: how the page `key` is painted when it came in another's
     /// place in a swap (`swap`: the pass the swap began in, and its way), `None` when it did not. In the swap's first
     /// pass the page shown in the pass before becomes the ghost, and a running ghost of `key` is dropped: the page comes
-    /// back from where its ghost was.
+    /// back from where its ghost was. A page that came in no swap (one the sidebar chose) ends the swap at once, its
+    /// ghost with it.
     pub(crate) fn page(&mut self, ctx: &Context, key: &K, swap: Option<(u64, Way)>) -> Option<Arrival> {
         let Some((since, way)) = swap else {
             self.coming = None;
+            self.ghost = None;
             return None;
         };
         let now = ctx.cumulative_pass_nr();
@@ -288,5 +290,43 @@ mod tests {
                 assert!(came.opacity >= comes.opacity && went.opacity <= goes.opacity, "at {t}");
             }
         }
+    }
+
+    /// Runs one pass of `ctx` at egui's clock `time` and gives back the shapes painted on the background layer.
+    fn painted(ctx: &Context, time: f64, mut pass: impl FnMut(&Context)) -> Vec<ClippedShape> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), ..Default::default() };
+        let output = ctx.run_ui(input, |ui| pass(ui.ctx()));
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        shapes
+    }
+
+    #[test]
+    fn the_ghost_is_cut_to_the_page_area_and_goes_with_its_swap_when_a_page_that_does_not_swap_comes() {
+        let ctx = crate::widgets::tests::context();
+        motion::set_on(&ctx, true);
+        let (layer, area) = (LayerId::background(), Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 300.0)));
+        // The page's one shape, wider than the page's area and not cut at all.
+        let wide = Rect::from_min_max(egui::pos2(50.0, 50.0), egui::pos2(350.0, 350.0));
+        let shape = ClippedShape::new(Rect::EVERYTHING, egui::Shape::rect_filled(wide, 0.0, egui::Color32::RED));
+        let mut swap: Swap<u8> = Swap::default();
+        painted(&ctx, 1.0, |ctx| {
+            assert_eq!(swap.page(ctx, &1, None), None);
+            swap.after(ctx, layer, (&1, Arrival::WHOLE), vec![shape.clone()], area);
+        });
+        // Page 2 comes in its place: the ghost of page 1 is painted, never outside the page's area.
+        let shapes = painted(&ctx, 1.01, |ctx| {
+            let since = ctx.cumulative_pass_nr();
+            assert!(swap.page(ctx, &2, Some((since, Way::Deeper))).is_some());
+            swap.after(ctx, layer, (&2, Arrival::WHOLE), Vec::new(), area);
+        });
+        assert_eq!(swap.ghost(), Some(Arrival::WHOLE));
+        assert!(!shapes.is_empty() && shapes.iter().all(|clipped| area.contains_rect(clipped.clip_rect)), "{shapes:?}");
+        // A third page that comes at once (a page the sidebar chose) ends the swap: its ghost goes with it.
+        let shapes = painted(&ctx, 1.02, |ctx| {
+            assert_eq!(swap.page(ctx, &3, None), None);
+            swap.after(ctx, layer, (&3, Arrival::WHOLE), Vec::new(), area);
+        });
+        assert!(swap.ghost().is_none() && shapes.is_empty(), "the ghost stayed over the page that came: {shapes:?}");
     }
 }
