@@ -78,8 +78,41 @@ What changed in each version of DevAssist. The format follows
   each row's counts change as it is done. Cancel, Hide and a queued second run
   work as on a real run. Nothing is run, read or written, and no network is
   reached. With `--show` or `--screenshot` nothing plays.
+- **The window has a Home page.** It says how your clones stand ("2 of your 12
+  clones are behind"), when they were last fetched, and what is running and
+  waiting, with cards that open Repositories and Docker.
+- **The window has a Queue page.** It lists what runs, with the running run's
+  tasks under it, and what waits; a click on the run or a task opens its
+  progress dialog there. **Cancel all**, on Home and on the Queue page, stops
+  the running task and drops what waits, as Cancel in the progress dialog
+  does.
+- Work that has no progress dialog (the fetch at start, a refresh, a deletion
+  from disk, the automatic pull) is listed first on Home and the Queue page,
+  in the words the status line said when it began, so a task queued behind it
+  is seen to wait for it and Cancel all is offered for it.
+- **The window has a Last update page.** It shows the last run (the one that
+  goes on, or the last that ended), its tasks and the output of the one you
+  pick. It is kept in memory only.
+- `devassist-gui --page NAME` opens the window on a page (`home`,
+  `repositories`, `docker`, `queue`, `last-update`); `--demo --show` also
+  opens `running` and `progress-hidden`.
 
 ### Changed
+
+- The window's progress dialog opens over the page you are on; it no longer
+  brings the Repositories page.
+- The progress dialog says how many tasks are queued after its run ("· 3
+  queued"), and a run that failed or was cancelled with tasks waiting has
+  **Close and start the next**. A task that waits shows an empty track.
+- The Queue's row in the sidebar counts the rows of the queue's list: what
+  runs, with or without a dialog, and what waits.
+- `l` and a click on the status bar bring a hidden run back on every page of
+  the window. With no run, `l` says "Nothing has been updated or cloned yet."
+  on every page, as it did on Repositories.
+- Pages chosen in the sidebar slide in as a pair, from below or from above.
+- In the dark theme, on the shown task's row of a run, "failed" and a finished
+  task's bar are lighter, so they can be read on the selection. "failed" is
+  now nearly white there.
 
 - The window is faster. A menu or dialog opens without the short stall it
   had while its glass was made (about a tenth of the time now), the window's
@@ -147,6 +180,14 @@ What changed in each version of DevAssist. The format follows
 - The demo no longer refuses an update or a fetch of forks: it plays them (see
   Added). Everything else in it still says "This is a demo. Nothing is run or
   changed."
+
+### Fixed
+
+- Output scrolled back no longer leaves empty rows: not when its box grows (a
+  taller terminal), not when the task goes on printing past the 500 lines that
+  are kept, and not when a run ends and shows another task (its first
+  failure), which now shows from its newest line. In the window and in the
+  terminal app.
 
 ## [0.7.0] - 2026-11-26
 

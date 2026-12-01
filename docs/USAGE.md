@@ -591,7 +591,7 @@ settings file that has a mistake it shows the mistake and loads nothing.
 | `o` | Open the folders of the ticked rows, or the highlighted row |
 | `m` | Move the ticked rows, or the highlighted row, into a group; on a group's header, rename the group |
 | `d`, `Delete` | Ask before removing the ticked rows, or the highlighted row |
-| `l` | Show the progress of the run again after it was hidden |
+| `l` | Show the progress of the run again after it was hidden, on every page; with no run, say that nothing has run yet |
 | `s` | Change the sort |
 | `/` | Type in the filter |
 | `r`, `F5` | Fetch and read again |
@@ -636,6 +636,77 @@ are typed into the filter, and `F5` does nothing. When a dialog comes up by
 itself while you type in the filter, the filter has the keyboard again once
 the dialog goes.
 
+### The pages
+
+The sidebar lists the window's pages: **Home**, **Repositories**, **Docker**,
+**Queue** and **Last update**. The window opens on Repositories (`--page NAME`
+opens it on another, see [BUILDING.md](BUILDING.md)). Docker still says that
+its screens come next. There is no Settings or Help page yet, and no "Go to a
+tool"; settings are still done in the terminal app.
+
+`l`, and a click on the status bar, bring a hidden run's progress dialog back
+on every page. With no run, `l` says "Nothing has been updated or cloned yet."
+on the status bar, on every page.
+
+**Home** says how your clones stand. Its headline is one of:
+
+- "2 of your 12 clones are behind", "1 of your 12 clones is behind", or
+  "Your clone is behind" with one clone;
+- "Your 12 clones are up to date", or "Your clone is up to date";
+- "You have 12 clones" (or "You have 1 clone") while nothing has been fetched
+  yet, so nothing is said to be up to date;
+- "Checking your clones…" while the first check after start runs;
+- "No clones yet".
+
+The line under it says when the clones were last fetched: "Fetched just
+now.", "Fetched 5 minutes ago.", "Fetched 3 hours ago." or "Not fetched yet.",
+followed by "Docker has not been asked yet.". It counts the fetch at start and
+a refresh that reached at least one remote; an update does not move it, even
+an "Update all". With no clones it says only the Docker sentence. Under it are
+two cards: Repositories, with how many clones there are and how many are
+behind ("12 clones, 2 behind", in the warning colour), and "Open
+Repositories"; and Docker, which asks Docker nothing yet, and "Open Docker".
+With a settings file that has a mistake, Home shows the mistake, and both
+buttons still go to their pages.
+
+Under the cards, **Running now** lists what runs and what waits:
+
+- the run that runs now, with its loader, its title, its bar, what it does and
+  its count ("133 of 266"); a click on it opens its progress dialog;
+- or, when the program works without a dialog, that work: the fetch at start
+  and a refresh ("Checking 12 repositories…"), a deletion from disk ("Removing
+  api…") or the automatic pull ("Auto-pull: checking api…"). It has the loader
+  and its title only, no bar and no count, and a click on it does nothing;
+- then every task that waits, in the order it starts, with "Waits for the task
+  above".
+
+Home shows six rows at most, then "and N more", which goes to the Queue page.
+With nothing running it says "Nothing is running.".
+
+**Cancel all**, at the head of the list on Home and on the Queue page, does
+what Cancel does in the progress dialog (or `Esc` on the list for work without
+a dialog): the running task is asked to stop and everything that waits is
+dropped. While a run with a dialog stops, the button reads "Cancelling…" and
+is off. One waiting task cannot be cancelled or moved alone yet.
+
+**Queue** is the same list on the whole page. Under a run of several tasks it
+lists the run's tasks with their bars and states (a run of one task has no
+such rows: its own row says the same). A click on the run, or on one of its
+tasks, opens the progress dialog on that task. `↑` `↓` scroll a row, `PgUp`
+`PgDn` a page, `Home` `End` to the top or the end; the wheel scrolls too. With
+nothing it says "Nothing is running or waiting.". The Queue's row in the
+sidebar shows how many rows the list has: what runs and what waits.
+
+**Last update** shows the run that goes on, or the last one that ended: its
+title, how it stands or how it ended, and its time; its tasks (a click, or
+`↑` `↓`, picks one, and the progress dialog then shows the same one); and the
+picked task's output, which the wheel scrolls. While the run goes on, "Show
+progress" opens its dialog. Without a run it says "Nothing has been updated or
+cloned yet.". The run is kept in memory only: after a restart the page is
+empty, and a run that follows replaces it (there is no history on disk yet).
+A fetch of forks shows its tasks and output here, but not its count of forks
+or its pause, which the dialog shows.
+
 ### Motion
 
 The window's controls move from one look to the next instead of switching:
@@ -661,6 +732,9 @@ The window's controls move from one look to the next instead of switching:
   All the screen draws goes with its page: the actions in the top row, the
   toolbar and the panel. Going back halfway through turns both around from
   where they are.
+- A page chosen in the sidebar swaps with the one before as a pair, the same
+  way up and down: a page lower in the sidebar comes from below while the one
+  before leaves upward, one higher comes from above.
 - What a part brings fades in and slides a few points into its place: the
   sidebar when it is shown, the forks screen when you come back to it from
   another page, the folder field's suggestions, the pause line of a fetch of
@@ -719,9 +793,14 @@ buttons, and `Enter` presses the main one.
   and the output of the one you pick. While the run goes on,
   Cancel stops it and Hide closes the dialog and lets the run go on; `Esc`
   hides it too, it does not cancel. A hidden run is said in the status bar.
-  `l`, or a click on the status bar, brings it back. When the run has ended
-  the button is Close. A run that went well closes the dialog by itself a
-  moment after it ended; one that failed stays until you close it.
+  `l`, or a click on the status bar, brings it back, on every page. When the
+  run has ended the button is Close. A run that went well closes the dialog by
+  itself a moment after it ended; one that failed stays until you close it.
+  The progress dialog opens over the page you are on (the other dialogs and
+  the menus bring the Repositories page). With tasks waiting, the line under
+  its title ends in how many, "· 3 queued", and a run that failed or was
+  cancelled with tasks waiting has "Close and start the next": the next task
+  starts once it is closed. A task that waits shows an empty track.
 - **Remove.** It names the repositories, up to three, then counts them, and
   says for each folder whether it is clean or has uncommitted changes, or
   "not read yet" while its state is not known (it is still being read, or
@@ -1080,9 +1159,14 @@ pretend ones (below). With `--demo --show NAME` the window opens with one of
 them already open: `progress`, `remove`, `group`, `menu`, `migrate` (the menu
 with its side menu), `add`, `add-folder` (Add with the folder field's
 suggestions showing), `import`, `move`, `push`, `forks` (the forks of `api`,
-with `bob` highlighted) or `forks-fetching` (those forks with a fetch of them
-held in the progress dialog). With `--show` or `--screenshot` everything stands
-still and nothing plays. The demo reads no folder and runs no Git, so its
+with `bob` highlighted), `forks-fetching` (those forks with a fetch of them
+held in the progress dialog), `progress-hidden` (the run of `progress` with
+its dialog hidden, for the Last update page) or `running` (Home as the design
+draws it: one update under way, one waiting). `progress`, `progress-hidden`
+and `running` show on the page `--page` names; every other name opens on
+Repositories, whatever `--page` says. With `--show` or `--screenshot`
+everything stands still and nothing plays, and "Cancel all" there says the
+demo's notice. The demo reads no folder and runs no Git, so its
 folders are made up and its move changes nothing. A folder or an address you
 type into one of its dialogs is checked by its text alone: the demo does not
 look whether it is there.

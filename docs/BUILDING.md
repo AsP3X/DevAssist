@@ -58,7 +58,8 @@ frosted instead.
 | `--no-sidebar` | Opens with the sidebar hidden |
 | `--no-motion` | Nothing in the window moves: every change is drawn at its end at once (see "Motion" below) |
 | `--demo` | Shows twelve made-up repositories instead of yours. It reads no folder (a folder typed into a dialog is checked by its text alone), no settings file (so it opens in the default look, unless `--light`, `--dark` or `--backdrop` say otherwise) and asks no network, so it suits screenshots. All work is held, and with `--demo` alone an update and a fetch of forks are played (see below). |
-| `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused) |
+| `--page NAME` | Opens the window on this page instead of Repositories: `home`, `repositories`, `docker`, `queue` or `last-update`, with or without `--demo`. An unknown name is refused with the list of names; `--page` with `--bench` is refused (the frame log's script starts on Repositories) |
+| `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `progress-hidden` (the same run with its dialog hidden, for the Last update page), `running` (Home as the design draws it: one update under way, one waiting), `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused). `progress`, `progress-hidden` and `running` show on the page `--page` names; every other name opens on Repositories whatever `--page` says |
 
 At start the window reads `theme`, `backdrop` and `blur` from the settings
 file. It cannot change them yet. A settings file with a mistake makes the
@@ -139,7 +140,7 @@ The times and sizes are constants in `theme.rs`:
 | `OPEN_OVERSHOOT`, `DIALOG_OVERSHOOT` | The tension of a menu's and of a dialog's spring (`motion::spring`): both peak at a scale of about 1.02 |
 | `OPEN_FADE_SHARE` | The share of `MOTION_OPEN` after which the pane is solid; a menu's lines take the whole time |
 | `MOTION_CLOSE`, `MENU_CLOSE_SCALE`, `DIALOG_CLOSE_SCALE` | A menu or dialog shrinking towards this share of its size as it fades out |
-| `MOTION_PAGE`, `PAGE_SLIDE` | The forks and the table swapping: each slides this far over the whole time, eased out |
+| `MOTION_PAGE`, `PAGE_SLIDE` | Two pages swapping (the forks and the table sideways, the sidebar's pages up and down): each slides this far over the whole time, eased out |
 | `PAGE_OUT_SHARE`, `PAGE_IN_FROM`, `PAGE_IN_UNTIL` | The share of `MOTION_PAGE` over which the page that goes fades out, and the shares between which the page that comes fades in (both fades linear), so each is seen sliding most of its way |
 | `MOTION_GLIDE`, `GLIDE_REACH` | A mark gliding to another place, and how far from its place a row that glides after a fold starts, at most |
 | `MOTION_ARRIVE`, `ARRIVE_SLIDE` | What a part brings fading in and sliding this far |
@@ -169,7 +170,17 @@ shrinking about the same anchor (`Shown::closing`). How the pages swap
 (`widgets::arriving_in`, no pane in it); when the table and the forks change
 places, that picture becomes the page's ghost, paint only, cut to the page's
 area (the top row's actions, the toolbar and the panel), sliding away
-(`swap::leaving`) while the new page comes (`swap::coming`).
+(`swap::leaving`) while the new page comes (`swap::coming`). The pages of the
+sidebar swap the same way, up and down (`Way::Down`, `Way::Up`): which way
+follows the order of `Page::ALL`, which a test ties to the sidebar's rows.
+
+At rest the window asks for no frame, with three exceptions that are timed:
+Home asks for one frame when "Fetched N minutes ago." next says something
+else (once a minute, once an hour after the first hour; none before any
+fetch); a page that shows a run's loader (Home, the Queue page) asks for the
+loader's frames (`SPINNER_FRAME`) while something runs; the Last update page
+asks for one frame a second (`LAST_CLOCK_STEP`) while its run goes on, for the
+run's time.
 
 A frame that bakes glass is slow, so the time of what starts in it starts in
 the next frame (`baker::baked_now`): a part's opening (`opening_time`), a ghost
@@ -228,6 +239,20 @@ The glass has tests of its own:
   software adapter they skip the glass and say so on their output, because a
   pane can take longer there than the shader waits. With
   `DEVASSIST_REQUIRE_GPU=1` they measure the glass on a software adapter too.
+  The dialogs' sweep draws 98 shots, each on its page (Home, the Queue page
+  and the Last update page among them). Five ignored tests measure one part's
+  shots alone, through the sweep's own code, and print each place's lowest
+  contrast, 5th percentile and median: `the_home_shots…`, `the_queue_shots…`,
+  `the_last_update_shots…`, `the_played_progress_shots…` and
+  `the_progress_shots…` (every shot of the progress dialog). Run one after a
+  change to that part:
+
+  ```
+  cargo test -p devassist-gui --release -- --ignored --nocapture the_home_shots
+  ```
+
+  The loader and the bars of Home and the Queue page are not measured: the
+  module has no probe for a page's graphics.
 - One test in `devassist-gui` measures how long a bake of the glass takes. It
   is marked `#[ignore]`, so it only runs when asked for:
 
@@ -246,7 +271,8 @@ as the app does, with motion on and on a clock moved by hand, through scenarios
 such as the table at rest, hovered, scrolled, sorted, folded and filtered, a
 menu or a dialog opening and closing, the swap to the forks and back, and a
 played update, each with the demo's 12 repositories and with 200 and 2,000
-made-up ones. Each scenario prints a row: how many frames, and the median,
+made-up ones. `perf_home`, `perf_queue` and `perf_last_update` draw the three
+newer pages at rest, with a run, with 200 tasks waiting, and scrolled. Each scenario prints a row: how many frames, and the median,
 95th percentile and worst of their CPU work in microseconds (the session's
 tick, the egui pass with any bake, and the tessellation), and the bakes apart.
 `perf_bake` times the window's first frame and one pane's bake by size,
@@ -265,7 +291,10 @@ The frame log measures the real window. `--bench FILE` is a hidden option,
 taken only with `--demo` alone (not with `--show` or `--screenshot`). The demo
 then plays a fixed script of made-up input: the pointer over rows, the row's
 menu by a right click, the Remove dialog, the forks and back, the wheel, a
-filter typed and cleared, and a played update until it ends. It writes a
+filter typed and cleared, a played update until it ends, and then Home, the
+Queue page and back to Repositories by their rows in the sidebar, so the page
+swaps are measured too (with `--no-sidebar` those clicks land on nothing). It
+writes a
 summary (median, 95th percentile and worst of each frame's update, of
 eframe's own measure of the whole frame, and of the time between frames;
 frames over 8.3 ms and 16.7 ms; the bakes; the time from the process's start
@@ -371,6 +400,18 @@ The terminal app reaches the core through re-exports, so `crate::atoms::sys`,
 The core has a Cargo feature, `testing`, for helpers that other crates' tests
 use. The root package turns it on as a dev-dependency.
 
+What the window's Home, Queue and Last update pages say is the core's, in
+`repos/state.rs`, and the window writes none of `Repos`'s fields:
+`tool_summary`, `home_words` (the headline, the Repositories card's state and
+`fetched_words`), `fetched_words_change` (when those words next change),
+`running_at` and `running_len` (what runs and what waits: the run, or the work
+without a job as `RunState::Working`, then the waiting tasks), `waiting_count`,
+`with_queued` ("· 3 queued"), and the sentences `NOTHING_UPDATED`, `WAITS` and
+`NOTHING_RUNS`. `running`, `home_headline` and `home_state` are the whole of
+`running_at` and parts of `home_words`, kept as named functions for the tests.
+`hold_fetched` and `hold_waiting` give a held session (the demo) a fetch time
+and a waiting task; a live session ignores them.
+
 ### The glass (`crates/devassist-glass/`)
 
 | File | What is in it |
@@ -387,11 +428,14 @@ use. The root package turns it on as a dev-dependency.
 |---|---|
 | `src/main.rs` | Start-up: the command line, the settings, then the window |
 | `src/launch.rs` | The command line, the look the window opens in, and whether things move |
-| `src/theme.rs` | Every colour, radius, size and duration |
+| `src/theme.rs` | Every colour, radius, size and duration. The pages' sizes are the design's numbers, as `HOME_*`, `QUEUE_*` and `LAST_*`. Two colours are for the shown task's row of a run in the dark theme only, on the selection's fill: `DANGER_SELECTED_DARK` ("failed", so it holds its contrast) and `PROGRESS_SELECTED_DARK` (a finished task's bar) |
 | `src/motion.rs` | How things move: the one switch and the movements that read it |
 | `src/assets.rs` | The built-in fonts, icon font and backdrops |
 | `src/baker.rs` | Makes the glass panes as pictures and keeps them |
-| `src/shell.rs` | The frame: sidebar, panel and status bar. `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed |
+| `src/shell.rs` | The frame: sidebar, panel and status bar. `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed. Also what the newer pages share: `Command` (what a page's presses ask, done by `app::apply`), `run_asked` (`l` and a click on the status bar), `frosted_panel`, the Queue's badge, and `Page::key` (the names `--page` takes) |
+| `src/home_screen.rs` | Home: the welcome, the two tool cards and "Running now" |
+| `src/queue_screen.rs` | The Queue page: what runs and what waits, the run's tasks under it, scrolled by the wheel and the keys; also the head ("Running now", "Cancel all") and the rows Home draws |
+| `src/last_screen.rs` | The Last update page: the last run, its tasks and the picked task's output |
 | `src/frost.rs` | Draws a frosted pane from the baker's sheet |
 | `src/session.rs` | What the window has loaded: the repositories, a settings file that could not be read, or the demo's |
 | `src/demo.rs` | The twelve repositories of `--demo` |
@@ -399,14 +443,14 @@ use. The root package turns it on as a dev-dependency.
 | `src/repos_view.rs` | What each row of the table says, decided from the core's state |
 | `src/columns.rs` | Where the table's columns sit for a row of any width |
 | `src/table.rs` | Draws the table and says what was clicked |
-| `src/widgets.rs` | The small pieces the screens are drawn with: checkbox, cut-off text, capsule of actions, text field, and the folder field with its suggestions (`folder_field`) |
+| `src/widgets.rs` | The small pieces the screens are drawn with: checkbox, cut-off text, capsule of actions, text field, the folder field with its suggestions (`folder_field`), the plain button (`plain`, `plain_off`) and the loader (`spinner`) |
 | `src/repos_screen.rs` | The Repositories screen: its toolbar, its keys and what it shows when there is no table |
 | `src/forks_screen.rs` | The forks of one repository, a screen of the Repositories page that takes the table's place while the core has an overview of forks open: its top row, toolbar, columns, keys and status bar |
 | `src/overlay.rs` | What every menu and dialog shares: the shield, the scrim, the pane's glass, the buttons and how Tab walks them, and how they spring open and shrink shut |
-| `src/swap.rs` | How the table and the forks swap as a pair: the ghost of the page that goes, and how each page is painted during the swap |
+| `src/swap.rs` | How two pages swap as a pair (the table and the forks sideways, the sidebar's pages up and down, `Way::Down`, `Way::Up`): the ghost of the page that goes, and how each page is painted during the swap |
 | `src/menu.rs` | The row's menu: its lines, in the core's words and keys, the side menu of Migrate (its pane is placed by `overlay.rs`) and when it opens and closes, and the small menu of a fork |
 | `src/dialogs/mod.rs` | The bridge from the core's mode to the overlay, and the parts the dialogs share |
-| `src/dialogs/progress.rs` | The progress of a run, and the count and pause of a fetch of forks |
+| `src/dialogs/progress.rs` | The progress of a run, and the count and pause of a fetch of forks; also the parts the Last update and Queue pages draw with: `tasks`, `task_row`, `output`, `header_line`, and `ListIds` (the names one list keeps its state under, so a page and the dialog over it keep theirs apart) |
 | `src/dialogs/remove.rs` | The question before repositories are forgotten or deleted |
 | `src/dialogs/group.rs` | Moving repositories into a group, and renaming a group |
 | `src/dialogs/add.rs` | Add: the search, the found repositories, the folder to clone into |
