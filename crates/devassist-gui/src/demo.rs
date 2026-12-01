@@ -1115,7 +1115,9 @@ pub(crate) mod tests {
     fn said_in(repos: &Repos, what: &str, says: Says<'_>) {
         let running =
             matches!(says, Says::HeldOrFetching) && repos.job.as_ref().is_some_and(|job| job.running() && repos.status == format!("{}…", job.title));
-        let quiet = (repos.status == STATUS || repos.status == devassist_core::repos::state::HELD || running) && !repos.status_error;
+        // `l` with no run says the core's sentence for it on every page: an answer, not work.
+        let no_run = repos.status == devassist_core::repos::state::NOTHING_UPDATED && repos.job.is_none();
+        let quiet = (repos.status == STATUS || repos.status == devassist_core::repos::state::HELD || running || no_run) && !repos.status_error;
         let refused = matches!(says, Says::OrRefused(words) if repos.status == words && repos.status_error);
         let played =
             matches!(says, Says::Playing(words) if words.iter().any(|(words, error)| *words == repos.status && *error == repos.status_error));
@@ -3492,7 +3494,8 @@ pub(crate) mod tests {
         win.frame(Vec::new());
         held_in(win.repos(), "the ended run on the Last update page", Expect::Free, before);
         assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the ended run's page did something");
-        // No run: the core's sentence; its keys, `l` and a click on it do nothing.
+        // No run: the core's sentence; its keys and a click on it do nothing, and `l` has the core say once that
+        // nothing has run, as on every page.
         fresh_last(win, unchanged);
         assert!(win.ink(devassist_core::repos::state::NOTHING_UPDATED).is_some(), "the page without a run says nothing");
         let stamp = win.repos().status_stamp();
@@ -3504,7 +3507,8 @@ pub(crate) mod tests {
         status(win);
         win.frame(Vec::new());
         held_in(win.repos(), "the Last update page without a run", Expect::Free, before);
-        assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the page without a run did something");
+        assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp + 1, None), "the page without a run did something");
+        assert_eq!(win.repos().status, devassist_core::repos::state::NOTHING_UPDATED);
         assert_eq!(win.pages.page, Page::LastUpdate);
     }
 
