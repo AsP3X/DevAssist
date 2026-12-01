@@ -2,7 +2,8 @@
 //!
 //! The demo plays a fixed script of made-up input ([`script`]), given to egui through eframe's raw-input hook as if a
 //! person did it: the pointer over rows, the row's menu opened by a right click and closed, the Remove dialog opened and
-//! closed, the forks and back, the table scrolled, a filter typed and cleared, and a played update started and let end.
+//! closed, the forks and back, the table scrolled, a filter typed and cleared, a played update started and let end, and
+//! then Home, the Queue page and back to Repositories by their rows in the sidebar (each a swap of two pages).
 //! For every frame the log keeps the CPU time from the hook to the end of the window's update, the time of each glass
 //! bake apart, the time since the frame before, and what eframe measured of the frame before (its whole CPU work, the
 //! tessellation and the painting included). When the script is over it writes the rows and a summary ([`Summary`]) to
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
 
 use crate::repos_view::Lines;
+use crate::shell::Page;
 use crate::table;
 use crate::theme::{
     BENCH_AFTER_RUN as AFTER_RUN, BENCH_END, BENCH_FAST as FAST, BENCH_FORKS_STAY, BENCH_GAP, BENCH_HOLD as HOLD, BENCH_HOVER_STEP as HOVER_STEP,
@@ -65,6 +67,8 @@ pub(crate) enum Target {
     Panel,
     /// The shell's round button back, in the sidebar button's place while the forks show.
     Back,
+    /// The middle of this page's row in the sidebar.
+    Page(Page),
 }
 
 /// One step of the script.
@@ -166,10 +170,18 @@ pub(crate) fn script() -> Vec<Scripted> {
     at += BENCH_GAP;
     add(at, Step::Type("U"));
     add(at + HOLD, Step::AwaitRun);
+    let mut at = AFTER_RUN;
     for (offset, step) in key(Key::Escape) {
-        add(AFTER_RUN + offset, step);
+        add(at + offset, step);
     }
-    add(AFTER_RUN + BENCH_END, Step::End);
+    // Home, the Queue page and back to Repositories by their rows in the sidebar: the pages swap as a pair each time.
+    for page in [Page::Home, Page::Queue, Page::Repositories] {
+        at += BENCH_FORKS_STAY;
+        for (offset, step) in click(Target::Page(page), PointerButton::Primary) {
+            add(at + offset, step);
+        }
+    }
+    add(at + BENCH_END, Step::End);
     steps
 }
 
@@ -190,6 +202,8 @@ pub(crate) struct Places<'a> {
     pub panel: Rect,
     /// The sidebar button's place: the round button back while the forks show.
     pub back: Rect,
+    /// The sidebar, whose rows go to the pages (empty while it is hidden: a page's row is then nowhere to click).
+    pub sidebar: Rect,
     /// The table's lines.
     pub lines: &'a dyn Lines,
     /// How far the lines are moved up.
@@ -206,6 +220,9 @@ impl Places<'_> {
                 .map_or(self.panel.center(), |dots| Pos2::new(self.panel.center().x, dots.center().y)),
             Target::Panel => self.panel.center(),
             Target::Back => self.back.center(),
+            Target::Page(page) => {
+                crate::shell::page_rows(self.sidebar).into_iter().find(|(at, _)| *at == page).map_or(self.sidebar.center(), |(_, row)| row.center())
+            }
         }
     }
 }
@@ -464,6 +481,19 @@ mod tests {
         // The run is started before it is waited for.
         let update = steps.iter().position(|step| step.step == Step::Type("U")).unwrap();
         assert!(update < wait);
+        // After it, Home, the Queue page and back to Repositories, each by a click on its row in the sidebar, in that
+        // order, the last before the end.
+        let visits: Vec<Page> = steps[wait..]
+            .iter()
+            .filter_map(|scripted| match scripted.step {
+                Step::Up(Target::Page(page), PointerButton::Primary) => Some(page),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visits, [Page::Home, Page::Queue, Page::Repositories]);
+        for page in visits {
+            assert_eq!(has(Step::Down(Target::Page(page), PointerButton::Primary)), 1, "{page:?}");
+        }
     }
 
     #[test]
@@ -482,7 +512,13 @@ mod tests {
         assert_eq!(log.due(ended + AFTER_RUN - 0.01, false), []);
         assert_eq!(log.due(ended + AFTER_RUN, false), [Step::Press(Key::Escape)]);
         assert!(!log.over);
-        assert_eq!(log.due(ended + AFTER_RUN + 1.0, false), [Step::Release(Key::Escape), Step::End]);
+        assert_eq!(log.due(ended + AFTER_RUN + 1.0, false), [Step::Release(Key::Escape)]);
+        assert!(!log.over);
+        // Then Home, the Queue page and Repositories, each clicked in the sidebar, and the end.
+        let home = Target::Page(Page::Home);
+        assert_eq!(log.due(ended + AFTER_RUN + BENCH_FORKS_STAY, false), [Step::Move(home)]);
+        let rest = log.due(ended + AFTER_RUN + 4.0 * BENCH_FORKS_STAY + BENCH_END, false);
+        assert_eq!(rest.last(), Some(&Step::End));
         assert!(log.over && log.steps.is_empty());
         // A run that never ends is waited for at most MOST_WAIT.
         let mut log = Log::new(PathBuf::from("unused.txt"));
@@ -496,13 +532,17 @@ mod tests {
         let repos = demo::repos();
         let lines = crate::repos_view::lines(&repos);
         let layout = crate::shell::layout(egui::vec2(1440.0, 900.0), true, true);
-        let places = Places { panel: layout.panel, back: layout.toggle, lines: &lines, scroll: 0.0 };
+        let places = Places { panel: layout.panel, back: layout.toggle, sidebar: layout.sidebar, lines: &lines, scroll: 0.0 };
         let dots = table::dots_rect(layout.panel, &lines, 0.0, "api").unwrap();
         let api = places.point(Target::Row("api"));
         assert_eq!(api, Pos2::new(layout.panel.center().x, dots.center().y));
         assert_eq!(table::repo_at(layout.panel, &lines, 0.0, api), Some("api"), "the point is not on api's row");
         assert_eq!(places.point(Target::Row("nowhere")), layout.panel.center());
         assert_eq!(places.point(Target::Back), layout.toggle.center());
+        // A page's row in the sidebar.
+        for (page, row) in crate::shell::page_rows(layout.sidebar) {
+            assert_eq!(places.point(Target::Page(page)), row.center(), "{page:?}");
+        }
         // Scrolled, the row is where the table puts it.
         let scrolled = Places { scroll: 40.0, ..places };
         assert_eq!(table::repo_at(layout.panel, &lines, 40.0, scrolled.point(Target::Row("api"))), Some("api"));
