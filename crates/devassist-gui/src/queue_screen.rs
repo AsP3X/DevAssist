@@ -96,12 +96,13 @@ fn float(count: usize) -> f32 {
 
 impl Outline {
     /// The outline of `repos`'s list, as the core counts it (`running_len`, `waiting_count`), without building a row.
-    /// A run of one item lists none: its row says what its item would.
+    /// The first row is the run, or the work the core does without a job (which has no items, and the run that ended
+    /// before it shows none of its own). A run of one item lists none: its row says what its item would.
     #[must_use]
     pub fn of(repos: &Repos) -> Outline {
         let waiting = repos.waiting_count();
         let run = repos.running_len() > waiting;
-        let items = if run { repos.job.as_ref().map_or(0, |job| job.items.len()) } else { 0 };
+        let items = repos.job.as_ref().filter(|job| run && job.running()).map_or(0, |job| job.items.len());
         Outline { run, items: if items > 1 { items } else { 0 }, waiting }
     }
 
@@ -478,7 +479,8 @@ pub(crate) fn draw_head(
 
 /// Draws the row `entry` of what runs and waits at `row` with `painter` (its press and its hover are the caller's): the
 /// run that runs now (the core's stamp `run`) with the turning loader, its title, its bar easing (known by `scope`, the
-/// page that draws it), its words and its count; a waiting task with the clock, its title and [`WAITS`].
+/// page that draws it), its words and its count; work without a job with the turning loader and its title alone; a
+/// waiting task with the clock, its title and [`WAITS`].
 pub(crate) fn draw_entry(ui: &Ui, painter: &Painter, row: Rect, (entry, run): (&Running, u64), scope: &str, palette: Palette) {
     let regular = font(TEXT, FontFamily::Proportional);
     let medium = font(TEXT, assets::medium_family());
@@ -498,6 +500,15 @@ pub(crate) fn draw_entry(ui: &Ui, painter: &Painter, row: Rect, (entry, run): (&
             let said = widgets::ellipsis(words, &regular, places.words.width(), ui);
             painter.text(pos2(places.words.left(), y), Align2::LEFT_CENTER, said, regular.clone(), palette.on_glass);
             painter.text(pos2(places.count.right(), y), Align2::RIGHT_CENTER, count, regular, palette.quiet);
+        }
+        RunState::Working => {
+            // No bar and no count: nothing says how far it is. Its title may use the whole row.
+            let places = row_places(row, 0.0);
+            widgets::spinner(painter, ui.input(|input| input.time), places.icon, ICON, palette.on_glass);
+            ui.ctx().request_repaint_after(SPINNER_FRAME);
+            let room = places.title.union(places.after);
+            let title = widgets::ellipsis(&entry.title, &medium, room.width(), ui);
+            painter.text(pos2(room.left(), y), Align2::LEFT_CENTER, title, medium, palette.on_glass);
         }
         RunState::Waiting => {
             let places = row_places(row, 0.0);
@@ -543,6 +554,41 @@ mod tests {
         assert_eq!((plan.head.top(), plan.head.height(), plan.body.top(), plan.body.bottom()), (60.0, HOME_RUNNING_HEAD, 104.0, 860.0));
         assert_eq!(plan.line(1, 0.0), Rect::from_min_size(pos2(280.0, 104.0 + HOME_RUN_ROW), vec2(1148.0, TASK_HEIGHT)));
         assert_eq!(plan.line(1, 30.0).top(), 104.0 + HOME_RUN_ROW - 30.0);
+    }
+
+    /// Whether no two of `rects` overlap.
+    fn apart(rects: &[Rect]) -> bool {
+        rects.iter().enumerate().all(|(index, a)| rects[index + 1..].iter().all(|b| !a.intersect(*b).is_positive()))
+    }
+
+    #[test]
+    fn a_row_of_what_runs_and_waits_has_the_drawings_places_and_gives_way_in_a_narrow_window() {
+        // Home's rows at the drawing's size: the bar where the drawing has it, the count at the row's end.
+        let layout = crate::shell::layout(vec2(1440.0, 900.0), true, false);
+        let home = crate::home_screen::places(layout.panel, 2);
+        let row = row_places(home.rows[0], 70.0);
+        assert_eq!(row.title.width(), HOME_RUN_TITLE);
+        assert_eq!(row.bar.map(|bar| (bar.left(), bar.width())), Some((656.0, HOME_RUN_BAR)));
+        assert_eq!(row.count.right(), layout.panel.right() - HOME_RUN_PAD);
+        // A waiting row's words start where the bar does.
+        assert_eq!(row_places(home.rows[1], 0.0).after.left(), 656.0);
+        // In the smallest windows the row gives way: its count kept whole, the bar before the words, nothing over
+        // another.
+        for (size, sidebar) in [([960.0, 600.0], true), ([960.0, 600.0], false), ([560.0, 900.0], false)] {
+            let home = crate::home_screen::places(crate::shell::layout(vec2(size[0], size[1]), sidebar, false).panel, 3);
+            for count in [70.0, 140.0] {
+                let row = row_places(home.rows[0], count);
+                assert_eq!(row.count.width(), count, "{size:?}: the count is cut");
+                let mut parts = vec![row.title, row.words, row.count];
+                parts.extend(row.bar);
+                assert!(apart(&parts), "{size:?}: {row:?}");
+                assert!(row.words.width() >= HOME_RUN_WORDS_LEAST - 1e-3, "{size:?}: the words gave way before the bar: {row:?}");
+            }
+        }
+        // A row so narrow that the bar has no room left: no bar, the words keep theirs and the title gives way.
+        let tight = row_places(Rect::from_min_size(Pos2::ZERO, vec2(400.0, HOME_RUN_ROW)), 70.0);
+        assert!(tight.bar.is_none());
+        assert!(tight.words.width() >= HOME_RUN_WORDS_LEAST - 1e-3 && tight.title.width() < HOME_RUN_TITLE, "{tight:?}");
     }
 
     #[test]

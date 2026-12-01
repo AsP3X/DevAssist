@@ -615,6 +615,9 @@ pub const LAST_PAD: f32 = DIALOG_PAD;
 pub const LAST_GAP: f32 = DIALOG_GAP;
 /// The gap between the run's time and "Show progress" in the Last update page's header: a row's gap on Home.
 pub const LAST_CLOCK_GAP: f32 = HOME_RUN_GAP;
+/// The step the Last update page's run time is said in: the core's `clock` says whole seconds, so while the run goes on
+/// the page asks for a frame once a second. Kept here with every other duration.
+pub const LAST_CLOCK_STEP: Duration = Duration::from_secs(1);
 /// How high the Last update page's "Show progress" is: as Home's "Cancel all", a plain button in a header.
 pub const LAST_BUTTON_HEIGHT: f32 = HOME_CANCEL_HEIGHT;
 /// How far its words stand in from its ends: as "Cancel all"'s.

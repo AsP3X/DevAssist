@@ -22,7 +22,9 @@ use crate::dialogs::{self, Header, ListIds};
 use crate::overlay;
 use crate::session::Session;
 use crate::shell::{self, Command, Layout};
-use crate::theme::{self, LAST_BUTTON_HEIGHT, LAST_BUTTON_PAD, LAST_CLOCK_GAP, LAST_GAP, LAST_PAD, Mode, OUTPUT_ROWS, TASK_HEIGHT, TASK_ROWS, TEXT};
+use crate::theme::{
+    self, LAST_BUTTON_HEIGHT, LAST_BUTTON_PAD, LAST_CLOCK_GAP, LAST_CLOCK_STEP, LAST_GAP, LAST_PAD, Mode, OUTPUT_ROWS, TASK_HEIGHT, TASK_ROWS, TEXT,
+};
 use crate::widgets::{self, font};
 
 /// The button that shows the run's progress dialog while the run goes on.
@@ -154,13 +156,9 @@ fn kept(ctx: &Context, run: u64) -> Kept {
     ctx.data(|data| data.get_temp::<Kept>(kept_id())).filter(|kept| kept.run == run).unwrap_or(Kept { run, ..Kept::default() })
 }
 
-/// The step the run's time is said in (the core's `clock` says whole seconds): the unit of a clock, not a design
-/// duration, so it is not one of `theme.rs`'s.
-const CLOCK_STEP: Duration = Duration::from_secs(1);
-
-/// How long until the time of `job` is next said otherwise: the rest of its second.
+/// How long until the time of `job` is next said otherwise: the rest of its second ([`LAST_CLOCK_STEP`]).
 fn next_second(job: &Job) -> Duration {
-    CLOCK_STEP.saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
+    LAST_CLOCK_STEP.saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
 }
 
 /// Draws the screen in `layout` from `plan` (from [`plan`] this frame) for `session` in `mode`, on `sheet`, the panel's
@@ -215,9 +213,11 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     if ui.ctx().data(|data| data.get_temp::<Kept>(kept_id())) != Some(kept) {
         ui.ctx().data_mut(|data| data.insert_temp(kept_id(), kept));
     }
-    // The core is told how many lines the output shows first, so a scroll stops at the first line.
+    // The core is told how many lines the output shows first, so a scroll stops at the first line; the frame after shows
+    // the output as the core then holds it, so it is asked for (no input brings it).
     if view != job.view {
         asked.insert(0, Command::OutputView(view));
+        ui.ctx().request_repaint();
     }
     if let Some(index) = picked {
         asked.push(Command::PickTask(index));

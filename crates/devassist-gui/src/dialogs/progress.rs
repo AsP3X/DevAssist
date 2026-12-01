@@ -497,7 +497,7 @@ pub(crate) fn dialog_columns(row: Rect) -> TaskColumns {
 
 /// Draws one task's row in the columns `columns` with `painter`: its name, its bar (easing to its fill while it runs,
 /// named by `bars` (one name for each list that draws task rows), the run `run` and its place `index`; a waiting task's
-/// is its empty track, as the table's row draws a task that waits) and its state in the core's words. On a `chosen` row
+/// is its track with nothing on it, not even the least fill a bar at nothing has) and its state in the core's words. On a `chosen` row
 /// (on the selection's fill) a finished task's bar takes [`Palette::progress_selected`] and a failure's words
 /// [`Palette::danger_selected`]. The progress dialog's and the Last update page's task lists draw their rows with it in
 /// the dialog's columns ([`dialog_columns`]), and the Queue page the items of the run in its run row's: one look for all.
@@ -516,7 +516,9 @@ pub(crate) fn task_row(
     painter.text(pos2(columns.name.left, y), egui::Align2::LEFT_CENTER, name, medium.clone(), palette.on_glass);
     let finished = matches!(item.state, ItemState::Done | ItemState::Failed);
     if let Some(bar) = columns.bar {
-        let fill = eased(ui.ctx(), (Id::unique((bars, index)), run), item.bar_fill(), item.state == ItemState::Running);
+        // A task that waits has its track and nothing on it: not even the least fill a bar at nothing has.
+        let share = if item.state == ItemState::Waiting { None } else { item.bar_fill() };
+        let fill = eased(ui.ctx(), (Id::unique((bars, index)), run), share, item.state == ItemState::Running);
         let bar_palette = if chosen && finished { Palette { progress: palette.progress_selected, ..palette } } else { palette };
         draw_bar(painter, pos2(bar.left, y - PROGRESS_HEIGHT / 2.0), bar.width, fill, bar_palette);
     }
@@ -650,7 +652,10 @@ pub(crate) fn output(ui: &Ui, rect: Rect, job: &Job, palette: Palette, wheel: &m
     let mono = font(OUTPUT_TEXT, FontFamily::Monospace);
     let room = rect.width() - 2.0 * OUTPUT_PAD;
     if let Some(item) = job.items.get(job.shown()) {
-        for (at, line) in visible_lines(&item.output, job.scroll, view).into_iter().enumerate() {
+        // The core holds the scroll to the view it was last told of; a taller box under a dialog that holds a shorter
+        // one starts no later than its own first full view, so it shows no empty rows either.
+        let scroll = job.scroll.min(item.output.len().saturating_sub(view));
+        for (at, line) in visible_lines(&item.output, scroll, view).into_iter().enumerate() {
             let top = rect.top() + OUTPUT_PAD + rows(at) * (OUTPUT_LINE + OUTPUT_GAP);
             let words = widgets::ellipsis(line, &mono, room, ui);
             inset.painter.text(pos2(rect.left() + OUTPUT_PAD, top), egui::Align2::LEFT_TOP, words, mono.clone(), palette.on_glass);
@@ -728,7 +733,8 @@ mod tests {
         );
         let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
         let finished = matches!(item.state, ItemState::Done | ItemState::Failed);
-        let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
+        let share = if item.state == ItemState::Waiting { None } else { item.bar_fill() };
+        let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), share, item.state == ItemState::Running);
         let bar_palette = if chosen && finished { Palette { progress: palette.progress_selected, ..palette } } else { palette };
         draw_bar(painter, bar.min, TASK_BAR, fill, bar_palette);
         let colour = match item.state {
@@ -1154,14 +1160,18 @@ mod tests {
                 .map(|(rect, _)| rect.width())
                 .collect()
         };
-        // In the dialog: web's row has its track, as long as the dialog's bars, and the least fill a bar has at nothing.
+        // In the dialog: web's row has its track, as long as the dialog's bars, and nothing on it (not even the least
+        // fill a bar at nothing has): the row knows its task waits.
         let tasks = parts(&window).tasks;
         let web_row = Rect::from_min_size(pos2(tasks.left(), tasks.top() + TASK_HEIGHT), vec2(tasks.width(), TASK_HEIGHT));
         let web = tracks(web_row, true);
         assert_eq!(web.len(), 1, "web's row in the dialog has no track: {:?}", window.fills);
         assert!((web[0].width() - TASK_BAR).abs() < 1e-3, "{web:?}");
-        assert_eq!(filled(web[0]), [PROGRESS_LEAST], "web's bar in the dialog is not empty");
-        // In the table under the dialog: api's row half full, web's the same empty track, the rule's width long.
+        assert_eq!(filled(web[0]), Vec::<f32>::new(), "web's bar in the dialog is not empty");
+        let on_web_row = window.fills.iter().filter(|(rect, fill)| *fill == palette.progress && web_row.intersects(*rect)).count();
+        assert_eq!(on_web_row, 0, "something is painted on web's track");
+        // In the table under the dialog (which cannot tell a waiting task from one at nothing): api's row half full,
+        // web's track with the least fill, the rule's width long.
         let table = tracks(parts(&window).pane, false);
         let mut fills: Vec<Vec<f32>> = table.iter().map(|track| filled(*track)).collect();
         fills.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -1207,9 +1217,10 @@ mod tests {
         // On a chosen row in the dark: the finished bars take the lighter fill, the failure's words the lighter danger.
         assert_eq!(row_paint(done, true, Dark), (vec![dark.progress_selected], dark.on_glass));
         assert_eq!(row_paint(failed, true, Dark), (vec![dark.progress_selected], dark.danger_selected));
-        // Nothing else changes: a running or waiting bar on it, every row not chosen, and the light mode.
+        // Nothing else changes: a running bar on it (a waiting one has no fill at all), every row not chosen, and the
+        // light mode.
         assert_eq!(row_paint(running, true, Dark).0, [dark.progress]);
-        assert_eq!(row_paint(waiting, true, Dark), (vec![dark.progress], dark.quiet));
+        assert_eq!(row_paint(waiting, true, Dark), (vec![], dark.quiet));
         for item in [done, failed] {
             assert_eq!(row_paint(item, false, Dark).0, [dark.progress]);
             assert_eq!(row_paint(item, true, Light).0, [light.progress]);
@@ -1218,6 +1229,32 @@ mod tests {
         assert_eq!(row_paint(failed, true, Light).1, light.danger);
         assert_ne!(dark.progress_selected, dark.progress);
         assert_ne!(dark.danger_selected, dark.danger);
+    }
+
+    #[test]
+    fn a_waiting_row_paints_its_track_and_nothing_on_it() {
+        use crate::theme::Mode::{Dark, Light};
+        let job = Job::new("Updating 2 repositories", vec!["api".to_owned(), "web".to_owned()], 0);
+        let waiting = &job.items[1];
+        assert_eq!(waiting.state, ItemState::Waiting);
+        for mode in [Light, Dark] {
+            for chosen in [false, true] {
+                let palette = crate::theme::palette(mode);
+                let track = palette.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY);
+                let input = RawInput { screen_rect: Some(window()), ..Default::default() };
+                let output = context().run_ui(input, |ui| {
+                    let row = Rect::from_min_size(pos2(40.0, 60.0), vec2(PROGRESS_WIDTH, TASK_HEIGHT));
+                    task_row(ui, ui.painter(), dialog_columns(row), (waiting, 7, 1), DIALOG_TASK_BAR, (palette, chosen));
+                });
+                let fills: Vec<Color32> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| if let egui::Shape::Rect(rect) = &clipped.shape { Some(rect.fill) } else { None })
+                    .collect();
+                output.drop_without_applying_deltas();
+                assert_eq!(fills, [track], "{mode:?}, chosen {chosen}: not the track alone");
+            }
+        }
     }
 
     #[test]

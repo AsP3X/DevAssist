@@ -1196,7 +1196,7 @@ pub(crate) mod tests {
             // As the app draws it: the title as the forks' plan shows it.
             let planned = repos.forks.as_ref().map(|view| plan(view, &layout, ui.painter()));
             let status = status(repos);
-            let shown = Shown { mode: Mode::Light, waiting: 0, status: status.as_ref(), back: planned.as_ref().map(Plan::title) };
+            let shown = Shown { mode: Mode::Light, listed: 0, status: status.as_ref(), back: planned.as_ref().map(Plan::title) };
             let (mut sidebar, mut page) = (true, Page::Repositories);
             back = shell::draw(ui, &layout, &mut sidebar, &mut page, shown);
             if let Some(plan) = &planned {

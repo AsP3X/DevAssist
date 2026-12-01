@@ -4,7 +4,8 @@
 //!
 //! As the other screens: a [`Plan`] made before the bake ([`plan`]), then [`show`], which draws it and gives back what
 //! its keys and presses asked ([`Command`]), for the window to do. What it says is the core's (`Repos::home_words`,
-//! `running_at`), but for what the window has no core for yet: Docker (step 5).
+//! `running_at`), but for what the window has no core for yet: Docker (step 5). The head of the card of what runs and
+//! waits, its rows and their places are the Queue page's ([`queue_screen`]): one look for both.
 
 use std::time::Instant;
 
@@ -16,6 +17,7 @@ use crate::baker::Sheet;
 use crate::frost;
 use crate::overlay;
 use crate::queue_screen;
+use crate::queue_screen::row_places;
 use crate::repos_screen;
 use crate::session::Session;
 use crate::shell::{self, Command, Layout, Page};
@@ -25,9 +27,6 @@ use crate::theme::{
     HOME_RUN_ROW, HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, LINE_OPACITY, Mode, Palette, RADIUS_PANEL,
     TEXT,
 };
-// What Home's tests measure its rows by, now the Queue page's.
-#[cfg(test)]
-use crate::theme::{HOME_RUN_BAR, HOME_RUN_PAD, HOME_RUN_TITLE, HOME_RUN_WORDS_LEAST};
 use crate::widgets::{self, draw_icon, font};
 
 /// What the line under the headline says of Docker, after the time of the last fetch: the window asks Docker
@@ -43,8 +42,6 @@ const DOCKER_STATE: &str = "Not asked yet. DevAssist asks Docker nothing before 
 pub const OPEN_REPOSITORIES: &str = "Open Repositories";
 /// The Docker card's button.
 pub const OPEN_DOCKER: &str = "Open Docker";
-// The head of the card of what runs and waits, its rows and their places are the Queue page's: one look for both.
-use crate::queue_screen::row_places;
 
 /// The last row of "Running now" when more wait than it shows: how many more.
 #[must_use]
@@ -229,9 +226,12 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     if let Some(change) = repos.and_then(|repos| repos.fetched_words_change(now)) {
         ui.ctx().request_repaint_after(change);
     }
+    // With no clones there is nothing to fetch: the time of a fetch is not said.
+    let clones = repos.is_some_and(|repos| !repos.installed.is_empty());
     let (headline, line) = match (session, &words) {
         (Session::Broken(message), _) => (repos_screen::BROKEN.to_owned(), message.clone()),
-        (_, Some(words)) => (words.headline.clone(), format!("{} {DOCKER_NOT_ASKED}", words.fetched)),
+        (_, Some(words)) if clones => (words.headline.clone(), format!("{} {DOCKER_NOT_ASKED}", words.fetched)),
+        (_, Some(words)) => (words.headline.clone(), DOCKER_NOT_ASKED.to_owned()),
         (_, None) => (String::new(), String::new()),
     };
     let big = font(HOME_HEADLINE, assets::medium_family());
@@ -302,6 +302,7 @@ fn line_hover(painter: &Painter, response: &egui::Response, line: Rect, card: Re
 fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Running], u64), palette: Palette, presses: bool) -> Vec<Command> {
     let mut asked = Vec::new();
     let regular = font(TEXT, FontFamily::Proportional);
+    // (Work without a job has no such state: the core says "Cancelling…" on the status line.)
     let cancelling = rows.iter().any(|row| matches!(row.state, RunState::Now { cancelling: true, .. }));
     if queue_screen::draw_head(ui, painter, plan.head, (plan.entries > 0, cancelling), "home", palette, presses) {
         asked.push(Command::CancelAll);
@@ -377,13 +378,7 @@ mod tests {
         // Nothing running: one row says so.
         let none = places(layout.panel, 0);
         assert_eq!((none.rows.len(), none.shown(), none.more, none.more_row), (1, 0, 0, None));
-        // A running row at the drawing's size: the bar where the drawing has it, the count at the row's end.
-        let row = row_places(plan.rows[0], 70.0);
-        assert_eq!(row.title.width(), HOME_RUN_TITLE);
-        assert_eq!(row.bar.map(|bar| (bar.left(), bar.width())), Some((656.0, HOME_RUN_BAR)));
-        assert_eq!(row.count.right(), layout.panel.right() - HOME_RUN_PAD);
-        // A waiting row's words start where the bar does.
-        assert_eq!(row_places(plan.rows[1], 0.0).after.left(), 656.0);
+        // (Where the parts of a row lie is the Queue page's: `queue_screen`'s tests.)
         // Only the card's last line is round at the bottom, as the card is.
         assert_eq!(line_corners(plan.rows[0], plan.running), CornerRadius::ZERO);
         let last = line_corners(plan.rows[1], plan.running);
@@ -416,20 +411,37 @@ mod tests {
                     }
                 }
             }
-            // The row gives way: its count kept whole, the bar before the words, nothing over another.
-            for count in [70.0, 140.0] {
-                let row = row_places(plan.rows[0], count);
-                assert_eq!(row.count.width(), count, "{size:?}: the count is cut");
-                let mut parts = vec![row.title, row.words, row.count];
-                parts.extend(row.bar);
-                assert!(apart(&parts), "{size:?}: {row:?}");
-                assert!(row.words.width() >= HOME_RUN_WORDS_LEAST - 1e-3, "{size:?}: the words gave way before the bar: {row:?}");
-            }
         }
-        // A row so narrow that the bar has no room left: no bar, the words keep theirs and the title gives way.
-        let tight = row_places(Rect::from_min_size(Pos2::ZERO, vec2(400.0, HOME_RUN_ROW)), 70.0);
-        assert!(tight.bar.is_none());
-        assert!(tight.words.width() >= HOME_RUN_WORDS_LEAST - 1e-3 && tight.title.width() < HOME_RUN_TITLE, "{tight:?}");
+    }
+
+    #[test]
+    fn cancel_all_over_work_without_a_job_asks_to_cancel_all() {
+        // The page alone, its commands not done: a cancel would stop this process's git, which tests run too.
+        let mut repos = crate::demo::repos();
+        devassist_core::repos::state::testing::works_without_a_job(&mut repos, "Checking 12 repositories…");
+        let session = Session::demo(repos);
+        let size = vec2(1440.0, 900.0);
+        let layout = shell::layout(size, true, false);
+        let ctx = crate::widgets::tests::context();
+        let mut time = 1.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, time: Some(time), ..Default::default() };
+            let mut asked = Vec::new();
+            let output = ctx.run_ui(input, |ui| asked = show(ui, &layout, &plan(&layout, &session), &session, None, Mode::Light, true));
+            let button = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == queue_screen::CANCEL_ALL => Some(text.pos + text.galley.rect.center().to_vec2()),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (asked, button)
+        };
+        let at = frame(Vec::new()).1.expect("no Cancel all over work without a job");
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut asked = frame(vec![egui::Event::PointerMoved(at)]).0;
+        asked.extend(frame(vec![press(true)]).0);
+        asked.extend(frame(vec![press(false)]).0);
+        assert_eq!(asked, [Command::CancelAll]);
     }
 
     #[test]

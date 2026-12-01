@@ -2160,8 +2160,8 @@ fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &
         return;
     }
     let status = forks.and(session.repos()).and_then(forks_screen::status).or_else(|| repos_screen::status(session));
-    let waiting = session.repos().map_or(0, Repos::running_len);
-    let shown = ShellShown { mode, waiting, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
+    let listed = session.repos().map_or(0, Repos::running_len);
+    let shown = ShellShown { mode, listed, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
     let mut page = shot.page;
     shell::draw(ui, layout, &mut true, &mut page, shown);
 }
@@ -3069,6 +3069,15 @@ fn the_last_update_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "the played progress dialog's shots alone; the whole sweep measures them too"]
 fn the_played_progress_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("the played progress dialog", |shot| PLAYED_SHOTS.contains(&shot.name));
+}
+
+/// Not one of the two whole sweeps: every shot of the progress dialog alone (each named "progress…": the drawing's
+/// run with a task waiting, cancelling, the played ones), as Home's are measured alone. For a task that changes the
+/// dialog's task rows (a waiting task's track): run by hand with `--ignored`.
+#[test]
+#[ignore = "the progress dialog's shots alone; the whole sweep measures them too"]
+fn the_progress_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("the progress dialog", |shot| shot.name.starts_with("progress"));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

@@ -4428,4 +4428,19 @@ pub(crate) mod tests {
         // The queue's badge counts the one waiting.
         assert_eq!(repos.waiting_count(), 1);
     }
+
+    #[test]
+    fn no_show_works_without_a_job() {
+        // A held core fetches, pulls and deletes nothing: no show has a row of work without a job.
+        use devassist_core::repos::state::RunState;
+        let shows = std::iter::once(None).chain(SHOWS.iter().map(|(name, _)| Some(*name)));
+        for name in shows {
+            let mut repos = repos();
+            if let Some(name) = name {
+                show(&mut repos, name).unwrap();
+            }
+            assert!(!repos.busy && !repos.fetching, "{name:?}");
+            assert!(!repos.running().iter().any(|row| row.state == RunState::Working), "{name:?}: {:?}", repos.running());
+        }
+    }
 }

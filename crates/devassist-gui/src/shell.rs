@@ -126,12 +126,14 @@ pub(crate) enum Command {
     OutputView(usize),
 }
 
-/// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: with a run
-/// (`run`), its progress dialog shown again ([`Command::ShowRun`]), once for a held key and once for a double click.
-/// Not without `keys` (an overlay is open), nor for the rest of a double click whose first click closed one. Letters
-/// are read from the typed text, as the screens read them; text typed with Ctrl, Alt or Cmd held is no key here.
+/// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: the run's progress
+/// dialog shown again ([`Command::ShowRun`]), once for a held key and once for a double click. `l` asks it also
+/// without a run, as the Repositories table does: the core then says on the status bar that nothing has run. The status
+/// bar is pressable only with a run (`run`). Not without `keys` (an overlay is open), nor for the rest of a double click
+/// whose first click closed one. Letters are read from the typed text, as the screens read them; text typed with Ctrl,
+/// Alt or Cmd held is no key here.
 pub(crate) fn run_asked(ui: &Ui, status: Rect, run: bool, keys: bool) -> Vec<Command> {
-    if !keys || !run {
+    if !keys {
         return Vec::new();
     }
     let mut asked = Vec::new();
@@ -145,7 +147,7 @@ pub(crate) fn run_asked(ui: &Ui, status: Rect, run: bool, keys: bool) -> Vec<Com
             _ => {}
         }
     }
-    if !overlay::stale_click(ui.ctx()) {
+    if run && !overlay::stale_click(ui.ctx()) {
         let response = ui.interact(status, Id::unique("page-status-bar"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             asked.push(Command::ShowRun);
@@ -302,11 +304,11 @@ pub fn page_rows(sidebar: Rect) -> Vec<(Page, Rect)> {
         .collect()
 }
 
-/// The count a page's row shows at its end: on the queue's row, the tasks in the queue's list (`waiting`: the running
-/// task and what waits), when there are any.
+/// The count a page's row shows at its end: on the queue's row, the rows the queue's list has (`listed`: what runs,
+/// with or without a job, and what waits), when there are any.
 #[must_use]
-pub fn badge(page: Page, waiting: usize) -> Option<String> {
-    (page == Page::Queue && waiting > 0).then(|| waiting.to_string())
+pub fn badge(page: Page, listed: usize) -> Option<String> {
+    (page == Page::Queue && listed > 0).then(|| listed.to_string())
 }
 
 /// What the shell shows that is not its layout.
@@ -314,8 +316,8 @@ pub fn badge(page: Page, waiting: usize) -> Option<String> {
 pub struct Shown<'a> {
     /// Light or dark.
     pub mode: Mode,
-    /// How many tasks the queue lists: the running task and what waits.
-    pub waiting: usize,
+    /// How many rows the queue lists (`Repos::running_len`): what runs, with or without a job, and what waits.
+    pub listed: usize,
     /// What the status bar says; `None` for the app's name and version.
     pub status: Option<&'a Status>,
     /// The title of a screen a page went on to (the forks of a repository): the top row then has a round button back
@@ -352,7 +354,7 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
         _ => widgets::Arrival::WHOLE,
     };
     if layout.sidebar.is_positive()
-        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, *page, shown.waiting, palette))
+        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, *page, shown.listed, palette))
         && !stale
     {
         *page = chosen;
@@ -682,9 +684,9 @@ fn row_at(sidebar: Rect, top: f32, height: f32) -> Rect {
     Rect::from_min_max(pos2(sidebar.left() + SIDEBAR_PADDING, top), pos2(sidebar.right() - SIDEBAR_PADDING, top + height))
 }
 
-/// Draws the sidebar's rows into the pane at `sidebar`, `page` chosen and `waiting` tasks in the queue; gives
+/// Draws the sidebar's rows into the pane at `sidebar`, `page` chosen and `listed` rows in the queue's list; gives
 /// back the page whose row was pressed.
-fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Palette) -> Option<Page> {
+fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, listed: usize, palette: Palette) -> Option<Page> {
     let painter = ui.painter().with_clip_rect(sidebar);
     draw_workspace(&painter, row_at(sidebar, sidebar.top() + SIDEBAR_TOP, WORKSPACE_MARK), palette);
     let mut pressed = None;
@@ -709,7 +711,7 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, waiting: usize, palette: Pal
                 // Held down, its icon, words and badge sink; its fill stays.
                 let down = widgets::press_sink(&response);
                 draw_nav(&painter, rect, target.icon(), target.name(), (fill, down), palette);
-                if let Some(count) = badge(target, waiting) {
+                if let Some(count) = badge(target, listed) {
                     draw_badge(&painter, rect.translate(down), count, palette);
                 }
                 if response.clicked() {
@@ -814,7 +816,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, waiting: 0, status: None, back: None });
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: None, back: None });
                 if dialog {
                     overlay::show(ui.ctx(), |ui| {
                         let window = ui.ctx().content_rect();
@@ -998,7 +1000,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, waiting: 0, status: None, back: None });
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: None, back: None });
                 // The first click's release opens the dialog, after the shell is drawn, as the screen's button does.
                 if index == 3 {
                     overlay::open(ui.ctx(), None);
@@ -1065,7 +1067,7 @@ mod tests {
             };
             let output = ctx.run_ui(input, |ui| {
                 let (mut shown, mut page) = (true, Page::Repositories);
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, waiting: 0, status: Some(&status), back: None });
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: Some(&status), back: None });
             });
             let said = texts(&output);
             output.drop_without_applying_deltas();
@@ -1228,7 +1230,7 @@ mod tests {
         moving
             .frame_with(after, Vec::new(), |ui| {
                 let (mut shown, mut page) = (true, page);
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, waiting: 0, status, back: None });
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status, back: None });
             })
             .1
     }
