@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use devassist_core::repos::forklines::ForkProgress;
-use devassist_core::repos::state::Repos;
+use devassist_core::repos::state::{Repos, with_queued};
 use devassist_core::task::job::{Item, ItemState, Job};
 use egui::{Color32, Context, CornerRadius, FontFamily, Galley, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -36,9 +36,9 @@ const INTO: &str = "Into ";
 /// The rest of that line, after the folder.
 const INTO_REST: &str = ". What the checkout has already is taken from disk, so only what the forks added is downloaded.";
 
-/// The line under the title of a fetch of forks into `folder`.
-fn into_words(folder: &str) -> String {
-    format!("{INTO}{folder}{INTO_REST}")
+/// The line under the title of a fetch of forks into `folder`, with `queued` tasks waiting after it.
+fn into_words(folder: &str, queued: usize) -> String {
+    with_queued(&format!("{INTO}{folder}{INTO_REST}"), queued)
 }
 
 /// The count of a fetch of forks: "24 of 38 forks, 8 at a time".
@@ -84,17 +84,18 @@ fn count_height(painter: &Painter, progress: &ForkProgress, width: f32) -> f32 {
     2.0 * COUNT_PAD + words + COUNT_GAP + PROGRESS_HEIGHT + pause
 }
 
-/// The line under the title of a fetch into `folder`, laid out with `painter`'s faces in `width`: whole when it takes
-/// [`INTO_LINES`] lines at most, else with as much of the folder's end as keeps it to them ([`widgets::path_tail_in`]).
-fn into_line(painter: &Painter, folder: &str, width: f32) -> String {
+/// The line under the title of a fetch into `folder` with `queued` tasks waiting after it, laid out with `painter`'s
+/// faces in `width`: whole when it takes [`INTO_LINES`] lines at most, else with as much of the folder's end as keeps
+/// it to them ([`widgets::path_tail_in`]).
+fn into_line(painter: &Painter, folder: &str, width: f32, queued: usize) -> String {
     let face = font(TEXT, FontFamily::Proportional);
     let fits = |words: &str| painter.layout(words.to_owned(), face.clone(), Color32::PLACEHOLDER, width).rows.len() <= INTO_LINES;
-    let whole = into_words(folder);
+    let whole = into_words(folder, queued);
     if fits(&whole) {
         return whole;
     }
     // The most room the folder may take, found by halving: a folder given more room takes more lines.
-    let cut = |room: f32| into_words(&widgets::path_tail_in(painter, folder, &face, room));
+    let cut = |room: f32| into_words(&widgets::path_tail_in(painter, folder, &face, room), queued);
     let (mut low, mut high) = (0.0, widgets::width(painter, folder, &face));
     for _ in 0..INTO_STEPS {
         let mid = f32::midpoint(low, high);
@@ -102,7 +103,7 @@ fn into_line(painter: &Painter, folder: &str, width: f32) -> String {
     }
     // With no room for any of the folder, the line names it in words; the hover still has the whole path.
     let tail = widgets::path_tail_in(painter, folder, &face, low);
-    if tail.trim_start_matches('…').is_empty() { into_words(THE_FORKS_FOLDER) } else { into_words(&tail) }
+    if tail.trim_start_matches('…').is_empty() { into_words(THE_FORKS_FOLDER, queued) } else { into_words(&tail, queued) }
 }
 
 /// The folder in the line under a fetch's title when there is no room for any of its path.
@@ -121,6 +122,9 @@ const CANCELLING: &str = "Cancelling…";
 const HIDE: &str = "Hide";
 /// The progress dialog's main button once the run has ended.
 const CLOSE: &str = "Close";
+/// The same button once the run has failed with tasks waiting: the core holds them while a failure is on screen, and
+/// closing the dialog lets the next start (the terminal app's "enter closes and starts the next task").
+const CLOSE_AND_START_NEXT: &str = "Close and start the next";
 
 /// The id of the progress dialog's button that stops the run.
 fn cancel_id() -> Id {
@@ -199,12 +203,15 @@ fn places_with(window: Rect, header: f32, tasks: Option<usize>, count: Option<f3
 
 /// The line under the title of `repos`'s run, laid out with `painter`'s faces in `width`: for a fetch of forks that
 /// knows where they go, where they go ([`into_line`]); else the run's summary in the core's words (`Job::summary`).
-/// `None` without a run. The progress dialog and the Last update page say the same.
+/// With tasks waiting after the run it ends "· 3 queued", as the terminal app heads its progress dialog (the core's
+/// `with_queued`, counting the core's `waiting_count`). `None` without a run. The progress dialog and the Last update
+/// page say the same.
 pub(crate) fn header_line(painter: &Painter, repos: &Repos, width: f32) -> Option<String> {
     let job = repos.job.as_ref()?;
+    let queued = repos.waiting_count();
     Some(match fetch_shown(repos).as_ref().and_then(|fetch| fetch.into.as_ref()) {
-        Some(folder) => into_line(painter, &folder.display().to_string(), width),
-        None => job.summary().to_string(),
+        Some(folder) => into_line(painter, &folder.display().to_string(), width, queued),
+        None => with_queued(&job.summary().to_string(), queued),
     })
 }
 
@@ -252,11 +259,14 @@ impl Button {
     }
 }
 
-/// The progress dialog's buttons for `job`, from the left: while it runs, Cancel (it reads "Cancelling…" and cannot
-/// be pressed once pressed) and Hide, the main one; once it has ended, Close, the main one.
-fn progress_buttons(job: &Job) -> Vec<Button> {
+/// The progress dialog's buttons for `job` with `waiting` tasks after it, from the left: while it runs, Cancel (it
+/// reads "Cancelling…" and cannot be pressed once pressed) and Hide, the main one; once it has ended, Close, the main
+/// one, which reads "Close and start the next" when the run failed (or was cancelled) and tasks wait.
+fn progress_buttons(job: &Job, waiting: usize) -> Vec<Button> {
     if !job.running() {
-        return vec![Button { words: CLOSE, kind: Kind::Main, press: Some(Press::Close) }];
+        let failed = matches!(job.result, Some(Err(_)));
+        let words = if failed && waiting > 0 { CLOSE_AND_START_NEXT } else { CLOSE };
+        return vec![Button { words, kind: Kind::Main, press: Some(Press::Close) }];
     }
     let cancel = if job.cancelling {
         Button { words: CANCELLING, kind: Kind::Plain, press: None }
@@ -266,10 +276,10 @@ fn progress_buttons(job: &Job) -> Vec<Button> {
     vec![cancel, Button { words: HIDE, kind: Kind::Main, press: Some(Press::Hide) }]
 }
 
-/// The words of the progress dialog's buttons for `job`, from the left.
+/// The words of the progress dialog's buttons for `repos`'s run, from the left.
 #[cfg(test)]
-pub(super) fn button_words(job: &Job) -> Vec<&'static str> {
-    progress_buttons(job).into_iter().map(|button| button.words).collect()
+pub(super) fn button_words(repos: &Repos) -> Vec<&'static str> {
+    repos.job.as_ref().map_or_else(Vec::new, |job| progress_buttons(job, repos.waiting_count()).into_iter().map(|button| button.words).collect())
 }
 
 /// The lines of `output` a box of `rows` lines shows, `scroll` lines back from the newest: the newest at the
@@ -313,7 +323,7 @@ pub(super) fn show(ui: &mut Ui, header: &Header, places: Places, repos: &mut Rep
     let fetch = fetch_shown(repos);
     let Some(job) = repos.job.as_ref() else { return };
     let running = job.running();
-    let buttons = progress_buttons(job);
+    let buttons = progress_buttons(job, repos.waiting_count());
     let ids: Vec<Id> = buttons.iter().filter(|button| button.press.is_some()).map(|button| button.id()).collect();
     overlay::walk(ui, &ids);
     header.draw(ui, places.header, palette);
@@ -427,7 +437,7 @@ pub(crate) fn tasks(
             let y = row.bottom() - HAIRLINE / 2.0;
             inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
         }
-        task_row(ui, &inset.painter, dialog_columns(row), (item, run, index), ids.bar, palette);
+        task_row(ui, &inset.painter, dialog_columns(row), (item, run, index), ids.bar, (palette, index == shown));
     }
     picked
 }
@@ -485,23 +495,34 @@ pub(crate) fn dialog_columns(row: Rect) -> TaskColumns {
     }
 }
 
-/// Draws one task's row in the columns `columns` with `painter`: its name, its bar (none while it waits; easing to its
-/// fill while it runs, named by `bars` (one name for each list that draws task rows), the run `run` and its place
-/// `index`) and its state in the core's words. The progress dialog's and the Last update page's task lists draw their
-/// rows with it in the dialog's columns ([`dialog_columns`]), and the Queue page the items of the run in its run row's:
-/// one look for all.
-pub(crate) fn task_row(ui: &Ui, painter: &Painter, columns: TaskColumns, (item, run, index): (&Item, u64, usize), bars: &str, palette: Palette) {
+/// Draws one task's row in the columns `columns` with `painter`: its name, its bar (easing to its fill while it runs,
+/// named by `bars` (one name for each list that draws task rows), the run `run` and its place `index`; a waiting task's
+/// is its empty track, as the table's row draws a task that waits) and its state in the core's words. On a `chosen` row
+/// (on the selection's fill) a finished task's bar takes [`Palette::progress_selected`] and a failure's words
+/// [`Palette::danger_selected`]. The progress dialog's and the Last update page's task lists draw their rows with it in
+/// the dialog's columns ([`dialog_columns`]), and the Queue page the items of the run in its run row's: one look for all.
+pub(crate) fn task_row(
+    ui: &Ui,
+    painter: &Painter,
+    columns: TaskColumns,
+    (item, run, index): (&Item, u64, usize),
+    bars: &str,
+    (palette, chosen): (Palette, bool),
+) {
     let y = columns.y;
     let medium = font(TEXT, assets::medium_family());
     let regular = font(TEXT, FontFamily::Proportional);
     let name = widgets::ellipsis(&item.name, &medium, columns.name.width, ui);
     painter.text(pos2(columns.name.left, y), egui::Align2::LEFT_CENTER, name, medium.clone(), palette.on_glass);
-    if let Some(bar) = columns.bar.filter(|_| item.state != ItemState::Waiting) {
+    let finished = matches!(item.state, ItemState::Done | ItemState::Failed);
+    if let Some(bar) = columns.bar {
         let fill = eased(ui.ctx(), (Id::unique((bars, index)), run), item.bar_fill(), item.state == ItemState::Running);
-        draw_bar(painter, pos2(bar.left, y - PROGRESS_HEIGHT / 2.0), bar.width, fill, palette);
+        let bar_palette = if chosen && finished { Palette { progress: palette.progress_selected, ..palette } } else { palette };
+        draw_bar(painter, pos2(bar.left, y - PROGRESS_HEIGHT / 2.0), bar.width, fill, bar_palette);
     }
     let colour = match item.state {
         ItemState::Waiting => palette.quiet,
+        ItemState::Failed if chosen => palette.danger_selected,
         ItemState::Failed => palette.danger,
         ItemState::Running | ItemState::Done => palette.on_glass,
     };
@@ -650,7 +671,7 @@ mod tests {
     use std::time::Instant;
 
     use devassist_core::repos::forklines;
-    use devassist_core::repos::state::{JOB_LINGER, Mode as CoreMode, Msg};
+    use devassist_core::repos::state::{HeldWish, JOB_LINGER, Mode as CoreMode, Msg, Queued};
     use devassist_core::task::job::JobEvent;
     use egui::{Event, Memory, Pos2, RawInput};
 
@@ -680,12 +701,20 @@ mod tests {
     }
 
     fn words(job: &Job) -> Vec<(&'static str, Kind, bool)> {
-        progress_buttons(job).into_iter().map(|button| (button.words, button.kind, button.press.is_some())).collect()
+        words_with(job, 0)
+    }
+
+    /// The progress dialog's buttons for `job` with `waiting` tasks after it: each one's words, kind and whether it can
+    /// be pressed.
+    fn words_with(job: &Job, waiting: usize) -> Vec<(&'static str, Kind, bool)> {
+        progress_buttons(job, waiting).into_iter().map(|button| (button.words, button.kind, button.press.is_some())).collect()
     }
 
     /// The dialog's task row as it was before [`task_row`] was made one both the dialog and the Queue page call, kept
-    /// word for word: what it drew is what the dialog drew.
-    fn task_before(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), palette: Palette) {
+    /// word for word but for the look Task 6 gave it on purpose: a waiting task's empty track (it had no bar), and on a
+    /// `chosen` row a finished bar's and a failure's colours for the selection's fill. What it drew is what the dialog
+    /// draws.
+    fn task_before(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), (palette, chosen): (Palette, bool)) {
         let y = row.center().y;
         let medium = font(TEXT, assets::medium_family());
         let regular = font(TEXT, FontFamily::Proportional);
@@ -698,12 +727,13 @@ mod tests {
             palette.on_glass,
         );
         let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
-        if item.state != ItemState::Waiting {
-            let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
-            draw_bar(painter, bar.min, TASK_BAR, fill, palette);
-        }
+        let finished = matches!(item.state, ItemState::Done | ItemState::Failed);
+        let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
+        let bar_palette = if chosen && finished { Palette { progress: palette.progress_selected, ..palette } } else { palette };
+        draw_bar(painter, bar.min, TASK_BAR, fill, bar_palette);
         let colour = match item.state {
             ItemState::Waiting => palette.quiet,
+            ItemState::Failed if chosen => palette.danger_selected,
             ItemState::Failed => palette.danger,
             ItemState::Running | ItemState::Done => palette.on_glass,
         };
@@ -748,9 +778,9 @@ mod tests {
                             for (index, item) in job.items.iter().enumerate() {
                                 let row = Rect::from_min_size(pos2(40.0, 60.0 + TASK_HEIGHT * rows(index)), vec2(PROGRESS_WIDTH, TASK_HEIGHT));
                                 if before || frame == 0 {
-                                    task_before(ui, ui.painter(), row, (item, 7, index), palette);
+                                    task_before(ui, ui.painter(), row, (item, 7, index), (palette, false));
                                 } else {
-                                    task_row(ui, ui.painter(), dialog_columns(row), (item, 7, index), DIALOG_TASK_BAR, palette);
+                                    task_row(ui, ui.painter(), dialog_columns(row), (item, 7, index), DIALOG_TASK_BAR, (palette, false));
                                 }
                             }
                         }
@@ -773,14 +803,14 @@ mod tests {
     }
 
     /// The progress dialog's `plan` as it was before its line under the title became [`header_line`], kept word for
-    /// word.
+    /// word but for what Task 6 added on purpose: the line ends with how many tasks are queued.
     fn plan_before(painter: &Painter, window: Rect, repos: &Repos) -> Option<(Header, Places)> {
         let job = repos.job.as_ref()?;
         let fetch = fetch_shown(repos);
         let width = if fetch.is_some() { FETCH_WIDTH } else { PROGRESS_WIDTH } - 2.0 * DIALOG_PAD;
         let line = match fetch.as_ref().and_then(|fetch| fetch.into.as_ref()) {
-            Some(folder) => super::into_line(painter, &folder.display().to_string(), width),
-            None => job.summary().to_string(),
+            Some(folder) => super::into_line(painter, &folder.display().to_string(), width, repos.waiting_count()),
+            None => with_queued(&job.summary().to_string(), repos.waiting_count()),
         };
         let header = Header::new(painter, &job.title, &line, width);
         let tasks = (fetch.is_none() || job.items.len() > 1).then_some(job.items.len());
@@ -790,12 +820,13 @@ mod tests {
     }
 
     /// The progress dialog's `show` as it was before its task list and its output became functions the Last update
-    /// page calls too, kept word for word (its task rows drawn by [`task_before`]).
+    /// page calls too, kept word for word (its task rows drawn by [`task_before`]) but for Task 6's Close button, which
+    /// says when closing starts the next task.
     fn show_before(ui: &mut Ui, header: &Header, places: Places, repos: &mut Repos, palette: Palette, dialogs: &mut Dialogs, scrim: bool) {
         let fetch = fetch_shown(repos);
         let Some(job) = repos.job.as_ref() else { return };
         let running = job.running();
-        let buttons = progress_buttons(job);
+        let buttons = progress_buttons(job, repos.waiting_count());
         let ids: Vec<Id> = buttons.iter().filter(|button| button.press.is_some()).map(|button| button.id()).collect();
         overlay::walk(ui, &ids);
         header.draw(ui, places.header, palette);
@@ -863,7 +894,7 @@ mod tests {
                 let y = row.bottom() - HAIRLINE / 2.0;
                 inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
             }
-            task_before(ui, &inset.painter, row, (item, run, index), palette);
+            task_before(ui, &inset.painter, row, (item, run, index), (palette, index == shown));
         }
         picked
     }
@@ -1029,6 +1060,164 @@ mod tests {
         assert!(window.open());
         window.key(Key::Enter);
         assert!(!window.open(), "Enter presses Close, which has the focus");
+    }
+
+    /// A task that waits after the run: an update of web, held as a demo holds it.
+    fn wish() -> HeldWish {
+        HeldWish::Update { names: vec!["web".to_owned()], skipped: None }
+    }
+
+    #[test]
+    fn the_header_counts_what_is_queued() {
+        let mut window = Window::new(session_with(run(&["api", "web"], 3)));
+        window.frame(Vec::new());
+        let summary = window.job().summary().to_string();
+        let lines = |window: &Window| {
+            window.texts.iter().filter(|(words, ..)| words.starts_with(&summary)).map(|(words, ..)| words.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&window), std::slice::from_ref(&summary), "nothing waits: the line is the summary alone");
+        // One task in the core's queue and one held wish: two wait.
+        let repos = window.session.repos_mut().unwrap();
+        repos.queue.push_back(Queued::Refresh);
+        repos.hold_waiting(wish());
+        assert_eq!(repos.waiting_count(), 2);
+        window.frame(Vec::new());
+        assert_eq!(lines(&window), [format!("{summary} · 2 queued")], "{:?}", window.texts);
+        // The Last update page says the dialog's line: the same function.
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(WINDOW[0], WINDOW[1]));
+        let painter = egui::Painter::new(window.ctx.clone(), egui::LayerId::background(), screen);
+        assert_eq!(header_line(&painter, window.repos(), PROGRESS_WIDTH), Some(format!("{summary} · 2 queued")));
+        // A fetch of forks: its line into the folder ends the same.
+        let mut window = Window::new(fetch_session(&fetched(false)));
+        window.session.repos_mut().unwrap().hold_waiting(wish());
+        window.frame(Vec::new());
+        let line = format!("{} · 1 queued", into_line(&into().display().to_string()));
+        assert!(window.texts.iter().any(|(words, ..)| *words == line), "{line:?} not in {:?}", window.texts);
+    }
+
+    #[test]
+    fn close_on_a_failed_run_with_tasks_waiting_says_it_starts_the_next() {
+        assert_eq!(CLOSE_AND_START_NEXT, "Close and start the next");
+        // While it runs, what waits changes no button.
+        assert_eq!(words_with(&run(&["api", "web"], 3), 2), [("Cancel", Kind::Plain, true), ("Hide", Kind::Main, true)]);
+        // Ended well: the core starts the next by itself, the button is Close.
+        let mut ended = run(&["api", "web"], 3);
+        ended.finish(Ok("Updated 2.".to_owned()), false);
+        assert_eq!(words_with(&ended, 2), [("Close", Kind::Main, true)]);
+        // Failed, or cancelled: the core holds what waits until the dialog is closed, and the button says so.
+        let mut failed = run(&["api", "web"], 3);
+        failed.finish(Err("Updated 1, 1 failed: web".to_owned()), false);
+        assert_eq!(words_with(&failed, 0), [("Close", Kind::Main, true)], "nothing waits");
+        assert_eq!(words_with(&failed, 1), [(CLOSE_AND_START_NEXT, Kind::Main, true)]);
+        let mut cancelled = run(&["api", "web"], 3);
+        cancelled.finish(Err("Cancelled.".to_owned()), true);
+        assert_eq!(words_with(&cancelled, 2), [(CLOSE_AND_START_NEXT, Kind::Main, true)]);
+
+        // In the window: drawn, with the focus, and a press closes the dialog as Close does.
+        let mut window = Window::new(session_with(failed));
+        window.session.repos_mut().unwrap().hold_waiting(wish());
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        assert_eq!(window.said(), [CLOSE_AND_START_NEXT]);
+        assert!(window.texts.iter().any(|(words, ..)| words == CLOSE_AND_START_NEXT), "{:?}", window.texts);
+        assert_eq!(window.ctx.memory(Memory::focused), Some(main_id()));
+        window.press(CLOSE_AND_START_NEXT);
+        assert!(!window.open() && window.repos().mode == CoreMode::List);
+    }
+
+    #[test]
+    fn a_waiting_task_has_an_empty_track_in_the_dialog_and_in_the_table() {
+        // api runs, half way; web waits.
+        let mut job = Job::new("Updating 2 repositories", vec!["api".to_owned(), "web".to_owned()], 0);
+        job.on(JobEvent::Start(0));
+        job.on(JobEvent::Steps(2, 4));
+        let mut window = Window::new(session_with(job));
+        window.frame(Vec::new());
+        assert_eq!(window.job().items[1].state, ItemState::Waiting);
+        let palette = crate::theme::palette(crate::theme::Mode::Light);
+        let track = palette.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY);
+        let bar_tall = |rect: &Rect| (rect.height() - PROGRESS_HEIGHT).abs() < 1e-3;
+        let tracks = |area: Rect, inside: bool| -> Vec<Rect> {
+            window
+                .fills
+                .iter()
+                .filter(|(rect, fill)| *fill == track && bar_tall(rect) && area.contains_rect(*rect) == inside)
+                .map(|(rect, _)| *rect)
+                .collect()
+        };
+        // How long the fill drawn from where `track` starts is.
+        let filled = |track: Rect| -> Vec<f32> {
+            window
+                .fills
+                .iter()
+                .filter(|(rect, fill)| *fill == palette.progress && bar_tall(rect) && rect.min == track.min)
+                .map(|(rect, _)| rect.width())
+                .collect()
+        };
+        // In the dialog: web's row has its track, as long as the dialog's bars, and the least fill a bar has at nothing.
+        let tasks = parts(&window).tasks;
+        let web_row = Rect::from_min_size(pos2(tasks.left(), tasks.top() + TASK_HEIGHT), vec2(tasks.width(), TASK_HEIGHT));
+        let web = tracks(web_row, true);
+        assert_eq!(web.len(), 1, "web's row in the dialog has no track: {:?}", window.fills);
+        assert!((web[0].width() - TASK_BAR).abs() < 1e-3, "{web:?}");
+        assert_eq!(filled(web[0]), [PROGRESS_LEAST], "web's bar in the dialog is not empty");
+        // In the table under the dialog: api's row half full, web's the same empty track, the rule's width long.
+        let table = tracks(parts(&window).pane, false);
+        let mut fills: Vec<Vec<f32>> = table.iter().map(|track| filled(*track)).collect();
+        fills.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(fills, [vec![PROGRESS_LEAST], vec![(crate::theme::RULE_WIDTH * 0.5).round()]], "{table:?}");
+        assert!(table.iter().all(|track| (track.width() - crate::theme::RULE_WIDTH).abs() < 1e-3), "{table:?}");
+    }
+
+    /// What `task_row` paints of `item` on a row that is `chosen` or not, in `mode`: its bar's fills (the track's
+    /// left out) and its state's ink.
+    fn row_paint(item: &Item, chosen: bool, mode: crate::theme::Mode) -> (Vec<Color32>, Color32) {
+        let palette = crate::theme::palette(mode);
+        let track = palette.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY);
+        let input = RawInput { screen_rect: Some(window()), ..Default::default() };
+        let output = context().run_ui(input, |ui| {
+            let row = Rect::from_min_size(pos2(40.0, 60.0), vec2(PROGRESS_WIDTH, TASK_HEIGHT));
+            task_row(ui, ui.painter(), dialog_columns(row), (item, 7, 0), DIALOG_TASK_BAR, (palette, chosen));
+        });
+        let mut bars = Vec::new();
+        let mut inks = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill != track => bars.push(rect.fill),
+                egui::Shape::Text(text) => inks.push(text.fallback_color),
+                _ => {}
+            }
+        }
+        output.drop_without_applying_deltas();
+        (bars, *inks.last().expect("no state drawn"))
+    }
+
+    #[test]
+    fn on_a_chosen_row_in_the_dark_a_finished_bar_and_a_failures_words_take_their_own_colours() {
+        use crate::theme::Mode::{Dark, Light};
+        let names = ["api", "web", "homelab", "docs"].map(str::to_owned).to_vec();
+        let mut job = Job::new("Updating 4 repositories", names, 0);
+        for event in [JobEvent::Start(0), JobEvent::Done(0, String::new()), JobEvent::Start(1), JobEvent::Failed(1, "boom".to_owned())] {
+            job.on(event);
+        }
+        job.on(JobEvent::Start(2));
+        job.on(JobEvent::Steps(1, 2));
+        let (done, failed, running, waiting) = (&job.items[0], &job.items[1], &job.items[2], &job.items[3]);
+        let (light, dark) = (crate::theme::palette(Light), crate::theme::palette(Dark));
+        // On a chosen row in the dark: the finished bars take the lighter fill, the failure's words the lighter danger.
+        assert_eq!(row_paint(done, true, Dark), (vec![dark.progress_selected], dark.on_glass));
+        assert_eq!(row_paint(failed, true, Dark), (vec![dark.progress_selected], dark.danger_selected));
+        // Nothing else changes: a running or waiting bar on it, every row not chosen, and the light mode.
+        assert_eq!(row_paint(running, true, Dark).0, [dark.progress]);
+        assert_eq!(row_paint(waiting, true, Dark), (vec![dark.progress], dark.quiet));
+        for item in [done, failed] {
+            assert_eq!(row_paint(item, false, Dark).0, [dark.progress]);
+            assert_eq!(row_paint(item, true, Light).0, [light.progress]);
+        }
+        assert_eq!(row_paint(failed, false, Dark).1, dark.danger);
+        assert_eq!(row_paint(failed, true, Light).1, light.danger);
+        assert_ne!(dark.progress_selected, dark.progress);
+        assert_ne!(dark.danger_selected, dark.danger);
     }
 
     #[test]
@@ -1262,7 +1451,7 @@ mod tests {
         window.press("Cancel");
         assert!(window.job().cancelling, "Cancel asked the core to stop the run");
         assert_eq!(window.said(), ["Cancelling…", "Hide"]);
-        assert_eq!(progress_buttons(window.job())[0].press, None, "it cannot be pressed again");
+        assert_eq!(progress_buttons(window.job(), 0)[0].press, None, "it cannot be pressed again");
         assert!(window.open(), "Cancel does not close the dialog");
 
         until(&mut window, "ended", |window| !window.job().running());
@@ -1696,7 +1885,7 @@ mod tests {
         let mut said = String::new();
         let input = RawInput { screen_rect: Some(window()), ..Default::default() };
         // So narrow that the sentence alone takes its two lines.
-        context().run_ui(input, |ui| said = super::into_line(ui.painter(), &folder.display().to_string(), 200.0)).drop_without_applying_deltas();
+        context().run_ui(input, |ui| said = super::into_line(ui.painter(), &folder.display().to_string(), 200.0, 0)).drop_without_applying_deltas();
         assert_eq!(said, into_line("the forks folder"));
     }
 

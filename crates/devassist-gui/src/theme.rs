@@ -735,6 +735,18 @@ pub const MOTION_SAME: f32 = 1e-4;
 /// For large values, two places of a movement are also the same when closer than this share of the larger.
 pub const MOTION_SAME_SHARE: f32 = 1e-6;
 
+/// The words that report a failure on a selected task's row (the progress dialog's and the Last update page's) in the
+/// dark mode: the danger colour [`Palette::danger`] (#ffc8c1, HSL about 7 degrees, 100 percent, 88 percent) with its
+/// lightness raised to about 99 percent, hue and saturation kept: the least step that holds 4.5 on the selection's
+/// fill on every backdrop (lowest 4.54, the cancelled run's dialog over dusk; it was 3.19, and 3.81 on the Last update
+/// page). The user's rule: a miss is settled by nudging the text colour, never a fill.
+pub const DANGER_SELECTED_DARK: Color32 = Color32::from_rgb(0xff, 0xfa, 0xf9);
+/// The fill of a finished task's bar on a selected task's row in the dark mode: [`Palette::progress`] (#c7d7f4, HSL
+/// about 219 degrees, 67 percent, 87 percent) with its lightness raised to 90 percent, hue and saturation kept: the
+/// least step that holds 3.10 (3.0 with the focus ring's margin) against its track on the selection's fill on every
+/// backdrop (it was 2.83 over dusk). The user's decision of 2026-11-30 (the plan's decision 2).
+pub const PROGRESS_SELECTED_DARK: Color32 = Color32::from_rgb(0xd4, 0xe1, 0xf7);
+
 /// Whether the window is drawn light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -773,7 +785,8 @@ pub struct Palette {
     pub accent: Color32,
     /// The filled part of a progress bar, on its track: the accent in the light mode; in the dark mode a lighter blue
     /// of the accent's hue, the least step that holds 3.0 against the track on every backdrop, also where the
-    /// track lies on a selected row's fill (the user's choice of 2026-11-26).
+    /// track lies on a selected row's fill (the user's choice of 2026-11-26), but for a finished task's there
+    /// (`progress_selected`).
     pub progress: Color32,
     /// The ring around the control with the keyboard's focus: the accent in the light mode; in the dark mode a
     /// lighter blue of the accent's hue, the least step that holds 3.10 against a dialog's glass on every backdrop
@@ -787,6 +800,12 @@ pub struct Palette {
     pub warning: Color32,
     /// Text that reports a failure.
     pub danger: Color32,
+    /// Text that reports a failure on a selected task's row: `danger` in the light mode, [`DANGER_SELECTED_DARK`] in
+    /// the dark one.
+    pub danger_selected: Color32,
+    /// The fill of a finished task's bar on a selected task's row: `progress` in the light mode,
+    /// [`PROGRESS_SELECTED_DARK`] in the dark one.
+    pub progress_selected: Color32,
     /// The fill behind a failure.
     pub danger_tint: Color32,
     /// Text that reports success.
@@ -820,6 +839,8 @@ pub fn palette(mode: Mode) -> Palette {
             // Darkened from #a0221b, hue kept, the least that holds 4.5 everywhere it is used (the user's choice of
             // 2026-11-26).
             danger: rgb(0x83, 0x1c, 0x16),
+            danger_selected: rgb(0x83, 0x1c, 0x16),
+            progress_selected: rgb(0x0a, 0x47, 0xa3),
             danger_tint: rgba(0xb3, 0x26, 0x1e, 0x1a),
             ok: rgb(0x1c, 0x6b, 0x3a),
             veil: rgb(0xff, 0xff, 0xff),
@@ -842,6 +863,8 @@ pub fn palette(mode: Mode) -> Palette {
             scrim: rgba(0, 0, 0, 0x73),
             warning: rgb(0xfa, 0xe1, 0xb0),
             danger: rgb(0xff, 0xc8, 0xc1),
+            danger_selected: DANGER_SELECTED_DARK,
+            progress_selected: PROGRESS_SELECTED_DARK,
             danger_tint: rgba(0x6b, 0x1d, 0x18, 0xcc),
             ok: rgb(0x77, 0xdb, 0xa0),
             veil: rgb(0x06, 0x0d, 0x18),
@@ -1049,6 +1072,10 @@ mod tests {
         assert_eq!(dark.progress, Color32::from_rgb(0xc7, 0xd7, 0xf4));
         assert_eq!(dark.focus, Color32::from_rgb(0x52, 0x81, 0xde));
         assert_eq!(dark.danger, Color32::from_rgb(0xff, 0xc8, 0xc1));
+        // On a selected task's row: the light mode's own colours, the dark mode's lightened (Task 6).
+        assert_eq!((light.danger_selected, light.progress_selected), (light.danger, light.progress));
+        assert_eq!(dark.danger_selected, Color32::from_rgb(0xff, 0xfa, 0xf9));
+        assert_eq!(dark.progress_selected, Color32::from_rgb(0xd4, 0xe1, 0xf7));
         assert_eq!(light.ok, Color32::from_rgb(0x1c, 0x6b, 0x3a));
         assert_eq!(dark.ok, Color32::from_rgb(0x77, 0xdb, 0xa0));
         assert_eq!(light.veil, Color32::from_rgb(0xff, 0xff, 0xff));

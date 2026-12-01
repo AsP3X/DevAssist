@@ -500,8 +500,9 @@ impl Pages {
 
 /// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), also
 /// when the settings could not be read and nothing is loaded, or asks `session`'s repositories to stop all their work,
-/// to show their hidden run, or to show it on one of its tasks. What comes after one that opened a dialog is no longer
-/// the screen's.
+/// to show their hidden run, or to show it on one of its tasks; to pick a task of the run (by its place, or the one
+/// above or below), to scroll the picked task's output, or to know how many lines of it a page shows. None of them
+/// while a dialog is open: what comes after one that opened a dialog is no longer the screen's.
 fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) {
     for command in commands {
         if session.repos().is_some_and(|repos| dialogs::which(repos).is_some()) {
@@ -1565,6 +1566,26 @@ pub(crate) mod tests {
         }
         assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the Last update page asks for frames: {:?}", window.delay);
         assert!(window.delay <= std::time::Duration::from_secs(1), "the clock is not kept: {:?}", window.delay);
+        // The run ends while the page shows it: "Show progress" goes in that frame, and no frame is asked for after.
+        assert!(window.ink(last_screen::SHOW_PROGRESS).is_some());
+        window.session.repos_mut().unwrap().end_held_job(Ok("Updated 2 repositories.".to_owned()));
+        window.session.repos_mut().unwrap().hide_job();
+        window.frame(0.01, Vec::new());
+        assert!(window.ink(last_screen::SHOW_PROGRESS).is_none(), "an ended run still offers its progress");
+        for after in [0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(!window.repaint && window.delay > std::time::Duration::from_secs(1), "the ended run's page asks for frames: {:?}", window.delay);
+        // The page opened on a run that has ended: no frame at all.
+        let mut repos = demo::repos();
+        demo::last_ended_well(&mut repos);
+        let mut window = Running::new(true, true, Session::demo(repos));
+        window.pages.page = Page::LastUpdate;
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(window.ink(last_screen::SHOW_PROGRESS).is_none() && window.ink("api").is_some(), "not the ended run");
+        assert!(!window.repaint && window.delay > std::time::Duration::from_secs(1), "the ended run's page asks for frames: {:?}", window.delay);
     }
 
     /// The row of `page` in the sidebar of `window`.
@@ -1857,8 +1878,9 @@ pub(crate) mod tests {
         }
         let waits = window.inks.iter().filter(|(said, ..)| said == devassist_core::repos::state::WAITS).count();
         assert_eq!(waits, 2);
-        // The whole page is one frosted sheet: one pane, the panel.
-        assert!(window.panes.contains(&window.layout().panel), "{:?}", window.panes);
+        // The whole page is one frosted sheet: one pane in the panel, the panel (the backdrop under it is the window's).
+        let panel = window.layout().panel;
+        assert_eq!(window.panes.iter().filter(|pane| panel.contains_rect(**pane)).collect::<Vec<_>>(), [&panel], "{:?}", window.panes);
     }
 
     #[test]
@@ -2177,8 +2199,9 @@ pub(crate) mod tests {
         assert!(lines.windows(2).all(|pair| pair[0].y < pair[1].y));
         let inside = window.layout().panel.shrink(theme::LAST_PAD);
         assert_eq!(places.output.bottom(), inside.bottom());
-        // The whole page is one frosted sheet: one pane, the panel.
-        assert!(window.panes.contains(&window.layout().panel), "{:?}", window.panes);
+        // The whole page is one frosted sheet: one pane in the panel, the panel (the backdrop under it is the window's).
+        let panel = window.layout().panel;
+        assert_eq!(window.panes.iter().filter(|pane| panel.contains_rect(**pane)).collect::<Vec<_>>(), [&panel], "{:?}", window.panes);
 
         // Ended, with a failure: the failed task is shown (the core's choice), its output, no "Show progress".
         let window = last(ended_with_a_failure, Session::demo);
@@ -2331,6 +2354,39 @@ pub(crate) mod tests {
         }
         assert!(window.ink("repo-11").is_some_and(|(at, _)| tasks.contains(at)), "the list did not move to its end");
         assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().scroll, 0, "the wheel over the list scrolled the output");
+    }
+
+    #[test]
+    fn the_page_fills_its_output_after_the_dialog_was_scrolled_back_to_the_oldest_line() {
+        // api wrote 600 lines, 500 kept; its dialog (a view of seven) was scrolled back to the oldest, then hidden.
+        let window = last(
+            |repos| {
+                demo::show(repos, demo::PROGRESS_HIDDEN).unwrap();
+                let job = repos.job.as_mut().unwrap();
+                for line in 0..600 {
+                    job.on(devassist_core::task::job::JobEvent::Line(format!("api line {line}"), false));
+                }
+                repos.set_job_view(theme::OUTPUT_ROWS);
+                repos.scroll_job(1000);
+                assert_eq!(repos.job.as_ref().unwrap().scroll, 500 - theme::OUTPUT_ROWS);
+            },
+            Session::demo,
+        );
+        // The page's taller box: as many lines as it shows, from the oldest kept down, the last in its last row; no
+        // empty row under them.
+        let job = window.session.repos().unwrap().job.as_ref().unwrap();
+        let view = job.view;
+        assert!(view > theme::OUTPUT_ROWS, "the page's box is no taller than the dialog's: {view}");
+        assert_eq!(job.scroll, 500 - view, "the scroll was not pulled down to the taller view");
+        let drawn: Vec<(String, egui::Pos2)> =
+            window.inks.iter().filter(|(said, ..)| said.starts_with("api line ")).map(|(said, at, _)| (said.clone(), *at)).collect();
+        let said: Vec<&str> = drawn.iter().map(|(said, _)| said.as_str()).collect();
+        let wanted: Vec<String> = (100..100 + view).map(|line| format!("api line {line}")).collect();
+        assert_eq!(said, wanted, "not the oldest lines kept, as many as fit");
+        let output = last_places(&window).output;
+        let step = theme::OUTPUT_LINE + theme::OUTPUT_GAP;
+        let last = drawn.last().unwrap().1;
+        assert!(last.y + step > output.bottom() - theme::OUTPUT_PAD - theme::OUTPUT_LINE, "an empty row under {last:?} in {output:?}");
     }
 
     #[test]

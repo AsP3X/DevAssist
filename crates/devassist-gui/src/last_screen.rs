@@ -73,7 +73,8 @@ pub fn places(inside: Rect, (header, title): (f32, f32), tasks: usize, (clock, b
     let output_want = dialogs::output_height(OUTPUT_ROWS);
     let tasks_height = tasks_want.min((room - LAST_GAP - output_want).max(TASK_HEIGHT.min(tasks_want))).min(room).max(0.0);
     let tasks = Rect::from_min_size(pos2(inside.left(), top), vec2(inside.width(), tasks_height));
-    let output_top = (tasks.bottom() + LAST_GAP).min(inside.bottom());
+    // A run of no tasks has no task box, and no gap under it.
+    let output_top = if tasks_height > 0.0 { (tasks.bottom() + LAST_GAP).min(inside.bottom()) } else { top };
     let output = Rect::from_min_max(pos2(inside.left(), output_top), pos2(inside.right(), inside.bottom()));
     Places { header, clock, button, tasks, output }
 }
@@ -153,9 +154,13 @@ fn kept(ctx: &Context, run: u64) -> Kept {
     ctx.data(|data| data.get_temp::<Kept>(kept_id())).filter(|kept| kept.run == run).unwrap_or(Kept { run, ..Kept::default() })
 }
 
+/// The step the run's time is said in (the core's `clock` says whole seconds): the unit of a clock, not a design
+/// duration, so it is not one of `theme.rs`'s.
+const CLOCK_STEP: Duration = Duration::from_secs(1);
+
 /// How long until the time of `job` is next said otherwise: the rest of its second.
 fn next_second(job: &Job) -> Duration {
-    Duration::from_secs(1).saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
+    CLOCK_STEP.saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
 }
 
 /// Draws the screen in `layout` from `plan` (from [`plan`] this frame) for `session` in `mode`, on `sheet`, the panel's
@@ -235,6 +240,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn without_the_keys_the_page_hears_no_key_and_takes_no_wheel() {
+        // The page itself, not the window that drops its commands under a dialog: with the keys (no overlay) Down picks
+        // and the wheel over the output scrolls it; without them (an overlay over the page) neither.
+        let mut repos = crate::demo::repos();
+        crate::demo::show(&mut repos, crate::demo::PROGRESS_HIDDEN).unwrap();
+        let session = Session::demo(repos);
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(theme::WINDOW[0], theme::WINDOW[1]));
+        let layout = shell::layout(window.size(), true, false);
+        let ctx = crate::widgets::tests::context();
+        let mut time = 1.0;
+        // What the page asks in a frame of `events`, and where its output box is.
+        let mut frame = |keys: bool, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(window), events, time: Some(time), ..Default::default() };
+            let (mut asked, mut output) = (Vec::new(), None);
+            ctx.run_ui(input, |ui| {
+                let plan = plan(ui.painter(), &layout, &session);
+                output = plan.places().map(|places| places.output);
+                asked = show(ui, &layout, &plan, &session, None, Mode::Light, keys);
+            })
+            .drop_without_applying_deltas();
+            (asked, output)
+        };
+        let down = |pressed| egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        let over = frame(true, Vec::new()).1.expect("no output box").center();
+        for keys in [true, false] {
+            let (said, _) = frame(keys, vec![egui::Event::PointerMoved(over), down(true), down(false)]);
+            assert_eq!(said.contains(&Command::PickBy(1)), keys, "keys {keys}: {said:?}");
+            // The wheel's turn comes over a few frames.
+            let mut said = frame(keys, vec![wheel.clone()]).0;
+            for _ in 0..10 {
+                said.extend(frame(keys, Vec::new()).0);
+            }
+            assert_eq!(said.iter().any(|command| matches!(command, Command::ScrollOutput(_))), keys, "keys {keys}: {said:?}");
+        }
+    }
+
+    #[test]
     fn the_page_places_its_header_its_tasks_and_its_output_down_the_panel() {
         let inside = Rect::from_min_size(pos2(304.0, 84.0), vec2(1100.0, 752.0));
         // The drawing's run: two tasks, the header two lines tall, running.
@@ -270,5 +320,9 @@ mod tests {
         }
         let tiny = places(Rect::from_min_size(inside.min, vec2(300.0, 60.0)), (44.0, 20.0), 3, (24.0, None));
         assert!(tiny.tasks.height() >= 0.0 && tiny.output.height() >= 0.0, "{tiny:?}");
+        // A run of no tasks: no task box, the output one gap under the header.
+        let none = places(inside, (44.0, 20.0), 0, (24.0, None));
+        assert_eq!(none.tasks.height(), 0.0);
+        assert_eq!(none.output.top(), none.header.bottom() + LAST_GAP);
     }
 }

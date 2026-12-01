@@ -3465,11 +3465,13 @@ impl Repos {
     }
 
     /// How many output lines of the shown repository the front end draws,
-    /// so scrolling back stops at the first line. Does nothing without a
-    /// run.
+    /// so scrolling back stops at the first line. A view that grew pulls a
+    /// scroll it no longer allows back down, so the view ends at the oldest
+    /// line with no empty row under the lines. Does nothing without a run.
     pub fn set_job_view(&mut self, lines: usize) {
         if let Some(job) = self.job.as_mut() {
             job.view = lines;
+            job.scroll_by(0);
         }
     }
 
@@ -5861,6 +5863,16 @@ pub const NOTHING_RUNS: &str = "Nothing is running.";
 /// What `Repos::show_job` says when there is no run to show: nothing has
 /// run since the program started (runs are kept in memory only).
 pub const NOTHING_UPDATED: &str = "Nothing has been updated or cloned yet.";
+
+/// `text` with how many tasks wait after its run, as the progress dialog
+/// heads it: "Updating 2 repositories · 3 queued"; `text` alone when none
+/// waits.
+pub fn with_queued(text: &str, queued: usize) -> String {
+    match queued {
+        0 => text.to_owned(),
+        _ => format!("{text} · {queued} queued"),
+    }
+}
 
 /// One row of what runs and waits (`Repos::running`).
 #[derive(Clone, Debug, PartialEq)]
@@ -12533,5 +12545,53 @@ mod tests {
         assert_eq!(app.status, NOTHING_UPDATED);
         assert_eq!(NOTHING_UPDATED, "Nothing has been updated or cloned yet.");
         assert!(app.mode == Mode::List, "no dialog without a run");
+    }
+
+    #[test]
+    fn a_heading_says_how_many_tasks_are_queued_after_it() {
+        assert_eq!(
+            with_queued("Updating 2 repositories", 0),
+            "Updating 2 repositories"
+        );
+        assert_eq!(
+            with_queued("Updating 2 repositories", 1),
+            "Updating 2 repositories · 1 queued"
+        );
+        assert_eq!(with_queued("2 of 3 · web", 12), "2 of 3 · web · 12 queued");
+    }
+
+    #[test]
+    fn a_taller_view_pulls_a_scrolled_back_output_down_to_fill_it() {
+        let mut app = Repos::empty(test_settings());
+        app.hold_work();
+        let mut job = Job::new("Updating", vec!["api".into()], 0);
+        job.on(JobEvent::Start(0));
+        for index in 0..500 {
+            job.on(JobEvent::Line(format!("line {index}"), false));
+        }
+        app.job = Some(job);
+        // Scrolled back to the oldest line in a view of seven.
+        app.set_job_view(7);
+        app.scroll_job(1000);
+        assert_eq!(app.job.as_ref().unwrap().scroll, 493);
+        // A view of 25: it ends 24 lines under the oldest, no empty row.
+        app.set_job_view(25);
+        assert_eq!(app.job.as_ref().unwrap().scroll, 475);
+        // A smaller view again leaves the scroll where it is.
+        app.set_job_view(7);
+        assert_eq!(app.job.as_ref().unwrap().scroll, 475);
+        // A short output scrolled to its oldest: a view taller than it shows
+        // all of it, the newest at the bottom.
+        let mut job = Job::new("Updating", vec!["web".into()], 0);
+        job.on(JobEvent::Start(0));
+        for index in 0..10 {
+            job.on(JobEvent::Line(format!("line {index}"), false));
+        }
+        app.job = Some(job);
+        app.set_job_view(7);
+        app.scroll_job(1000);
+        assert_eq!(app.job.as_ref().unwrap().scroll, 3);
+        app.set_job_view(25);
+        assert_eq!(app.job.as_ref().unwrap().scroll, 0);
     }
 }

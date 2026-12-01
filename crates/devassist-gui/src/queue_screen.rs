@@ -16,6 +16,9 @@
 
 use std::ops::Range;
 
+use devassist_core::repos::state::{Repos, RunState, Running, WAITS};
+use egui::{Align2, Color32, Context, FontFamily, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::dialogs::{Column, TaskColumns};
@@ -29,8 +32,6 @@ use crate::theme::{
     QUEUE_KEY_STEP, SPINNER_FRAME, TASK_HEIGHT, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
-use devassist_core::repos::state::{Repos, RunState, Running, WAITS};
-use egui::{Align2, Color32, Context, FontFamily, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 /// What the Queue page says when nothing runs and nothing waits: the window's own words (Home says the core's
 /// `NOTHING_RUNS`).
@@ -377,7 +378,7 @@ pub(crate) fn draw_list(ui: &mut Ui, plan: &Plan, scroll: f32, lines: Range<usiz
                 if press_on(ui, Id::unique(("queue-item", run, at))) {
                     asked.push(Command::ShowTask(at));
                 }
-                crate::dialogs::task_row(ui, &painter, item_columns(row, count), (item, run, at), "queue-task-bar", palette);
+                crate::dialogs::task_row(ui, &painter, item_columns(row, count), (item, run, at), "queue-task-bar", (palette, false));
             }
         }
     }

@@ -317,7 +317,7 @@ impl Window {
     pub(crate) fn buttons(&self) -> Vec<(Rect, String)> {
         let owned = |words: Vec<&str>| words.into_iter().map(str::to_owned).collect::<Vec<String>>();
         let (room, words) = match self.parts() {
-            Parts::Progress(places) => (places.buttons, owned(progress::button_words(self.job()))),
+            Parts::Progress(places) => (places.buttons, owned(progress::button_words(self.repos()))),
             Parts::Remove(places) => (places.buttons, owned(remove::button_words())),
             Parts::Group(places) => (places.buttons, owned(group::said(self.repos()))),
             Parts::Add(places) => (places.buttons, add::said(self.repos())),

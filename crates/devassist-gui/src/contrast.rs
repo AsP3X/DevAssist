@@ -607,10 +607,10 @@ fn on_workers<T: Copy + Sync, R: Send>(items: &[T], job: impl Fn(T) -> R + Sync)
 #[test]
 fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories_page() {
     // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
-    // another page.
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 82);
-    assert!(SHOTS[..82].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[82..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses).
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 84);
+    assert!(SHOTS[..84].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[84..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -865,7 +865,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 95] = [
+const SHOTS: [Shot; 98] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1286,10 +1286,11 @@ const SHOTS: [Shot; 95] = [
     Shot { page: Page::Repositories, name: "fork menu", over: Over::ForkMenu(ForkMenuShot::Resting), set_up: set_up_fork_menu },
     Shot { page: Page::Repositories, name: "fork menu hovered", over: Over::ForkMenu(ForkMenuShot::Hovered), set_up: set_up_fork_menu },
     // The progress dialog of an update of api, web and DevAssist as the demo plays it (`demo_play`): web failed while
-    // DevAssist runs. The run ended with that failure and the run cancelled have no shot: each missed its bar (dark,
-    // dusk: the done task's full bar on the selection, 2.83 against 3.0; the cancelled task's danger words on the
-    // selection, 3.19 against 4.5), so they are left out (Task 11's report).
-    Shot { page: Page::Repositories, name: PLAYED_SHOTS[0], over: Over::Dialog, set_up: play_until_a_task_failed },
+    // DevAssist runs; the run ended with that failure; and the run cancelled while DevAssist ran. (The last two missed
+    // in the dark mode until the finished bar and the danger words on a selected row had colours of their own: Task 6.)
+    Shot { page: Page::Repositories, name: PLAYED_SHOTS[0], over: Over::Dialog, set_up: |repos| play_an_update_of_three(repos, Played::Failed) },
+    Shot { page: Page::Repositories, name: PLAYED_SHOTS[1], over: Over::Dialog, set_up: |repos| play_an_update_of_three(repos, Played::Ended) },
+    Shot { page: Page::Repositories, name: PLAYED_SHOTS[2], over: Over::Dialog, set_up: |repos| play_an_update_of_three(repos, Played::Cancelled) },
     // The sort capsule in its other two words, the arrow on the head of the column sorted by.
     Shot {
         page: Page::Repositories,
@@ -1418,12 +1419,20 @@ const SHOTS: [Shot; 95] = [
     },
     Shot { page: Page::Queue, name: "queue empty", over: Over::Page, set_up: |_| {} },
     // The Last update page: the drawing's run under way ("Show progress", its time), ended well, ended with a failed task
-    // (its state in the danger colour on the tasks' field, api picked), and no run at all (the core's sentence). The
-    // failed task picked (its danger words on the selection's fill) misses 4.5 in the dark theme, as the dialog's does:
-    // it waits for Task 6's nudge.
+    // (its state in the danger colour on the tasks' field, api picked), the failed task picked (its danger words on the
+    // selection's fill), and no run at all (the core's sentence).
     Shot { page: Page::LastUpdate, name: "last update running", over: Over::Page, set_up: |repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap() },
     Shot { page: Page::LastUpdate, name: "last update ended well", over: Over::Page, set_up: demo::last_ended_well },
     Shot { page: Page::LastUpdate, name: "last update failed", over: Over::Page, set_up: demo::last_failed },
+    Shot {
+        page: Page::LastUpdate,
+        name: "last update failed task picked",
+        over: Over::Page,
+        set_up: |repos| {
+            demo::last_failed(repos);
+            repos.pick_job_at(1);
+        },
+    },
     Shot { page: Page::LastUpdate, name: "last update none", over: Over::Page, set_up: |_| {} },
 ];
 
@@ -1464,7 +1473,7 @@ fn set_up_forks(repos: &mut Repos) {
 }
 
 /// The shots of the progress dialog of an update as the demo plays it.
-const PLAYED_SHOTS: [&str; 1] = ["progress played with a failed task"];
+const PLAYED_SHOTS: [&str; 3] = ["progress played with a failed task", "progress played ended with a failure", "progress played cancelled"];
 
 /// The fork whose menu the shots of a fork's menu open: the one `--show forks` highlights, with a folder and on GitHub.
 const FORK_MENU_OF: &str = "bob";
@@ -1478,11 +1487,21 @@ fn set_up_fork_menu(repos: &mut Repos) {
     assert_eq!(lines.as_deref(), Some(devassist_core::repos::forks::ForkMenuLine::ALL.as_slice()), "{FORK_MENU_OF}'s menu does not offer both lines");
 }
 
+/// How far a shot plays the demo's update of three ([`play_an_update_of_three`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Played {
+    /// Until web (the second) failed and `DevAssist` (the third) runs, at least half way along its bar.
+    Failed,
+    /// To its end, with web's failure, `DevAssist` (the last, done) shown by Down.
+    Ended,
+    /// Until then, and cancelled there, `DevAssist` shown by Down.
+    Cancelled,
+}
+
 /// The demo's ticked api and web with `DevAssist` ticked too, updated as the demo plays it: the held core hands the
 /// update over (`Repos::held_player`), and the demo's own player ([`crate::demo_play::Player`]) plays its script on a
-/// clock moved by hand, step by step, until web (the second) failed and `DevAssist` (the third) runs, at least half way
-/// along its bar.
-fn play_until_a_task_failed(repos: &mut Repos) {
+/// clock moved by hand, step by step, as far as `until` says.
+fn play_an_update_of_three(repos: &mut Repos, until: Played) {
     use devassist_core::task::job::ItemState;
     repos.held_player(true);
     repos.marked.push("DevAssist".to_owned());
@@ -1499,13 +1518,28 @@ fn play_until_a_task_failed(repos: &mut Repos) {
     };
     for _ in 0..1000 {
         let wait = player.step(repos, now);
-        if third_runs(repos) {
+        if until != Played::Ended && third_runs(repos) {
+            if until == Played::Cancelled {
+                repos.cancel_work();
+                player.step(repos, now);
+                let job = repos.job.as_mut().unwrap_or_else(|| panic!("the cancelled update left no run"));
+                assert!(job.cancelled && !job.running(), "the played update was not cancelled");
+                // As at the end: the dialog shows web, which failed; Down shows DevAssist, where the cancel stopped it.
+                assert_eq!(job.shown(), 1, "the cancelled run does not show web");
+                job.pick(1);
+            }
             return;
         }
         let Some(wait) = wait else { break };
         now += wait;
     }
-    panic!("the played update never reached web's failure with DevAssist half way");
+    assert!(until == Played::Ended, "the played update never reached web's failure with DevAssist running");
+    let job = repos.job.as_mut().unwrap_or_else(|| panic!("the played update left no run"));
+    assert!(matches!(job.result, Some(Err(_))), "the played update did not end with its failure");
+    // Ended, the dialog shows web, which failed: its bar's fill is a sliver too thin to measure (fewer pixels than a
+    // place needs). Down shows the next, DevAssist, done, whose full bar is measured; web's row says it failed.
+    assert_eq!(job.shown(), 1, "the ended run does not show web");
+    job.pick(1);
 }
 
 /// How many made-up forks with a folder the shots of the forks' controls add to the demo's thirteen.
@@ -1636,6 +1670,7 @@ fn colour_name(colour: Color32, mode: Mode) -> String {
         (p.quiet, "quiet"),
         (p.chosen_count, "chosen count"),
         (p.danger, "danger"),
+        (p.danger_selected, "danger on selection"),
         (p.warning, "warning"),
         (p.accent, "accent"),
         (p.selection, "selection"),
@@ -1757,7 +1792,9 @@ fn graphic(shape: &RectShape, palette: Palette) -> Option<(&'static str, f64, Co
         ));
     }
     let bar = (shape.rect.height() - PROGRESS_HEIGHT).abs() < 1e-3;
-    if bar && shape.fill == palette.progress {
+    // A finished task's bar on a selected row has a fill of its own in the dark mode (the light mode's is the bar's):
+    // the same place, so the two modes' places pair.
+    if bar && (shape.fill == palette.progress || shape.fill == palette.progress_selected) {
         return Some(("graphic: progress bar's fill on its track", LEAST_GRAPHIC, shape.fill, shape.rect, Box::new(|_| true)));
     }
     if bar && shape.fill == palette.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY) {
@@ -3023,6 +3060,15 @@ fn the_queue_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "the Last update page's shots alone; the whole sweep measures them too"]
 fn the_last_update_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("the Last update page", |shot| shot.page == Page::LastUpdate);
+}
+
+/// Not one of the two whole sweeps: the progress dialog of the demo's played update alone ([`PLAYED_SHOTS`]: a task
+/// failed while the next runs, the run ended with that failure, the run cancelled), as Home's are measured alone. For a
+/// task that changes the progress dialog's rows: run by hand with `--ignored`.
+#[test]
+#[ignore = "the played progress dialog's shots alone; the whole sweep measures them too"]
+fn the_played_progress_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("the played progress dialog", |shot| PLAYED_SHOTS.contains(&shot.name));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

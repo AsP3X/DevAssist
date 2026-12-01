@@ -20,7 +20,7 @@ use crate::features::repos::gitprogress::{self, split_progress};
 use crate::features::repos::settings::{Field, PROTOCOLS};
 use crate::features::repos::state::{
     Action, ForksView, MenuItem, MigrateItem, Mode, Purpose, RemoteState, Row, clone_target,
-    group_key,
+    group_key, with_queued,
 };
 use devassist_core::text::short_path;
 
@@ -1823,10 +1823,7 @@ fn draw_progress(frame: &mut Frame, app: &mut App, screen: Rect) {
         wide.min(screen.width.saturating_sub(4) as usize) as u16,
         height as u16,
     );
-    let heading = match queued {
-        0 => format!(" {} ", job.title),
-        _ => format!(" {} · {queued} queued ", job.title),
-    };
+    let heading = format!(" {} ", with_queued(&job.title, queued));
     let inner = dialog::window(frame, popup, &heading, accent);
     if inner.height < 5 || inner.width < 24 {
         return;

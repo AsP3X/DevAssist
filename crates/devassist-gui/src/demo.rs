@@ -428,8 +428,8 @@ pub(crate) fn last_ended_well(repos: &mut Repos) {
 }
 
 /// For the Last update page's shots: the drawing's run ended with web failed, api picked (its output on the page, its
-/// row on the selection's fill), web's state in the danger colour on the tasks' field. (With web picked, its danger
-/// words stand on the selection's fill in the dark theme, the known miss Task 6 settles; that shot waits for it.)
+/// row on the selection's fill), web's state in the danger colour on the tasks' field. (A shot picks web too: its danger
+/// words then stand on the selection's fill, in `Palette::danger_selected`.)
 #[cfg(test)]
 pub(crate) fn last_failed(repos: &mut Repos) {
     show_progress_hidden(repos);
