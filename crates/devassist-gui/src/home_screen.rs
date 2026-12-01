@@ -3,14 +3,13 @@
 //! sheet ([`crate::frost`]): there is no whole-panel sheet behind them.
 //!
 //! As the other screens: a [`Plan`] made before the bake ([`plan`]), then [`show`], which draws it and gives back what
-//! its keys and presses asked ([`Command`]), for the window to do. What it says is the core's (`Repos::home_headline`,
-//! `home_state`, `fetched_words`, `running`), but for what the window has no core for yet: Docker (step 5).
+//! its keys and presses asked ([`Command`]), for the window to do. What it says is the core's (`Repos::home_words`,
+//! `running_at`), but for what the window has no core for yet: Docker (step 5).
 
 use std::time::Instant;
 
 use devassist_core::repos::state::{NOTHING_RUNS, RunState, Running, WAITS};
-use egui::text::LayoutJob;
-use egui::{Align2, Color32, FontFamily, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontFamily, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
@@ -20,11 +19,11 @@ use crate::repos_screen;
 use crate::session::Session;
 use crate::shell::{self, Command, Layout, Page};
 use crate::theme::{
-    self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CANCEL_HEIGHT, HOME_CANCEL_PAD, HOME_CARD_GAP, HOME_CARD_HEIGHT, HOME_CARD_ICON,
-    HOME_CARD_ICON_GAP, HOME_CARD_MIN, HOME_CARD_NAME, HOME_CARD_PAD, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW, HOME_LINE_HEIGHT, HOME_LINE_ROW,
-    HOME_RUN_BAR, HOME_RUN_BAR_LEAST, HOME_RUN_GAP, HOME_RUN_PAD, HOME_RUN_ROW, HOME_RUN_TITLE, HOME_RUN_WORDS_LEAST, HOME_RUNNING_HEAD,
-    HOME_RUNNING_HEAD_PAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, ICON, LINE_OPACITY, Mode, Palette, RADIUS_PANEL,
-    SPINNER_FRAME, TEXT,
+    self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CANCEL_HEIGHT, HOME_CANCEL_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP, HOME_CARD_HEIGHT,
+    HOME_CARD_ICON, HOME_CARD_ICON_GAP, HOME_CARD_MIN, HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW,
+    HOME_LINE_HEIGHT, HOME_LINE_ROW, HOME_RUN_BAR, HOME_RUN_BAR_LEAST, HOME_RUN_GAP, HOME_RUN_PAD, HOME_RUN_ROW, HOME_RUN_TITLE,
+    HOME_RUN_WORDS_LEAST, HOME_RUNNING_HEAD, HOME_RUNNING_HEAD_PAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, ICON,
+    LINE_OPACITY, Mode, Palette, RADIUS_PANEL, SPINNER_FRAME, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -71,11 +70,14 @@ pub struct Plan {
     pub head: Rect,
     /// How many rows of [`devassist_core::repos::state::Repos::running`] there are.
     pub entries: usize,
-    /// The card's rows, from the top: the first `entries` shown (all but `more`), then "and N more" when `more` is not
-    /// 0; one row for `NOTHING_RUNS` when nothing runs.
+    /// The rows of what runs and waits that are shown, from the top (the first `entries` less `more`); one row for
+    /// `NOTHING_RUNS` when nothing runs.
     pub rows: Vec<Rect>,
-    /// How many rows of what runs and waits are not shown, said in the last row.
+    /// How many rows of what runs and waits are not shown.
     pub more: usize,
+    /// The line under the rows that says how many more there are ("and N more"), when they are not all shown and the
+    /// panel has room for it.
+    pub more_row: Option<Rect>,
 }
 
 impl Plan {
@@ -84,28 +86,31 @@ impl Plan {
     pub fn shown(&self) -> usize {
         self.entries - self.more
     }
+
+    /// Every line of the card under its head, from the top: the rows, then "and N more".
+    #[must_use]
+    pub fn lines(&self) -> Vec<Rect> {
+        self.rows.iter().copied().chain(self.more_row).collect()
+    }
 }
 
 /// What Home draws in `layout` for `session`.
 #[must_use]
 pub fn plan(layout: &Layout, session: &Session) -> Plan {
-    let entries = session
-        .repos()
-        .map_or(0, |repos| usize::from(repos.job.as_ref().is_some_and(devassist_core::task::job::Job::running)) + repos.waiting_count());
-    places(layout.panel, entries)
+    places(layout.panel, session.repos().map_or(0, devassist_core::repos::state::Repos::running_len))
 }
 
 /// Where Home's parts lie in `panel` with `entries` rows of what runs and waits: the welcome at the top; the two
 /// cards in a row, each as wide as the other, while each keeps [`HOME_CARD_MIN`], else the one under the other; under
-/// them "Running now", as high as its rows, at most [`HOME_RUNNING_ROWS`] and no more than the panel has room for
-/// (at least one), the last saying how many more wait when they do not all fit.
+/// them "Running now", as high as its lines: at most [`HOME_RUNNING_ROWS`] rows, then "and N more" for the rest, and
+/// no more lines than the panel has room for (at least one row; where only one fits, no "and N more").
 #[must_use]
 pub fn places(panel: Rect, entries: usize) -> Plan {
     let [top, right, bottom, left] = HOME_WELCOME_PAD;
     let headline =
         Rect::from_min_max(pos2(panel.left() + left, panel.top() + top), pos2(panel.right() - right, panel.top() + top + HOME_HEADLINE_ROW));
     let line = Rect::from_min_size(pos2(headline.left(), headline.bottom() + HOME_WELCOME_GAP), vec2(headline.width(), HOME_LINE_ROW));
-    let cards_top = line.bottom() + bottom;
+    let cards_top = line.bottom() + bottom + HOME_COLUMN_GAP;
     let half = (panel.width() - HOME_GAP) / 2.0;
     let cards = if half >= HOME_CARD_MIN {
         [
@@ -117,23 +122,83 @@ pub fn places(panel: Rect, entries: usize) -> Plan {
         [first, first.translate(vec2(0.0, HOME_CARD_HEIGHT + HOME_GAP))]
     };
     let running_top = cards[1].bottom() + HOME_GAP;
-    // The rows the panel has room for under the head, at least one, at most the most Home shows.
+    // The lines the panel has room for under the head, at least one.
     let room = ((panel.bottom() - running_top - HOME_RUNNING_HEAD) / HOME_RUN_ROW).floor().max(1.0);
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a count of rows, at least one and at most a few hundred")]
-    let fit = (room as usize).min(HOME_RUNNING_ROWS);
-    // More than fit: the last row says how many more.
-    let shown = if entries > fit { fit.saturating_sub(1).max(1) } else { entries };
-    let more = entries - shown;
-    let count = (shown + usize::from(more > 0)).max(1);
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a count of lines, at least one and at most a few hundred")]
+    let room = room as usize;
+    let (shown, more_line) = if entries <= HOME_RUNNING_ROWS && entries <= room {
+        (entries, false)
+    } else if room == 1 {
+        (1, false)
+    } else {
+        (HOME_RUNNING_ROWS.min(room - 1), true)
+    };
     let head = Rect::from_min_size(pos2(panel.left(), running_top), vec2(panel.width(), HOME_RUNNING_HEAD));
-    let rows: Vec<Rect> = (0..count)
-        .map(|index| {
-            let top = head.bottom() + HOME_RUN_ROW * f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-            Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), HOME_RUN_ROW))
-        })
-        .collect();
-    let bottom = rows.last().map_or(head.bottom(), Rect::bottom);
-    Plan { panel, headline, line, cards, running: Rect::from_min_max(head.min, pos2(head.right(), bottom)), head, entries, rows, more }
+    let line_at = |index: usize| {
+        let top = head.bottom() + HOME_RUN_ROW * f32::from(u16::try_from(index).unwrap_or(u16::MAX));
+        Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), HOME_RUN_ROW))
+    };
+    let rows: Vec<Rect> = (0..shown.max(1)).map(line_at).collect();
+    let more_row = more_line.then(|| line_at(rows.len()));
+    let bottom = more_row.or(rows.last().copied()).map_or(head.bottom(), |line| line.bottom());
+    Plan {
+        panel,
+        headline,
+        line,
+        cards,
+        running: Rect::from_min_max(head.min, pos2(head.right(), bottom)),
+        head,
+        entries,
+        rows,
+        more: entries - shown,
+        more_row,
+    }
+}
+
+/// The corners of the fill of the line `line` of "Running now" whose card is `card`: round where the line meets the
+/// card's round bottom corners (its last line), square elsewhere.
+#[must_use]
+pub fn line_corners(line: Rect, card: Rect) -> CornerRadius {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the panel's radius, a few points")]
+    let round = RADIUS_PANEL as u8;
+    let last = line.bottom() >= card.bottom() - HAIRLINE / 2.0;
+    CornerRadius { nw: 0, ne: 0, sw: if last { round } else { 0 }, se: if last { round } else { 0 } }
+}
+
+/// Where the parts of a tool card lie in `card`, its button `button` wide: the icon's centre and where its name starts
+/// (on the head's centre line), the room of the about text, the button at the foot's right, and the room of the state
+/// before it. The about text ends [`HOME_CARD_FOOT_GAP`] above the foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardPlaces {
+    /// The icon's centre.
+    pub icon: Pos2,
+    /// Where the name starts, on the head's centre line.
+    pub name: Pos2,
+    /// The room of the about text.
+    pub about: Rect,
+    /// The button.
+    pub button: Rect,
+    /// The room of the state, beside the button.
+    pub state: Rect,
+}
+
+/// The places of a tool card ([`CardPlaces`]).
+#[must_use]
+pub fn card_places(card: Rect, button: f32) -> CardPlaces {
+    let inner = card.shrink(HOME_CARD_PAD);
+    let head_y = inner.top() + HOME_CARD_ICON / 2.0;
+    let width = button.min(inner.width());
+    let button = Rect::from_min_max(pos2(inner.right() - width, inner.bottom() - HOME_BUTTON_HEIGHT), inner.max);
+    let about_top = inner.top() + HOME_CARD_ICON + HOME_CARD_GAP;
+    let about = Rect::from_min_max(pos2(inner.left(), about_top), pos2(inner.right(), (button.top() - HOME_CARD_FOOT_GAP).max(about_top)));
+    let state_right = (button.left() - HOME_CARD_ICON_GAP).max(inner.left());
+    CardPlaces {
+        icon: pos2(inner.left() + HOME_CARD_ICON / 2.0, head_y),
+        name: pos2(inner.left() + HOME_CARD_ICON + HOME_CARD_ICON_GAP, head_y),
+        about,
+        button,
+        state: Rect::from_min_max(pos2(inner.left(), button.top()), pos2(state_right, button.bottom())),
+    }
 }
 
 /// Where the parts of a row of "Running now" lie in `row` with the count `count` points wide at its right end (0 for a
@@ -185,7 +250,8 @@ pub fn row_places(row: Rect, count: f32) -> RowPlaces {
 /// page, "Cancel all" stops everything, a click on the running row or `l` or a click on the status bar shows the run,
 /// "and N more" goes to the queue. Without `keys` (an overlay is open over the screen) it hears no key and takes no
 /// press; nor does it take the rest of a double click whose first click closed an overlay, nor a double click's second
-/// click (one press).
+/// click (one press). Once the clones were fetched it asks for one frame at the moment the time of the fetch is next
+/// said otherwise ("Fetched 3 minutes ago."), and no other at rest.
 pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session, sheet: Option<&Sheet>, mode: Mode, keys: bool) -> Vec<Command> {
     let repos = session.repos();
     let mut asked = shell::run_asked(ui, layout.status, repos.is_some_and(|repos| repos.job.is_some()), keys);
@@ -202,10 +268,15 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         }
     }
 
-    // The welcome, on the bare backdrop.
-    let (headline, line) = match (session, repos) {
+    // The welcome, on the bare backdrop: what the core says of the clones, the clones walked once.
+    let now = Instant::now();
+    let words = repos.map(|repos| repos.home_words(now));
+    if let Some(change) = repos.and_then(|repos| repos.fetched_words_change(now)) {
+        ui.ctx().request_repaint_after(change);
+    }
+    let (headline, line) = match (session, &words) {
         (Session::Broken(message), _) => (repos_screen::BROKEN.to_owned(), message.clone()),
-        (_, Some(repos)) => (repos.home_headline(), format!("{} {DOCKER_NOT_ASKED}", repos.fetched_words(Instant::now()))),
+        (_, Some(words)) => (words.headline.clone(), format!("{} {DOCKER_NOT_ASKED}", words.fetched)),
         (_, None) => (String::new(), String::new()),
     };
     let big = font(HOME_HEADLINE, assets::medium_family());
@@ -222,10 +293,9 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     );
 
     // The two tool cards.
-    let state = repos.map(devassist_core::repos::state::Repos::home_state);
-    let repositories_state = match &state {
-        Some((words, true)) => (words.as_str(), palette.warning, medium.clone()),
-        Some((words, false)) => (words.as_str(), palette.quiet, regular.clone()),
+    let repositories_state = match &words {
+        Some(words) if words.behind => (words.state.as_str(), palette.warning, medium.clone()),
+        Some(words) => (words.state.as_str(), palette.quiet, regular.clone()),
         None => ("", palette.quiet, regular.clone()),
     };
     let cards = [
@@ -233,43 +303,45 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         (Icon::Container, Page::Docker.name(), DOCKER_ABOUT, (DOCKER_STATE, palette.quiet, regular.clone()), OPEN_DOCKER, Page::Docker),
     ];
     for (card, (icon, name, about, (state, ink, face), button, page)) in plan.cards.iter().zip(cards) {
-        let inner = card.shrink(HOME_CARD_PAD);
-        let head_y = inner.top() + HOME_CARD_ICON / 2.0;
-        draw_icon(&painter, pos2(inner.left() + HOME_CARD_ICON / 2.0, head_y), icon, HOME_CARD_ICON, palette.on_glass);
-        let name_left = inner.left() + HOME_CARD_ICON + HOME_CARD_ICON_GAP;
-        painter.text(pos2(name_left, head_y), Align2::LEFT_CENTER, name, font(HOME_CARD_NAME, assets::medium_family()), palette.on_glass);
-        let button_width = widgets::plain_width(&painter, button, HOME_BUTTON_PAD).min(inner.width());
-        let button_rect = Rect::from_min_max(pos2(inner.right() - button_width, inner.bottom() - HOME_BUTTON_HEIGHT), inner.max);
-        let about_top = inner.top() + HOME_CARD_ICON + HOME_CARD_GAP;
-        let words = wrapped(&painter, about, &regular, inner.width(), palette.on_glass);
-        let about_room = Rect::from_min_max(pos2(inner.left(), about_top), pos2(inner.right(), button_rect.top() - HOME_CARD_GAP / 2.0));
-        painter.with_clip_rect(about_room.intersect(painter.clip_rect())).galley(about_room.min, words, palette.on_glass);
-        let state_room = (button_rect.left() - HOME_CARD_ICON_GAP - inner.left()).max(0.0);
-        let state_words = wrapped(&painter, state, &face, state_room, ink);
-        let state_top = (button_rect.center().y - state_words.size().y / 2.0).min(button_rect.bottom() - state_words.size().y);
-        painter.galley(pos2(inner.left(), state_top), state_words, ink);
-        if widgets::plain(ui, button_rect, button, palette, Id::unique(("home-open", page.key()))) && presses {
+        let places = card_places(*card, widgets::plain_width(&painter, button, HOME_BUTTON_PAD));
+        draw_icon(&painter, places.icon, icon, HOME_CARD_ICON, palette.on_glass);
+        painter.text(places.name, Align2::LEFT_CENTER, name, font(HOME_CARD_NAME, assets::medium_family()), palette.on_glass);
+        let words = about_text(&painter, about, &regular, places.about.width(), palette.on_glass);
+        painter.with_clip_rect(places.about.intersect(painter.clip_rect())).galley(places.about.min, words, palette.on_glass);
+        // The state in the face's own line height, as the design sets it (only the about text is 1.45).
+        let state_words = painter.layout(state.to_owned(), face, ink, places.state.width());
+        let state_top = (places.state.center().y - state_words.size().y / 2.0).min(places.state.bottom() - state_words.size().y);
+        painter.galley(pos2(places.state.left(), state_top), state_words, ink);
+        if widgets::plain(ui, places.button, button, palette, Id::unique(("home-open", page.key()))) && presses {
             asked.push(Command::Go(page));
         }
     }
 
-    // What runs and waits.
-    let rows = repos.map_or_default(devassist_core::repos::state::Repos::running);
+    // What runs and waits: only the rows shown are made.
+    let rows = repos.map_or_default(|repos| repos.running_at(0..plan.shown()));
     asked.extend(running_card(ui, &painter, plan, (&rows, repos.map_or(0, devassist_core::repos::state::Repos::job_stamp)), palette, presses));
     asked
 }
 
-/// `text` in `font` wrapped to `width`, its lines [`HOME_LINE_HEIGHT`] apart, in `colour`.
-fn wrapped(painter: &Painter, text: &str, font: &FontId, width: f32, colour: Color32) -> std::sync::Arc<egui::Galley> {
-    let mut job = LayoutJob::simple(text.to_owned(), font.clone(), colour, width.max(0.0));
+/// `text` in `font` wrapped to `width`, its lines [`HOME_LINE_HEIGHT`] apart, in `colour`: a card's about text.
+fn about_text(painter: &Painter, text: &str, font: &FontId, width: f32, colour: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font.clone(), colour, width.max(0.0));
     if let Some(section) = job.sections.first_mut() {
         section.format.line_height = Some(font.size * HOME_LINE_HEIGHT);
     }
     painter.layout_job(job)
 }
 
+/// Paints the hover fill of the line `line` of "Running now" (`response` its), round at the card's bottom corners.
+fn line_hover(painter: &Painter, response: &egui::Response, line: Rect, card: Rect, palette: Palette) {
+    let hover = widgets::hover_fill(response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+    if hover != Color32::TRANSPARENT {
+        painter.rect_filled(line, line_corners(line, card), hover);
+    }
+}
+
 /// Draws "Running now" of `plan` with `painter` (cut to the panel): its head with "Cancel all" while something runs or
-/// waits ("Cancelling…", off, once the run was asked to stop), then a row for each of `rows` that is shown, the run
+/// waits ("Cancelling…", off, once the run was asked to stop), then a row for each of `rows` (the rows shown), the run
 /// `run` (the core's stamp) first, and "and N more"; or `NOTHING_RUNS`. Gives back what its presses asked (`presses`:
 /// whether a press acts).
 fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Running], u64), palette: Palette, presses: bool) -> Vec<Command> {
@@ -278,7 +350,7 @@ fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Run
     let medium = font(TEXT, assets::medium_family());
     let [head_left, head_right] = HOME_RUNNING_HEAD_PAD;
     painter.text(pos2(plan.head.left() + head_left, plan.head.center().y), Align2::LEFT_CENTER, RUNNING_NOW, medium.clone(), palette.on_glass);
-    if !rows.is_empty() {
+    if plan.entries > 0 {
         let cancelling = rows.iter().any(|row| matches!(row.state, RunState::Now { cancelling: true, .. }));
         let words = if cancelling { CANCELLING } else { CANCEL_ALL };
         let width = widgets::plain_width(painter, words, HOME_CANCEL_PAD);
@@ -295,28 +367,25 @@ fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Run
     }
     let line = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));
     painter.hline(plan.head.x_range(), plan.head.bottom() - HAIRLINE / 2.0, line);
-    let last = plan.rows.len().saturating_sub(1);
-    for (index, row) in plan.rows.iter().enumerate() {
-        if index != last {
-            painter.hline(row.x_range(), row.bottom() - HAIRLINE / 2.0, line);
-        }
+    let lines = plan.lines();
+    for row in lines.iter().take(lines.len().saturating_sub(1)) {
+        painter.hline(row.x_range(), row.bottom() - HAIRLINE / 2.0, line);
     }
     let Some(first) = plan.rows.first() else { return asked };
-    if rows.is_empty() {
+    if plan.entries == 0 {
         let places = row_places(*first, 0.0);
         painter.text(pos2(places.title.left(), first.center().y), Align2::LEFT_CENTER, NOTHING_RUNS, regular, palette.quiet);
         return asked;
     }
     let visible = plan.panel.intersect(painter.clip_rect());
-    for (row, entry) in plan.rows.iter().zip(rows).take(plan.shown()) {
+    for (row, entry) in plan.rows.iter().zip(rows) {
         let y = row.center().y;
         match &entry.state {
             RunState::Now { fraction, words, count, .. } => {
                 // Named by the run: a press that began on the row of a run that has since ended is no click on the next.
                 let response = ui.interact(row.intersect(visible), Id::unique(("home-run-row", run)), Sense::CLICK);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
-                widgets::fill_unless_clear(painter, *row, 0.0, hover);
+                line_hover(painter, &response, *row, plan.running, palette);
                 if response.clicked() && presses {
                     asked.push(Command::ShowRun);
                 }
@@ -344,16 +413,13 @@ fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Run
             }
         }
     }
-    if plan.more > 0
-        && let Some(row) = plan.rows.last()
-    {
+    if let Some(row) = plan.more_row {
         let response = ui.interact(row.intersect(visible), Id::unique("home-run-more"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
-        widgets::fill_unless_clear(painter, *row, 0.0, hover);
+        line_hover(painter, &response, row, plan.running, palette);
         if response.clicked() && presses {
             asked.push(Command::Go(Page::Queue));
         }
-        let places = row_places(*row, 0.0);
+        let places = row_places(row, 0.0);
         painter.text(pos2(places.title.left(), row.center().y), Align2::LEFT_CENTER, more_words(plan.more), regular, palette.quiet);
     }
     asked
@@ -376,9 +442,10 @@ mod tests {
         assert_eq!(plan.headline.min, pos2(292.0, 84.0));
         assert_eq!(plan.headline.height(), HOME_HEADLINE_ROW);
         assert_eq!(plan.line.top(), plan.headline.bottom() + HOME_WELCOME_GAP);
-        // Two cards of the drawing's height side by side, 12 apart, across the panel.
+        // Two cards of the drawing's height side by side, 12 apart, across the panel; 24 under the welcome's line (its
+        // padding of 12 and the column's gap of 12).
         let [repositories, docker] = plan.cards;
-        assert_eq!(repositories.top(), plan.line.bottom() + 12.0);
+        assert_eq!(repositories.top(), plan.line.bottom() + 24.0);
         assert_eq!((repositories.left(), docker.right()), (layout.panel.left(), layout.panel.right()));
         assert_eq!((repositories.height(), docker.height()), (HOME_CARD_HEIGHT, HOME_CARD_HEIGHT));
         assert_eq!(repositories.width(), docker.width());
@@ -386,12 +453,12 @@ mod tests {
         // "Running now" under them: a head of 44 and a row of 48 for the run and one for what waits.
         assert_eq!(plan.running.top(), repositories.bottom() + HOME_GAP);
         assert_eq!(plan.head.height(), HOME_RUNNING_HEAD);
-        assert_eq!(plan.rows.len(), 2);
+        assert_eq!((plan.rows.len(), plan.more_row), (2, None));
         assert_eq!(plan.running.height(), HOME_RUNNING_HEAD + 2.0 * HOME_RUN_ROW);
         assert_eq!((plan.shown(), plan.more), (2, 0));
         // Nothing running: one row says so.
         let none = places(layout.panel, 0);
-        assert_eq!((none.rows.len(), none.shown(), none.more), (1, 0, 0));
+        assert_eq!((none.rows.len(), none.shown(), none.more, none.more_row), (1, 0, 0, None));
         // A running row at the drawing's size: the bar where the drawing has it, the count at the row's end.
         let row = row_places(plan.rows[0], 70.0);
         assert_eq!(row.title.width(), HOME_RUN_TITLE);
@@ -399,6 +466,10 @@ mod tests {
         assert_eq!(row.count.right(), layout.panel.right() - HOME_RUN_PAD);
         // A waiting row's words start where the bar does.
         assert_eq!(row_places(plan.rows[1], 0.0).after.left(), 656.0);
+        // Only the card's last line is round at the bottom, as the card is.
+        assert_eq!(line_corners(plan.rows[0], plan.running), CornerRadius::ZERO);
+        let last = line_corners(plan.rows[1], plan.running);
+        assert_eq!((last.nw, last.ne, f32::from(last.sw), f32::from(last.se)), (0, 0, RADIUS_PANEL, RADIUS_PANEL));
     }
 
     #[test]
@@ -415,6 +486,17 @@ mod tests {
             }
             if !stacked {
                 assert!(a.width() >= HOME_CARD_MIN, "{size:?}");
+            }
+            // Inside each card: the about text, the state and the button apart, all in the card.
+            for card in [a, b] {
+                for button in [110.0, 160.0] {
+                    let inside = card_places(card, button);
+                    assert!(apart(&[inside.about, inside.state, inside.button]), "{size:?}: {inside:?}");
+                    assert!(inside.about.bottom() + HOME_CARD_FOOT_GAP <= inside.button.top() + 1e-3, "{size:?}: {inside:?}");
+                    for rect in [inside.about, inside.state, inside.button] {
+                        assert!(card.contains_rect(rect), "{size:?}: {rect:?} leaves {card:?}");
+                    }
+                }
             }
             // The row gives way: its count kept whole, the bar before the words, nothing over another.
             for count in [70.0, 140.0] {
@@ -435,17 +517,27 @@ mod tests {
     #[test]
     fn more_rows_than_fit_end_in_and_n_more() {
         let layout = shell::layout(vec2(1440.0, 900.0), true, false);
+        // Six rows, then a seventh line for the rest.
         let plan = places(layout.panel, 201);
-        assert_eq!(plan.rows.len(), HOME_RUNNING_ROWS);
-        assert_eq!((plan.shown(), plan.more), (HOME_RUNNING_ROWS - 1, 201 - (HOME_RUNNING_ROWS - 1)));
-        assert_eq!(more_words(plan.more), "and 196 more");
+        assert_eq!((plan.rows.len(), plan.more_row.is_some()), (HOME_RUNNING_ROWS, true));
+        assert_eq!((plan.shown(), plan.more), (HOME_RUNNING_ROWS, 201 - HOME_RUNNING_ROWS));
+        assert_eq!(more_words(plan.more), "and 195 more");
+        assert_eq!(plan.lines().len(), HOME_RUNNING_ROWS + 1);
+        assert_eq!(plan.more_row.map(|row| row.top()), Some(plan.rows[HOME_RUNNING_ROWS - 1].bottom()));
         assert!(plan.running.bottom() <= layout.panel.bottom(), "the card grows past the panel");
-        // Six fit exactly: no "more".
+        // Six exactly: no "more"; seven: six and "and 1 more".
         let six = places(layout.panel, HOME_RUNNING_ROWS);
-        assert_eq!((six.shown(), six.more), (HOME_RUNNING_ROWS, 0));
+        assert_eq!((six.shown(), six.more, six.more_row), (HOME_RUNNING_ROWS, 0, None));
+        let seven = places(layout.panel, HOME_RUNNING_ROWS + 1);
+        assert_eq!((seven.shown(), seven.more, seven.more_row.is_some()), (HOME_RUNNING_ROWS, 1, true));
         // In the smallest window fewer fit, and the card still ends in the panel.
-        let small = places(shell::layout(vec2(960.0, 600.0), true, false).panel, 20);
-        assert!(small.rows.len() < HOME_RUNNING_ROWS && small.more > 0, "{small:?}");
-        assert!(small.running.bottom() <= shell::layout(vec2(960.0, 600.0), true, false).panel.bottom());
+        let small_panel = shell::layout(vec2(960.0, 600.0), true, false).panel;
+        let small = places(small_panel, 20);
+        assert!(small.rows.len() < HOME_RUNNING_ROWS && small.more_row.is_some() && small.more > 0, "{small:?}");
+        assert!(small.running.bottom() <= small_panel.bottom(), "{small:?}");
+        // Where only one line fits: the first row alone, no "and N more".
+        let one_line = Rect::from_min_max(small_panel.min, pos2(small_panel.right(), small.running.top() + HOME_RUNNING_HEAD + HOME_RUN_ROW + 1.0));
+        let one = places(one_line, 3);
+        assert_eq!((one.rows.len(), one.more_row, one.more), (1, None, 2));
     }
 }

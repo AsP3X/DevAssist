@@ -1281,6 +1281,33 @@ impl Repos {
     /// has reached a remote nothing is said to be up to date: "You have 12
     /// clones", "You have 1 clone" (what is known to be behind is said).
     pub fn home_headline(&self) -> String {
+        self.headline_for(self.behind_count())
+    }
+
+    /// The state on Home's Repositories card, and whether anything is
+    /// behind (it is then said in the warning colour): "12 clones, 2
+    /// behind", else "12 clones", "1 clone" or "No clones yet".
+    pub fn home_state(&self) -> (String, bool) {
+        self.state_for(self.behind_count())
+    }
+
+    /// Everything Home says of the clones as of `now`, the clones walked
+    /// once: the headline (`home_headline`), the Repositories card's state
+    /// and whether anything is behind (`home_state`), and when they were
+    /// last fetched (`fetched_words`).
+    pub fn home_words(&self, now: Instant) -> HomeWords {
+        let behind = self.behind_count();
+        let (state, any_behind) = self.state_for(behind);
+        HomeWords {
+            headline: self.headline_for(behind),
+            state,
+            behind: any_behind,
+            fetched: self.fetched_words(now),
+        }
+    }
+
+    /// The headline when `behind` clones are behind.
+    fn headline_for(&self, behind: usize) -> String {
         let clones = self.installed.len();
         if clones == 0 {
             return "No clones yet".to_string();
@@ -1288,7 +1315,6 @@ impl Repos {
         if self.first_check_runs() {
             return "Checking your clones…".to_string();
         }
-        let behind = self.behind_count();
         if self.fetched_at.is_none() && behind == 0 {
             return format!("You have {}", clones_words(clones));
         }
@@ -1301,15 +1327,13 @@ impl Repos {
         }
     }
 
-    /// The state on Home's Repositories card, and whether anything is
-    /// behind (it is then said in the warning colour): "12 clones, 2
-    /// behind", else "12 clones", "1 clone" or "No clones yet".
-    pub fn home_state(&self) -> (String, bool) {
+    /// The card's state when `behind` clones are behind.
+    fn state_for(&self, behind: usize) -> (String, bool) {
         let clones = self.installed.len();
         if clones == 0 {
             return ("No clones yet".to_string(), false);
         }
-        match self.behind_count() {
+        match behind {
             0 => (clones_words(clones), false),
             behind => (format!("{}, {behind} behind", clones_words(clones)), true),
         }
@@ -1330,6 +1354,13 @@ impl Repos {
             (_, 1) => "Fetched 1 hour ago.".to_string(),
             (_, hours) => format!("Fetched {hours} hours ago."),
         }
+    }
+
+    /// How long after `now` `fetched_words` next says something else
+    /// (`fetched_words_change`); None before any fetch, when it never does.
+    pub fn fetched_words_change(&self, now: Instant) -> Option<Duration> {
+        self.fetched_at
+            .map(|at| fetched_words_change(now.saturating_duration_since(at)))
     }
 
     /// Gives a held session a fetch that ended `ago`, as a story tells it
@@ -1358,23 +1389,51 @@ impl Repos {
     /// order it starts, a held session's waiting wishes too, each titled
     /// by its label with its first letter in upper case ("Update api").
     pub fn running(&self) -> Vec<Running> {
-        let mut rows = Vec::with_capacity(1 + self.waiting_count());
-        if let Some(job) = self.job.as_ref().filter(|job| job.running()) {
+        self.running_at(0..self.running_len())
+    }
+
+    /// How many rows `running` has, without building them.
+    pub fn running_len(&self) -> usize {
+        usize::from(self.run_shown().is_some()) + self.waiting_count()
+    }
+
+    /// The rows of `running` in `range` alone, the others not built: as
+    /// many as there are of them (none past the end).
+    pub fn running_at(&self, range: std::ops::Range<usize>) -> Vec<Running> {
+        let end = range.end.min(self.running_len());
+        let start = range.start.min(end);
+        let mut rows = Vec::with_capacity(end - start);
+        let run = self.run_shown();
+        if let Some(job) = run.filter(|_| start == 0 && end > 0) {
             rows.push(Running {
                 title: job.title.clone(),
                 state: run_now(job),
             });
         }
-        let waiting = self
+        // The waiting rows wanted, counted from the first waiting one: the
+        // live queue's, then the held ones.
+        let first = usize::from(run.is_some());
+        let (from, to) = (start.max(first) - first, end.saturating_sub(first));
+        let live = self.queue.len();
+        let labels = self
             .queue
-            .iter()
+            .range(from.min(live)..to.min(live))
             .map(Queued::label)
-            .chain(self.held_queue.iter().map(HeldWish::label));
-        rows.extend(waiting.map(|label| Running {
+            .chain(
+                self.held_queue
+                    .range(from.saturating_sub(live)..to.saturating_sub(live))
+                    .map(HeldWish::label),
+            );
+        rows.extend(labels.map(|label| Running {
             title: first_upper(&label),
             state: RunState::Waiting,
         }));
         rows
+    }
+
+    /// The run `running` lists first: the job, while it runs.
+    fn run_shown(&self) -> Option<&Job> {
+        self.job.as_ref().filter(|job| job.running())
     }
 
     /// How many rows of `running` wait, without building them.
@@ -5855,6 +5914,29 @@ fn run_now(job: &Job) -> RunState {
         count,
         cancelling: job.cancelling,
     }
+}
+
+/// Everything Home says of the clones (`Repos::home_words`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeWords {
+    /// The headline (`Repos::home_headline`).
+    pub headline: String,
+    /// The Repositories card's state (`Repos::home_state`).
+    pub state: String,
+    /// Whether anything is behind: the state is then said in the warning
+    /// colour.
+    pub behind: bool,
+    /// When the clones were last fetched (`Repos::fetched_words`).
+    pub fetched: String,
+}
+
+/// How long after a fetch `ago` its words (`Repos::fetched_words`) next
+/// change: at the next whole minute during the first hour, then at the
+/// next whole hour.
+pub fn fetched_words_change(ago: Duration) -> Duration {
+    let secs = ago.as_secs();
+    let step = if secs < 3_600 { 60 } else { 3_600 };
+    Duration::from_secs(step - secs % step)
 }
 
 /// `text` with its first letter in upper case: "update api" becomes
@@ -12301,6 +12383,90 @@ mod tests {
         let mut live = grouped_app();
         live.hold_waiting(wish());
         assert_eq!(live.waiting_count(), 0);
+    }
+
+    #[test]
+    fn home_words_say_in_one_walk_what_the_headline_the_state_and_the_fetch_say() {
+        let now = Instant::now();
+        let mut cases = vec![
+            clones(12, 2),
+            clones(12, 1),
+            clones(12, 0),
+            fetched_clones(12, 0),
+            fetched_clones(1, 0),
+            clones(1, 1),
+            clones(0, 0),
+        ];
+        let mut checking = clones(12, 0);
+        checking.fetching = true;
+        cases.push(checking);
+        for app in &cases {
+            let (state, behind) = app.home_state();
+            assert_eq!(
+                app.home_words(now),
+                HomeWords {
+                    headline: app.home_headline(),
+                    state,
+                    behind,
+                    fetched: app.fetched_words(now),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_fetched_words_next_change_at_the_next_minute_and_after_an_hour_at_the_next_hour() {
+        let next = |secs: u64| fetched_words_change(Duration::from_secs(secs)).as_secs();
+        assert_eq!(next(0), 60);
+        assert_eq!(next(61), 59);
+        assert_eq!(next(3_599), 1);
+        assert_eq!(next(3_600), 3_600);
+        assert_eq!(next(5_400), 1_800);
+        // The words do change there, and not before.
+        let mut app = grouped_app();
+        let at = Instant::now();
+        app.fetched_at = Some(at);
+        for secs in [0, 61, 3_599, 3_600, 5_400] {
+            let now = at + Duration::from_secs(secs);
+            let change = app.fetched_words_change(now).unwrap();
+            assert_eq!(
+                app.fetched_words(now + change - Duration::from_secs(1)),
+                app.fetched_words(now)
+            );
+            assert_ne!(app.fetched_words(now + change), app.fetched_words(now));
+        }
+        assert_eq!(grouped_app().fetched_words_change(at), None);
+    }
+
+    #[test]
+    fn a_part_of_the_running_list_is_the_same_slice_of_the_whole() {
+        let mut app = played_app();
+        app.hold_job(Job::new("Updating api", vec!["api".into()], 0));
+        app.queue.push_back(Queued::Refresh);
+        app.queue.push_back(Queued::UpdateAll);
+        app.hold_waiting(HeldWish::ForksOf("api".into()));
+        app.hold_waiting(HeldWish::Update {
+            names: vec!["docs".into()],
+            skipped: None,
+        });
+        let mut idle = played_app();
+        idle.queue.push_back(Queued::Refresh);
+        for app in [&app, &idle, &grouped_app()] {
+            let whole = app.running();
+            assert_eq!(app.running_len(), whole.len());
+            assert_eq!(app.running_at(0..app.running_len()), whole);
+            for start in 0..=whole.len() + 2 {
+                for end in start..=whole.len() + 2 {
+                    let clipped = start.min(whole.len())..end.min(whole.len());
+                    assert_eq!(
+                        app.running_at(start..end),
+                        whole[clipped].to_vec(),
+                        "{start}..{end}"
+                    );
+                }
+            }
+        }
+        assert_eq!(app.running_len(), 5);
     }
 
     #[test]

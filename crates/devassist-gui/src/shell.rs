@@ -290,7 +290,8 @@ pub fn page_rows(sidebar: Rect) -> Vec<(Page, Rect)> {
         .collect()
 }
 
-/// The count a page's row shows at its end: the tasks waiting, on the queue's row, when there are any.
+/// The count a page's row shows at its end: on the queue's row, the tasks in the queue's list (`waiting`: the running
+/// task and what waits), when there are any.
 #[must_use]
 pub fn badge(page: Page, waiting: usize) -> Option<String> {
     (page == Page::Queue && waiting > 0).then(|| waiting.to_string())
@@ -301,7 +302,7 @@ pub fn badge(page: Page, waiting: usize) -> Option<String> {
 pub struct Shown<'a> {
     /// Light or dark.
     pub mode: Mode,
-    /// How many tasks wait in the queue.
+    /// How many tasks the queue lists: the running task and what waits.
     pub waiting: usize,
     /// What the status bar says; `None` for the app's name and version.
     pub status: Option<&'a Status>,

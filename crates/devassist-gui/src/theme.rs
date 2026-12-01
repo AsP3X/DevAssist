@@ -548,8 +548,13 @@ pub const HOME_HEADLINE_ROW: f32 = 32.0;
 pub const HOME_LINE_ROW: f32 = 20.0;
 /// The height of the two tool cards (`Tools`' `height: 216`).
 pub const HOME_CARD_HEIGHT: f32 = 216.0;
-/// The gap between the two cards, and between the welcome, the cards and "Running now" (`gap: 12`).
+/// The gap between the two cards (`Tools`' `gap: 12`), and between the cards and "Running now" (`Main`'s `gap: 12`).
 pub const HOME_GAP: f32 = 12.0;
+/// The gap of the main column between the welcome (after its bottom padding) and the cards (`Main`'s `gap: 12`).
+pub const HOME_COLUMN_GAP: f32 = 12.0;
+/// The least room between a card's about text and its foot: the card's gap on either side of the room that grows
+/// between them (`gap: 16` around `growDown`).
+pub const HOME_CARD_FOOT_GAP: f32 = 32.0;
 /// The least width of a card beside the other: narrower, the cards stack (the plan's own: three lines of the
 /// Repositories card's words and its button keep their room).
 pub const HOME_CARD_MIN: f32 = 280.0;
@@ -592,7 +597,8 @@ pub const HOME_RUN_BAR: f32 = 240.0;
 pub const HOME_RUN_BAR_LEAST: f32 = 48.0;
 /// The least room a running row keeps for its words before its title gives way (the plan's own).
 pub const HOME_RUN_WORDS_LEAST: f32 = 120.0;
-/// The most rows "Running now" shows on Home; what is more is said in one row, "and N more".
+/// The most rows of what runs and waits "Running now" shows on Home; what is more is said in one line under them,
+/// "and N more".
 pub const HOME_RUNNING_ROWS: usize = 6;
 
 /// The value of [`RULE_WIDTH`].

@@ -865,7 +865,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 85] = [
+const SHOTS: [Shot; 87] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1360,13 +1360,38 @@ const SHOTS: [Shot; 85] = [
     // ("Cancelling…", off).
     Shot { page: Page::Home, name: "home running", over: Over::Page, set_up: |repos| demo::show(repos, demo::RUNNING).unwrap() },
     Shot { page: Page::Home, name: "home nothing running", over: Over::Page, set_up: |_| {} },
+    // Cancelling as the core makes it: a player listens, and Cancel all asks the run to stop and drops what waits.
     Shot {
         page: Page::Home,
         name: "home cancelling",
         over: Over::Page,
         set_up: |repos| {
             demo::show(repos, demo::RUNNING).unwrap();
-            repos.job.as_mut().unwrap().cancelling = true;
+            repos.held_player(true);
+            repos.cancel_work();
+        },
+    },
+    // More than Home lists: six rows and "and N more".
+    Shot {
+        page: Page::Home,
+        name: "home and more",
+        over: Over::Page,
+        set_up: |repos| {
+            demo::show(repos, demo::RUNNING).unwrap();
+            let names: Vec<String> = repos.installed.iter().map(|row| row.folder.clone()).collect();
+            for name in names {
+                repos.hold_waiting(devassist_core::repos::state::HeldWish::Update { names: vec![name], skipped: None });
+            }
+        },
+    },
+    // Every clone up to date: the Repositories card's state quiet, the headline without a warning.
+    Shot {
+        page: Page::Home,
+        name: "home up to date",
+        over: Over::Page,
+        set_up: |repos| {
+            let names: Vec<String> = repos.installed.iter().map(|row| row.folder.clone()).collect();
+            demo::updated(repos, &names);
         },
     },
 ];
@@ -2061,13 +2086,13 @@ fn screen_plans(
 
 /// Draws the shell in `layout` under a shot of the screen (`shot`, of `session` in `mode`, on its page), as the window
 /// does: its status bar and title the forks' while they show (`forks`, the title as their plan shows it), else the
-/// Repositories screen's; the queue's badge counting what waits.
+/// Repositories screen's; the queue's badge counting what runs and waits.
 fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &Session, forks: Option<&forks_screen::Plan>, mode: Mode) {
     if !shot.over.is_screen() && shot.name != WHOLE_MENU {
         return;
     }
     let status = forks.and(session.repos()).and_then(forks_screen::status).or_else(|| repos_screen::status(session));
-    let waiting = session.repos().map_or(0, Repos::waiting_count);
+    let waiting = session.repos().map_or(0, Repos::running_len);
     let shown = ShellShown { mode, waiting, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
     let mut page = shot.page;
     shell::draw(ui, layout, &mut true, &mut page, shown);

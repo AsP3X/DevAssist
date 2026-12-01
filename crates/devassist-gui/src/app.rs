@@ -416,7 +416,8 @@ impl Pages {
     ) {
         let ctx = ui.ctx().clone();
         let status = notice.or_else(|| planned.status.clone()).or_else(|| repos_screen::status(session));
-        let waiting = session.repos().map_or(0, Repos::waiting_count);
+        // The queue's badge counts the whole list: the running task and what waits.
+        let waiting = session.repos().map_or(0, Repos::running_len);
         let shown = Shown { mode, waiting, status: status.as_ref(), back: planned.title.as_deref() };
         let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         // Under an open overlay the screen has no keyboard and takes no press.
@@ -773,6 +774,8 @@ pub(crate) mod tests {
         pub(crate) size: egui::Vec2,
         /// The last frame asked for the next one at once.
         pub(crate) repaint: bool,
+        /// How long after the last frame it asked for the next (`Duration::MAX` when it asked for none).
+        pub(crate) delay: std::time::Duration,
         /// Whether a frame is measured ([`Running::took`]) and tessellated as eframe does after it; what the tests read
         /// of its shapes is then not kept.
         pub(crate) measure: bool,
@@ -813,6 +816,7 @@ pub(crate) mod tests {
                 time: 10.0,
                 size: egui::vec2(1440.0, 900.0),
                 repaint: false,
+                delay: std::time::Duration::MAX,
                 measure: false,
                 took: Took::default(),
                 wanted: Vec::new(),
@@ -859,7 +863,8 @@ pub(crate) mod tests {
                 wanted = wants.as_slice().to_vec();
             });
             let pass = start.elapsed();
-            self.repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|viewport| viewport.repaint_delay.is_zero());
+            self.delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
+            self.repaint = self.delay.is_zero();
             self.wanted = wanted;
             if self.measure {
                 let start = Instant::now();
@@ -1491,8 +1496,22 @@ pub(crate) mod tests {
             assert_eq!(window.pages.page, page);
             assert!(!window.repaint, "{page:?} at rest asks for frames");
         }
-        // Home with a run: once its bar has eased in, only its loader asks for frames, one a [`theme::SPINNER_FRAME`],
-        // never at once.
+        // Home at rest asks for one frame only, timed: when the time of the fetch is next said otherwise (the demo
+        // fetched 150 seconds before it started, so within the minute), never at once and never sooner than that.
+        let (mut window, _) = at_rest(true, true);
+        window.click(page_row(&window, Page::Home).center(), 0.01);
+        for after in [0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        let fetch = window.session.repos().unwrap().fetched_words_change(Instant::now()).unwrap();
+        assert!(!window.repaint, "Home at rest asks for a frame at once");
+        assert!(
+            window.delay <= fetch && window.delay + std::time::Duration::from_secs(2) >= fetch && window.delay > theme::SPINNER_FRAME,
+            "Home at rest asks for a frame in {:?}, the fetch's words change in {fetch:?}",
+            window.delay
+        );
+        // Home with a run: once its bar has eased in, only its loader asks for frames, one a `SPINNER_FRAME`, never at
+        // once; once the run has ended, the loader's frames end too.
         let mut repos = demo::repos();
         demo::show(&mut repos, demo::RUNNING).unwrap();
         let mut window = Running::new(true, true, Session::demo(repos));
@@ -1501,6 +1520,13 @@ pub(crate) mod tests {
             window.frame(after, Vec::new());
         }
         assert!(!window.repaint, "Home with a run asks for frames at once");
+        assert!(window.delay <= theme::SPINNER_FRAME, "the loader asks for no frame: {:?}", window.delay);
+        window.session.repos_mut().unwrap().end_held_job(Ok("Updated customer-portal-i18n.".to_owned()));
+        window.session.repos_mut().unwrap().hide_job();
+        for after in [0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the ended run still asks for frames: {:?}", window.delay);
     }
 
     /// The row of `page` in the sidebar of `window`.
@@ -1515,17 +1541,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_queue_badge_counts_what_waits_in_a_demo_too() {
+    fn the_queue_badge_counts_what_runs_and_what_waits_in_a_demo_too() {
         let mut window = Running::new(false, true, Session::playing_demo(demo::repos()));
         window.frame(0.0, Vec::new());
-        // A run asked of a demo that plays, and one asked after it: the second waits, held by the demo's core.
+        // A run asked of a demo that plays, which its player starts, and one asked after it, which waits.
+        window.session.repos_mut().unwrap().update_chosen();
+        window.session.tick_at(std::time::Duration::from_secs(11));
         let repos = window.session.repos_mut().unwrap();
-        repos.update_chosen();
         repos.update_all();
-        assert!(repos.queue.is_empty() && repos.waiting_count() == 1, "the demo holds no waiting run: {}", repos.waiting_count());
+        let running = repos.job.as_ref().is_some_and(devassist_core::task::job::Job::running);
+        assert!(running && repos.waiting_count() == 1 && repos.running_len() == 2, "not one running and one waiting");
         window.frame(0.01, Vec::new());
         let queue = page_row(&window, Page::Queue);
-        assert!(window.inks.iter().any(|(said, at, _)| said == "1" && queue.contains(*at)), "the queue's row shows no 1");
+        assert!(window.inks.iter().any(|(said, at, _)| said == "2" && queue.contains(*at)), "the queue's row shows no 2");
+        // The drawing's Home: one running, one waiting, and the badge says 2, as the drawing has it.
+        let window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+        let queue = page_row(&window, Page::Queue);
+        assert!(window.inks.iter().any(|(said, at, _)| said == "2" && queue.contains(*at)), "the drawing's badge is not 2");
     }
 
     #[test]
@@ -1675,6 +1707,17 @@ pub(crate) mod tests {
         window.frame(0.01, Vec::new());
         assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the core was asked again");
         assert_eq!(window.pages.page, Page::Home);
+        // A held demo without a player refuses it and the button stays pressable: a double click is still one press,
+        // refused once.
+        let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+        let stamp = window.session.repos().unwrap().status_stamp();
+        let at = on_words(&window, home_screen::CANCEL_ALL);
+        window.click(at, 0.01);
+        window.click(at, 0.01);
+        window.frame(0.01, Vec::new());
+        let repos = window.session.repos().unwrap();
+        assert_eq!((repos.status.as_str(), repos.status_stamp()), (devassist_core::repos::state::HELD, stamp + 1), "not refused exactly once");
+        assert!(window.ink(home_screen::CANCEL_ALL).is_some(), "the held core's run is not cancelling");
     }
 
     #[test]

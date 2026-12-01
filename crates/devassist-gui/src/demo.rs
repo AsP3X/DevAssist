@@ -3148,7 +3148,7 @@ pub(crate) mod tests {
             ),
             ("the running row", |win| win.click(plan(win).rows[0].center()), None, Expect::Free, Some(Which::Progress)),
             ("a waiting row", |win| win.click(plan(win).rows[1].center()), None, Expect::Free, None),
-            ("and N more", |win| win.click(plan(win).rows.last().unwrap().center()), Some(Page::Queue), Expect::Free, None),
+            ("and N more", |win| win.click(plan(win).more_row.unwrap().center()), Some(Page::Queue), Expect::Free, None),
             ("l", |win| win.key(Key::L, Some("l")), None, Expect::Free, Some(Which::Progress)),
             (
                 "a click on the status bar",
