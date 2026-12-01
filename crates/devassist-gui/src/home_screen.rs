@@ -8,23 +8,26 @@
 
 use std::time::Instant;
 
-use devassist_core::repos::state::{NOTHING_RUNS, RunState, Running, WAITS};
+use devassist_core::repos::state::{NOTHING_RUNS, RunState, Running};
 use egui::{Align2, Color32, CornerRadius, FontFamily, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::frost;
 use crate::overlay;
+use crate::queue_screen;
 use crate::repos_screen;
 use crate::session::Session;
 use crate::shell::{self, Command, Layout, Page};
 use crate::theme::{
-    self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CANCEL_HEIGHT, HOME_CANCEL_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP, HOME_CARD_HEIGHT,
-    HOME_CARD_ICON, HOME_CARD_ICON_GAP, HOME_CARD_MIN, HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW,
-    HOME_LINE_HEIGHT, HOME_LINE_ROW, HOME_RUN_BAR, HOME_RUN_BAR_LEAST, HOME_RUN_GAP, HOME_RUN_PAD, HOME_RUN_ROW, HOME_RUN_TITLE,
-    HOME_RUN_WORDS_LEAST, HOME_RUNNING_HEAD, HOME_RUNNING_HEAD_PAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, ICON,
-    LINE_OPACITY, Mode, Palette, RADIUS_PANEL, SPINNER_FRAME, TEXT,
+    self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP, HOME_CARD_HEIGHT, HOME_CARD_ICON, HOME_CARD_ICON_GAP,
+    HOME_CARD_MIN, HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW, HOME_LINE_HEIGHT, HOME_LINE_ROW,
+    HOME_RUN_ROW, HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, LINE_OPACITY, Mode, Palette, RADIUS_PANEL,
+    TEXT,
 };
+// What Home's tests measure its rows by, now the Queue page's.
+#[cfg(test)]
+use crate::theme::{HOME_RUN_BAR, HOME_RUN_PAD, HOME_RUN_TITLE, HOME_RUN_WORDS_LEAST};
 use crate::widgets::{self, draw_icon, font};
 
 /// What the line under the headline says of Docker, after the time of the last fetch: the window asks Docker
@@ -40,12 +43,8 @@ const DOCKER_STATE: &str = "Not asked yet. DevAssist asks Docker nothing before 
 pub const OPEN_REPOSITORIES: &str = "Open Repositories";
 /// The Docker card's button.
 pub const OPEN_DOCKER: &str = "Open Docker";
-/// The head of the card of what runs and waits.
-pub const RUNNING_NOW: &str = "Running now";
-/// The head's button while something runs or waits.
-pub const CANCEL_ALL: &str = "Cancel all";
-/// The head's button, off, once the run was asked to stop.
-pub const CANCELLING: &str = "Cancelling…";
+// The head of the card of what runs and waits, its rows and their places are the Queue page's: one look for both.
+pub use crate::queue_screen::{CANCEL_ALL, CANCELLING, RUNNING_NOW, RowPlaces, row_places};
 
 /// The last row of "Running now" when more wait than it shows: how many more.
 #[must_use]
@@ -201,50 +200,6 @@ pub fn card_places(card: Rect, button: f32) -> CardPlaces {
     }
 }
 
-/// Where the parts of a row of "Running now" lie in `row` with the count `count` points wide at its right end (0 for a
-/// waiting row, which has none): the icon's centre, the title ([`HOME_RUN_TITLE`] wide), the bar ([`HOME_RUN_BAR`],
-/// none once it would be narrower than [`HOME_RUN_BAR_LEAST`]), the words, the count; and `after`, all from the bar's
-/// start to the row's end (a waiting row's words). In a narrow row the bar gives way first, then the title; the count
-/// keeps its whole width.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RowPlaces {
-    /// The icon's centre.
-    pub icon: Pos2,
-    /// The title.
-    pub title: Rect,
-    /// The bar, when it has room.
-    pub bar: Option<Rect>,
-    /// The words of what runs.
-    pub words: Rect,
-    /// The count.
-    pub count: Rect,
-    /// From the bar's start to the row's end.
-    pub after: Rect,
-}
-
-/// The places of a row of "Running now" ([`RowPlaces`]).
-#[must_use]
-pub fn row_places(row: Rect, count: f32) -> RowPlaces {
-    let (left, right, y) = (row.left() + HOME_RUN_PAD, row.right() - HOME_RUN_PAD, row.center().y);
-    let band = |from: f32, to: f32| Rect::from_min_max(pos2(from, row.top()), pos2(to.max(from), row.bottom()));
-    let icon = pos2(left + ICON / 2.0, y);
-    let start = left + ICON + HOME_RUN_GAP;
-    let count_left = right - count;
-    let end = if count > 0.0 { count_left - HOME_RUN_GAP } else { right };
-    let room = (end - start).max(0.0);
-    let mut title = HOME_RUN_TITLE.min(room);
-    let after = room - title - HOME_RUN_GAP;
-    let bar = Some((after - HOME_RUN_GAP - HOME_RUN_WORDS_LEAST).min(HOME_RUN_BAR)).filter(|bar| *bar >= HOME_RUN_BAR_LEAST);
-    if bar.is_none() && after < HOME_RUN_WORDS_LEAST {
-        title = (room - HOME_RUN_GAP - HOME_RUN_WORDS_LEAST).clamp(0.0, HOME_RUN_TITLE);
-    }
-    let title_rect = band(start, start + title);
-    let bar_left = title_rect.right() + HOME_RUN_GAP;
-    let bar_rect = bar.map(|width| Rect::from_min_size(pos2(bar_left, y - theme::PROGRESS_HEIGHT / 2.0), vec2(width, theme::PROGRESS_HEIGHT)));
-    let words_left = bar_rect.map_or(bar_left, |bar| bar.right() + HOME_RUN_GAP);
-    RowPlaces { icon, title: title_rect, bar: bar_rect, words: band(words_left, end), count: band(count_left, right), after: band(bar_left, right) }
-}
-
 /// Draws Home in `layout` from `plan` (from [`plan`] this frame) for `session` in `mode`, its cards cut from `sheet`,
 /// the panel's frosted sheet, and gives back what its keys and presses asked, in order: a card's button goes to its
 /// page, "Cancel all" stops everything, a click on the running row or `l` or a click on the status bar shows the run,
@@ -347,23 +302,9 @@ fn line_hover(painter: &Painter, response: &egui::Response, line: Rect, card: Re
 fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Running], u64), palette: Palette, presses: bool) -> Vec<Command> {
     let mut asked = Vec::new();
     let regular = font(TEXT, FontFamily::Proportional);
-    let medium = font(TEXT, assets::medium_family());
-    let [head_left, head_right] = HOME_RUNNING_HEAD_PAD;
-    painter.text(pos2(plan.head.left() + head_left, plan.head.center().y), Align2::LEFT_CENTER, RUNNING_NOW, medium.clone(), palette.on_glass);
-    if plan.entries > 0 {
-        let cancelling = rows.iter().any(|row| matches!(row.state, RunState::Now { cancelling: true, .. }));
-        let words = if cancelling { CANCELLING } else { CANCEL_ALL };
-        let width = widgets::plain_width(painter, words, HOME_CANCEL_PAD);
-        let right = plan.head.right() - head_right;
-        let button = Rect::from_min_max(
-            pos2(right - width, plan.head.center().y - HOME_CANCEL_HEIGHT / 2.0),
-            pos2(right, plan.head.center().y + HOME_CANCEL_HEIGHT / 2.0),
-        );
-        if cancelling {
-            widgets::plain_off(ui, button, words, palette);
-        } else if widgets::plain(ui, button, words, palette, Id::unique("home-cancel-all")) && presses {
-            asked.push(Command::CancelAll);
-        }
+    let cancelling = rows.iter().any(|row| matches!(row.state, RunState::Now { cancelling: true, .. }));
+    if queue_screen::draw_head(ui, painter, plan.head, (plan.entries > 0, cancelling), "home", palette, presses) {
+        asked.push(Command::CancelAll);
     }
     let line = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));
     painter.hline(plan.head.x_range(), plan.head.bottom() - HAIRLINE / 2.0, line);
@@ -379,39 +320,16 @@ fn running_card(ui: &mut Ui, painter: &Painter, plan: &Plan, (rows, run): (&[Run
     }
     let visible = plan.panel.intersect(painter.clip_rect());
     for (row, entry) in plan.rows.iter().zip(rows) {
-        let y = row.center().y;
-        match &entry.state {
-            RunState::Now { fraction, words, count, .. } => {
-                // Named by the run: a press that began on the row of a run that has since ended is no click on the next.
-                let response = ui.interact(row.intersect(visible), Id::unique(("home-run-row", run)), Sense::CLICK);
-                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                line_hover(painter, &response, *row, plan.running, palette);
-                if response.clicked() && presses {
-                    asked.push(Command::ShowRun);
-                }
-                let count_width = widgets::width(painter, count, &regular);
-                let places = row_places(*row, count_width);
-                widgets::spinner(painter, ui.input(|input| input.time), places.icon, ICON, palette.on_glass);
-                ui.ctx().request_repaint_after(SPINNER_FRAME);
-                let title = widgets::ellipsis(&entry.title, &medium, places.title.width(), ui);
-                painter.text(pos2(places.title.left(), y), Align2::LEFT_CENTER, title, medium.clone(), palette.on_glass);
-                if let Some(bar) = places.bar {
-                    let share = crate::dialogs::eased(ui.ctx(), (Id::unique("home-run-bar"), run), Some(f64::from(*fraction)), true);
-                    crate::dialogs::draw_bar(painter, bar.min, bar.width(), share, palette);
-                }
-                let said = widgets::ellipsis(words, &regular, places.words.width(), ui);
-                painter.text(pos2(places.words.left(), y), Align2::LEFT_CENTER, said, regular.clone(), palette.on_glass);
-                painter.text(pos2(places.count.right(), y), Align2::RIGHT_CENTER, count, regular.clone(), palette.quiet);
-            }
-            RunState::Waiting => {
-                let places = row_places(*row, 0.0);
-                draw_icon(painter, places.icon, Icon::Clock, ICON, palette.quiet);
-                let title = widgets::ellipsis(&entry.title, &regular, places.title.width(), ui);
-                painter.text(pos2(places.title.left(), y), Align2::LEFT_CENTER, title, regular.clone(), palette.on_glass);
-                let waits = widgets::ellipsis(WAITS, &regular, places.after.width(), ui);
-                painter.text(pos2(places.after.left(), y), Align2::LEFT_CENTER, waits, regular.clone(), palette.quiet);
+        if matches!(entry.state, RunState::Now { .. }) {
+            // Named by the run: a press that began on the row of a run that has since ended is no click on the next.
+            let response = ui.interact(row.intersect(visible), Id::unique(("home-run-row", run)), Sense::CLICK);
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            line_hover(painter, &response, *row, plan.running, palette);
+            if response.clicked() && presses {
+                asked.push(Command::ShowRun);
             }
         }
+        queue_screen::draw_entry(ui, painter, *row, (entry, run), "home", palette);
     }
     if let Some(row) = plan.more_row {
         let response = ui.interact(row.intersect(visible), Id::unique("home-run-more"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);

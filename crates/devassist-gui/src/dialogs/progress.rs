@@ -392,10 +392,13 @@ fn tasks(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dia
             let y = row.bottom() - HAIRLINE / 2.0;
             inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
         }
-        task(ui, &inset.painter, row, (item, run, index), palette);
+        task_row(ui, &inset.painter, row, (item, run, index), DIALOG_TASK_BAR, palette);
     }
     picked
 }
+
+/// The name the dialog's task bars keep their fills under ([`task_row`]).
+const DIALOG_TASK_BAR: &str = "dialog-task-bar";
 
 /// The corners of a row's fill `visible` in the box at `rect`: round where it meets the box's round corners.
 fn row_corners(visible: Rect, rect: Rect) -> CornerRadius {
@@ -410,9 +413,11 @@ fn row_corners(visible: Rect, rect: Rect) -> CornerRadius {
     }
 }
 
-/// Draws one task's row at `row`: its name, its bar (none while it waits; easing to its fill while it runs, named by
-/// the run `run` and its place `index`) and its state in the core's words.
-fn task(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), palette: Palette) {
+/// Draws one task's row at `row` with `painter`: its name, its bar (none while it waits; easing to its fill while it
+/// runs, named by `bars` (one name for each list that draws task rows), the run `run` and its place `index`) and its
+/// state in the core's words. The progress dialog's task list draws its rows with it, and the Queue page the items of
+/// the run: one look for both.
+pub(crate) fn task_row(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), bars: &str, palette: Palette) {
     let y = row.center().y;
     let medium = font(TEXT, assets::medium_family());
     let regular = font(TEXT, FontFamily::Proportional);
@@ -420,7 +425,7 @@ fn task(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, 
     painter.text(pos2(left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.name, &medium, TASK_NAME, ui), medium.clone(), palette.on_glass);
     let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
     if item.state != ItemState::Waiting {
-        let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
+        let fill = eased(ui.ctx(), (Id::unique((bars, index)), run), item.bar_fill(), item.state == ItemState::Running);
         draw_bar(painter, bar.min, TASK_BAR, fill, palette);
     }
     let colour = match item.state {
@@ -603,6 +608,81 @@ mod tests {
 
     fn words(job: &Job) -> Vec<(&'static str, Kind, bool)> {
         progress_buttons(job).into_iter().map(|button| (button.words, button.kind, button.press.is_some())).collect()
+    }
+
+    /// The dialog's task row as it was before [`task_row`] was made one both the dialog and the Queue page call, kept
+    /// word for word: what it drew is what the dialog drew.
+    fn task_before(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), palette: Palette) {
+        let y = row.center().y;
+        let medium = font(TEXT, assets::medium_family());
+        let regular = font(TEXT, FontFamily::Proportional);
+        let left = row.left() + TASK_PAD;
+        painter.text(
+            pos2(left, y),
+            egui::Align2::LEFT_CENTER,
+            widgets::ellipsis(&item.name, &medium, TASK_NAME, ui),
+            medium.clone(),
+            palette.on_glass,
+        );
+        let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
+        if item.state != ItemState::Waiting {
+            let fill = eased(ui.ctx(), (Id::unique(("dialog-task-bar", index)), run), item.bar_fill(), item.state == ItemState::Running);
+            draw_bar(painter, bar.min, TASK_BAR, fill, palette);
+        }
+        let colour = match item.state {
+            ItemState::Waiting => palette.quiet,
+            ItemState::Failed => palette.danger,
+            ItemState::Running | ItemState::Done => palette.on_glass,
+        };
+        let words = if item.state == ItemState::Running { medium } else { regular };
+        let state_left = bar.right() + TASK_PAD;
+        let room = row.right() - TASK_PAD - state_left;
+        painter.text(pos2(state_left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.short_state(), &words, room, ui), words, colour);
+    }
+
+    #[test]
+    fn a_task_row_draws_what_the_dialog_drew() {
+        // A run with a task of each state: done, failed, running part of the way (its bar easing), and waiting.
+        let mut job =
+            Job::new("Updating 4 repositories", ["api", "web", "homelab", "a-name-far-too-long-for-its-column"].map(str::to_owned).to_vec(), 0);
+        for event in [
+            JobEvent::Start(0),
+            JobEvent::Done(0, String::new()),
+            JobEvent::Start(1),
+            JobEvent::Failed(1, "boom".to_owned()),
+            JobEvent::Start(2),
+            JobEvent::Steps(3, 4),
+        ] {
+            job.on(event);
+        }
+        let paint = |before: bool| -> Vec<Vec<String>> {
+            let ctx = context();
+            crate::motion::set_on(&ctx, true);
+            (0..4)
+                .map(|frame| {
+                    let input = RawInput { screen_rect: Some(window()), time: Some(1.0 + 0.05 * f64::from(frame)), ..Default::default() };
+                    let output = ctx.run_ui(input, |ui| {
+                        for mode in [crate::theme::Mode::Light, crate::theme::Mode::Dark] {
+                            let palette = crate::theme::palette(mode);
+                            for (index, item) in job.items.iter().enumerate() {
+                                let row = Rect::from_min_size(pos2(40.0, 60.0 + TASK_HEIGHT * rows(index)), vec2(PROGRESS_WIDTH, TASK_HEIGHT));
+                                if before {
+                                    task_before(ui, ui.painter(), row, (item, 7, index), palette);
+                                } else {
+                                    task_row(ui, ui.painter(), row, (item, 7, index), DIALOG_TASK_BAR, palette);
+                                }
+                            }
+                        }
+                    });
+                    let shapes = output.shapes.iter().map(|clipped| format!("{:?} {:?}", clipped.clip_rect, clipped.shape)).collect();
+                    output.drop_without_applying_deltas();
+                    shapes
+                })
+                .collect()
+        };
+        let (before, now) = (paint(true), paint(false));
+        assert!(before.iter().all(|frame| frame.len() >= 4 * 3 * 2 - 2), "the rows painted too little: {before:?}");
+        assert_eq!(now, before, "the dialog's task rows draw otherwise than they did");
     }
 
     #[test]

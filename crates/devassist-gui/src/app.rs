@@ -499,8 +499,9 @@ impl Pages {
 }
 
 /// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), also
-/// when the settings could not be read and nothing is loaded, or asks `session`'s repositories to stop all their work or
-/// to show their hidden run. What comes after one that opened a dialog is no longer the screen's.
+/// when the settings could not be read and nothing is loaded, or asks `session`'s repositories to stop all their work,
+/// to show their hidden run, or to show it on one of its tasks. What comes after one that opened a dialog is no longer
+/// the screen's.
 fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) {
     for command in commands {
         if session.repos().is_some_and(|repos| dialogs::which(repos).is_some()) {
@@ -510,7 +511,11 @@ fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) 
             (shell::Command::Go(to), _) => *page = to,
             (shell::Command::CancelAll, Some(repos)) => repos.cancel_work(),
             (shell::Command::ShowRun, Some(repos)) => repos.show_job(),
-            (shell::Command::CancelAll | shell::Command::ShowRun, None) => {}
+            (shell::Command::ShowTask(index), Some(repos)) => {
+                repos.pick_job_at(index);
+                repos.show_job();
+            }
+            (shell::Command::CancelAll | shell::Command::ShowRun | shell::Command::ShowTask(_), None) => {}
         }
     }
 }
@@ -1759,6 +1764,231 @@ pub(crate) mod tests {
             assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "next {next}: the press showed a run");
             assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "next {next}: the press asked the core");
         }
+    }
+
+    /// A window on the Queue page over the demo set up by `set_up`, at rest, motion off.
+    pub(crate) fn queue(set_up: impl FnOnce(&mut Repos), session: impl FnOnce(Repos) -> Session) -> Running {
+        let mut window = home(set_up, session);
+        window.pages.page = Page::Queue;
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        window
+    }
+
+    /// The Queue page's plan in `window` as its pages plan it.
+    fn queue_plan(window: &Running) -> queue_screen::Plan {
+        queue_screen::plan(&window.layout(), &window.session)
+    }
+
+    /// The events of `key` pressed and let go, without a modifier.
+    fn tapped(key: egui::Key) -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        vec![event(true), event(false)]
+    }
+
+    #[test]
+    fn the_queue_lists_the_run_its_items_and_what_waits() {
+        let window = queue(demo::queue_run, Session::demo);
+        let said = |words: &str| window.ink(words).unwrap_or_else(|| panic!("{words} is not drawn: {:?}", window.inks));
+        let repos = window.session.repos().unwrap();
+        let job = repos.job.as_ref().unwrap();
+        // The head, then the run, its four items in their order, and the two that wait, each under the one before.
+        let (head, _) = said(queue_screen::RUNNING_NOW);
+        assert!(window.ink(queue_screen::CANCEL_ALL).is_some());
+        let mut lines = vec![said(&job.title)];
+        lines.extend(demo::QUEUE_RUN.iter().map(|name| said(name)));
+        lines.extend(["Update customer-portal-i18n", "Update api"].map(said));
+        assert!(head.y < lines[0].0.y, "the head is not over the list");
+        for pair in lines.windows(2) {
+            assert!(pair[0].0.y < pair[1].0.y, "{lines:?}");
+        }
+        // The items start under the run's title; each says its state in the core's words, a failed one in the danger
+        // colour, one that waits in the quiet colour.
+        for (name, _) in &lines[1..5] {
+            assert_eq!(name.x, lines[0].0.x, "an item does not start under the run's title");
+        }
+        let palette = theme::palette(Mode::Light);
+        for (item, colour) in job.items.iter().zip([palette.on_glass, palette.danger, palette.on_glass, palette.quiet]) {
+            assert_eq!(said(&item.short_state()).1, colour, "{}: {}", item.name, item.short_state());
+        }
+        // The run's row as Home draws it: its words and its count; the waiting rows say so.
+        let Some(devassist_core::repos::state::RunState::Now { words, count, .. }) = repos.running_at(0..1).pop().map(|row| row.state) else {
+            panic!("no run")
+        };
+        assert!(window.ink(&words).is_some() && window.ink(&count).is_some(), "{:?}", window.inks);
+        let waits = window.inks.iter().filter(|(said, ..)| said == devassist_core::repos::state::WAITS).count();
+        assert_eq!(waits, 2);
+        // The whole page is one frosted sheet: one pane, the panel.
+        assert!(window.panes.contains(&window.layout().panel), "{:?}", window.panes);
+    }
+
+    #[test]
+    fn cancel_all_on_the_queue_is_homes() {
+        let home = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::playing_demo);
+        let mut window = queue(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::playing_demo);
+        // The same head: "Running now" and "Cancel all" where Home has them in its card's head.
+        let (home_head, queue_head) = (home_plan(&home).head, queue_plan(&window).head);
+        for words in [queue_screen::RUNNING_NOW, queue_screen::CANCEL_ALL] {
+            let (at_home, at_queue) = (home.ink(words).unwrap(), window.ink(words).unwrap());
+            assert_eq!(at_home.0 - home_head.min, at_queue.0 - queue_head.min, "{words}");
+            assert_eq!(at_home.1, at_queue.1, "{words}");
+        }
+        // A double click: one press; the run is asked to stop and what waited is dropped.
+        let at = on_words(&window, queue_screen::CANCEL_ALL);
+        window.click(at, 0.01);
+        window.click(at, 0.01);
+        window.frame(0.01, Vec::new());
+        let repos = window.session.repos().unwrap();
+        assert!(repos.job.as_ref().is_some_and(|job| job.cancelling), "the run was not asked to stop");
+        assert_eq!(repos.waiting_count(), 0, "what waited was not dropped");
+        let (_, ink) = window.ink(queue_screen::CANCELLING).expect("the button does not say so");
+        assert_eq!(ink, theme::palette(Mode::Light).on_glass.gamma_multiply(theme::BUTTON_OFF_OPACITY), "the button is not off");
+        assert!(window.ink(queue_screen::CANCEL_ALL).is_none());
+        // Pressed again while cancelling: nothing more is asked.
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.click(on_words(&window, queue_screen::CANCELLING), 0.5);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the core was asked again");
+        // A held demo without a player refuses it, once.
+        let mut window = queue(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+        let stamp = window.session.repos().unwrap().status_stamp();
+        let at = on_words(&window, queue_screen::CANCEL_ALL);
+        window.click(at, 0.01);
+        window.click(at, 0.01);
+        window.frame(0.01, Vec::new());
+        let repos = window.session.repos().unwrap();
+        assert_eq!((repos.status.as_str(), repos.status_stamp()), (devassist_core::repos::state::HELD, stamp + 1), "not refused exactly once");
+        assert_eq!(window.pages.page, Page::Queue);
+    }
+
+    #[test]
+    fn the_empty_queue_says_so() {
+        let window = queue(|_| {}, Session::demo);
+        let (at, colour) = window.ink(queue_screen::NOTHING_QUEUED).expect("the empty queue says nothing");
+        assert_eq!(colour, theme::palette(Mode::Light).quiet);
+        // At the panel's centre (the words are drawn from their top left, around it).
+        let panel = window.layout().panel;
+        assert!(at.x < panel.center().x && at.y < panel.center().y && panel.center().y - at.y < theme::TEXT * 1.5, "{at:?} in {panel:?}");
+        assert!(panel.center().x - at.x < 200.0, "{at:?} in {panel:?}");
+        assert!(window.ink(queue_screen::RUNNING_NOW).is_some() && window.ink(queue_screen::CANCEL_ALL).is_none());
+        assert!(window.ink(devassist_core::repos::state::NOTHING_RUNS).is_none(), "Home's words on the Queue page");
+        // Settings that failed to load: nothing is loaded, nothing runs.
+        let mut window = Running::new(false, true, Session::Broken("line 1: theme is light, dark or system".to_owned()));
+        window.pages.page = Page::Queue;
+        window.frame(0.0, Vec::new());
+        window.frame(0.1, Vec::new());
+        assert!(window.ink(queue_screen::NOTHING_QUEUED).is_some());
+    }
+
+    #[test]
+    fn the_list_scrolls_by_wheel_and_keys() {
+        let mut window = queue(
+            |repos| {
+                demo::queue_run(repos);
+                demo::hold_waiting_updates(repos, 200);
+            },
+            Session::demo,
+        );
+        let plan = queue_plan(&window);
+        let (room, total) = (plan.body.height(), plan.outline.total());
+        assert_eq!(plan.outline.count(), 1 + 4 + 202);
+        let scroll = |window: &Running| queue_screen::scroll(&window.ctx);
+        let head = window.ink(queue_screen::RUNNING_NOW);
+        let title = window.session.repos().unwrap().job.as_ref().unwrap().title.clone();
+        assert_eq!(scroll(&window), 0.0);
+        // The keys: a row down and up, a page down and up, the end and the top.
+        let steps: [(egui::Key, f32); 7] = [
+            (egui::Key::ArrowDown, theme::QUEUE_KEY_STEP),
+            (egui::Key::ArrowDown, 2.0 * theme::QUEUE_KEY_STEP),
+            (egui::Key::ArrowUp, theme::QUEUE_KEY_STEP),
+            (egui::Key::PageDown, room),
+            (egui::Key::PageUp, theme::QUEUE_KEY_STEP),
+            (egui::Key::End, total - room),
+            (egui::Key::Home, 0.0),
+        ];
+        for (key, wanted) in steps {
+            window.frame(0.01, tapped(key));
+            window.frame(0.01, Vec::new());
+            assert_eq!(scroll(&window), wanted, "{key:?}");
+            assert_eq!(window.ink(queue_screen::RUNNING_NOW), head, "{key:?}: the head moved");
+            if key == egui::Key::End {
+                assert!(window.ink(&title).is_none(), "the run's row is still drawn at the end");
+                let installed = &window.session.repos().unwrap().installed;
+                let last = format!("Update {}", installed[199 % installed.len()].folder);
+                assert!(window.ink(&last).is_some_and(|(at, _)| at.y < plan.body.bottom()), "the last row is not in view");
+            }
+        }
+        assert!(window.ink(&title).is_some(), "back at the top, the run's row is not drawn");
+        // The wheel over the list moves it down; over the sidebar it does not.
+        let sidebar = window.layout().sidebar.center();
+        window.frame(0.01, vec![egui::Event::PointerMoved(sidebar), crate::dialogs::testing::wheel(-200.0)]);
+        for _ in 0..30 {
+            window.frame(0.05, Vec::new());
+        }
+        assert_eq!(scroll(&window), 0.0, "the wheel over the sidebar moved the list");
+        window.frame(0.01, vec![egui::Event::PointerMoved(plan.body.center()), crate::dialogs::testing::wheel(-200.0)]);
+        for _ in 0..30 {
+            window.frame(0.05, Vec::new());
+        }
+        assert!(scroll(&window) > 0.0, "the wheel did not move the list");
+        assert_eq!(window.ink(queue_screen::RUNNING_NOW), head, "the head moved with the wheel");
+        // Under an open dialog the keys are the dialog's.
+        let before = scroll(&window);
+        window.session.repos_mut().unwrap().show_job();
+        window.frame(0.01, Vec::new());
+        window.frame(0.01, tapped(egui::Key::End));
+        window.frame(0.01, Vec::new());
+        assert_eq!(scroll(&window), before, "a key under the dialog scrolled the list");
+    }
+
+    #[test]
+    fn a_click_on_the_run_or_one_of_its_items_shows_the_dialog_on_it() {
+        let lines = |window: &Running| {
+            let plan = queue_plan(window);
+            (0..plan.outline.count()).map(|index| plan.line(index, 0.0)).collect::<Vec<_>>()
+        };
+        // The run's row: its dialog, on the task it shows.
+        let mut window = queue(demo::queue_run, Session::demo);
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the run is not hidden");
+        let shown = window.session.repos().unwrap().job.as_ref().unwrap().shown();
+        window.click(lines(&window)[0].center(), 0.01);
+        window.frame(0.01, Vec::new());
+        let repos = window.session.repos().unwrap();
+        assert_eq!(dialogs::which(repos), Some(dialogs::Which::Progress), "the run's row showed no run");
+        assert_eq!(repos.job.as_ref().unwrap().shown(), shown);
+        assert_eq!(window.pages.page, Page::Queue, "the dialog took the window to another page");
+        // Each item: the dialog on it.
+        for item in 0..demo::QUEUE_RUN.len() {
+            let mut window = queue(demo::queue_run, Session::demo);
+            window.click(lines(&window)[1 + item].center(), 0.01);
+            window.frame(0.01, Vec::new());
+            let repos = window.session.repos().unwrap();
+            assert_eq!(dialogs::which(repos), Some(dialogs::Which::Progress), "item {item} showed no run");
+            assert_eq!(repos.job.as_ref().unwrap().shown(), item, "the dialog is not on item {item}");
+        }
+        // A waiting row: nothing.
+        let mut window = queue(demo::queue_run, Session::demo);
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.click(lines(&window)[5].center(), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the waiting row showed something");
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the waiting row asked the core");
+        // An item whose run ended between the press and its letting go: nothing.
+        let mut window = queue(demo::queue_run, Session::demo);
+        let [moved, down, up] = clicked(lines(&window)[2].center());
+        window.frame(0.01, moved);
+        window.frame(0.01, down);
+        let repos = window.session.repos_mut().unwrap();
+        repos.end_held_job(Ok("Updated 4 repositories.".to_owned()));
+        repos.hide_job();
+        repos.hold_job(devassist_core::repos::state::update_job(demo::QUEUE_RUN.map(str::to_owned).to_vec(), None));
+        repos.hide_job();
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.frame(0.01, up);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the press showed the next run");
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the press asked the core");
     }
 
     #[test]

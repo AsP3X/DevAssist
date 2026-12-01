@@ -382,6 +382,43 @@ fn show_running(repos: &mut Repos) {
     repos.hide_job();
 }
 
+/// The names of the run of [`queue_run`], in its order.
+#[cfg(test)]
+pub(crate) const QUEUE_RUN: [&str; 4] = ["api", "web", "homelab", "dotfiles"];
+
+/// For the Queue page's tests and shots: a held run of four updates under way, hidden, with an item of each state
+/// (api updated, web failed, homelab at 3 of 4 steps, dotfiles waiting), and two updates waiting behind it.
+#[cfg(test)]
+pub(crate) fn queue_run(repos: &mut Repos) {
+    use devassist_core::repos::state::{HeldWish, update_job};
+    repos.hold_job(update_job(QUEUE_RUN.map(str::to_owned).to_vec(), None));
+    for event in [
+        JobEvent::Start(0),
+        JobEvent::Done(0, String::new()),
+        JobEvent::Start(1),
+        JobEvent::Failed(1, "the remote hung up".to_owned()),
+        JobEvent::Start(2),
+        JobEvent::Steps(3, 4),
+    ] {
+        repos.held_job_event(event);
+    }
+    for name in [RUNNING_REPO, RUNNING_WAITS] {
+        repos.hold_waiting(HeldWish::Update { names: vec![name.to_owned()], skipped: None });
+    }
+    repos.hide_job();
+}
+
+/// For the Queue page's tests, shots and benchmark: `count` updates held waiting behind what already waits, each of one
+/// of `repos`'s clones in turn.
+#[cfg(test)]
+pub(crate) fn hold_waiting_updates(repos: &mut Repos, count: usize) {
+    let names: Vec<String> = repos.installed.iter().map(|row| row.folder.clone()).collect();
+    for index in 0..count {
+        let name = names[index % names.len()].clone();
+        repos.hold_waiting(devassist_core::repos::state::HeldWish::Update { names: vec![name], skipped: None });
+    }
+}
+
 /// The name `--show` opens the drawing's run by, in the progress dialog: the one overlay that opens over any page
 /// (`--page`); the others belong to the Repositories page.
 pub const PROGRESS: &str = "progress";
@@ -1098,6 +1135,7 @@ pub(crate) mod tests {
         run_and_close_the_fork_menu(&mut win, before);
         press_every_page_of_the_sidebar(&mut win, before);
         press_every_control_of_home(&mut win, before);
+        press_every_control_of_the_queue(&mut win, before);
         type_into_the_forks_filter(&mut win, before);
         walk_the_fetch_dialog_over_the_forks(&mut win, before);
         walk_the_ways_into_the_forks(&mut win, before);
@@ -3199,6 +3237,115 @@ pub(crate) mod tests {
                 assert_eq!(win.pages.page, page, "{what}: the page changed");
             }
         }
+    }
+
+    /// The four-task run of `queue_run` under way with 200 more updates waiting behind it: the Queue page's long list.
+    fn queue_and_many(repos: &mut Repos) {
+        queue_run(repos);
+        hold_waiting_updates(repos, 200);
+    }
+
+    /// Every control of the Queue page pressed, each on a fresh demo on the Queue page with a four-task run under way
+    /// and 202 updates waiting behind it: "Cancel all", clicked and double-clicked, is refused by the held core; a click
+    /// on the run's row, `l` and a click on the status bar show the run's dialog; a click on each of its items shows it
+    /// on that item; a waiting row does nothing; the wheel over the list and every key that scrolls it move it and do
+    /// nothing else. Then the empty queue, its keys and a click on its sentence. Nothing runs, is written or reaches out.
+    fn press_every_control_of_the_queue(win: &mut Win, before: [usize; 5]) {
+        use crate::shell::Page;
+        type Press = (&'static str, fn(&mut Win), Expect, Option<Which>, bool);
+        fn plan(win: &Win) -> crate::queue_screen::Plan {
+            crate::queue_screen::plan(&crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false), &win.session)
+        }
+        let fresh_queue = |win: &mut Win, start: fn(&mut Repos)| {
+            fresh_win(win, start);
+            win.pages.page = Page::Queue;
+            win.frame(Vec::new());
+            win.frame(Vec::new());
+        };
+        let wheel = |win: &mut Win| {
+            win.frame(vec![Event::PointerMoved(plan(win).body.center()), crate::dialogs::testing::wheel(-300.0)]);
+            for _ in 0..20 {
+                win.frame(Vec::new());
+            }
+        };
+        let presses: [Press; 14] = [
+            ("Cancel all", |win| win.click(words_at(win, crate::queue_screen::CANCEL_ALL)), Expect::Held, None, false),
+            (
+                "Cancel all, double-clicked",
+                |win| {
+                    let at = words_at(win, crate::queue_screen::CANCEL_ALL);
+                    win.click(at);
+                    win.click(at);
+                },
+                Expect::Held,
+                None,
+                false,
+            ),
+            ("the run's row", |win| win.click(plan(win).line(0, 0.0).center()), Expect::Free, Some(Which::Progress), false),
+            ("its first item", |win| win.click(plan(win).line(1, 0.0).center()), Expect::Free, Some(Which::Progress), false),
+            ("its second item", |win| win.click(plan(win).line(2, 0.0).center()), Expect::Free, Some(Which::Progress), false),
+            ("its third item", |win| win.click(plan(win).line(3, 0.0).center()), Expect::Free, Some(Which::Progress), false),
+            ("its fourth item", |win| win.click(plan(win).line(4, 0.0).center()), Expect::Free, Some(Which::Progress), false),
+            ("a waiting row", |win| win.click(plan(win).line(5, 0.0).center()), Expect::Free, None, false),
+            ("the wheel over the list", wheel, Expect::Free, None, true),
+            ("Down", |win| win.key(Key::ArrowDown, None), Expect::Free, None, true),
+            ("Page Down", |win| win.key(Key::PageDown, None), Expect::Free, None, true),
+            ("End", |win| win.key(Key::End, None), Expect::Free, None, true),
+            ("l", |win| win.key(Key::L, Some("l")), Expect::Free, Some(Which::Progress), false),
+            (
+                "a click on the status bar",
+                |win| {
+                    let status = crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false).status;
+                    win.click(status.center());
+                },
+                Expect::Free,
+                Some(Which::Progress),
+                false,
+            ),
+        ];
+        for (name, press, expect, dialog, scrolls) in presses {
+            fresh_queue(win, queue_and_many);
+            let stamp = win.repos().status_stamp();
+            press(win);
+            win.frame(Vec::new());
+            let what = format!("{name} on the Queue page");
+            held_in(win.repos(), &what, expect, before);
+            said_in(win.repos(), &what, Says::HeldOrFetching);
+            assert_eq!(win.pages.page, Page::Queue, "{what}: not on the page it should be");
+            assert_eq!(crate::dialogs::which(win.repos()), dialog, "{what}: the dialog");
+            assert_eq!(crate::queue_screen::scroll(&win.ctx) > 0.0, scrolls, "{what}: the list's scroll");
+            if matches!(expect, Expect::Free) && dialog.is_none() {
+                assert_eq!(win.repos().status_stamp(), stamp, "{what}: the core said something");
+            }
+            if matches!(expect, Expect::Held) {
+                assert_eq!(win.repos().status_stamp(), stamp + 1, "{what}: refused other than once");
+            }
+        }
+        // Up, Page Up and Home from the end of the list: back up, nothing else.
+        for (name, key) in [("Up", Key::ArrowUp), ("Page Up", Key::PageUp), ("Home", Key::Home)] {
+            fresh_queue(win, queue_and_many);
+            win.key(Key::End, None);
+            let (stamp, end) = (win.repos().status_stamp(), crate::queue_screen::scroll(&win.ctx));
+            win.key(key, None);
+            win.frame(Vec::new());
+            let what = format!("{name} at the end of the Queue page");
+            held_in(win.repos(), &what, Expect::Free, before);
+            assert!(crate::queue_screen::scroll(&win.ctx) < end, "{what}: the list did not move up");
+            assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "{what}: something else happened");
+        }
+        // The empty queue: its keys, a click on its sentence and on its head do nothing.
+        fresh_queue(win, unchanged);
+        assert!(win.ink(crate::queue_screen::NOTHING_QUEUED).is_some(), "the empty queue says nothing");
+        let stamp = win.repos().status_stamp();
+        for key in [Key::ArrowDown, Key::ArrowUp, Key::PageDown, Key::PageUp, Key::End, Key::Home, Key::L] {
+            win.key(key, None);
+        }
+        win.click(words_at(win, crate::queue_screen::NOTHING_QUEUED));
+        win.click(words_at(win, crate::queue_screen::RUNNING_NOW));
+        win.frame(Vec::new());
+        held_in(win.repos(), "the empty Queue page", Expect::Free, before);
+        assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the empty Queue page did something");
+        assert_eq!(win.pages.page, Page::Queue);
     }
 
     /// Opens the fork menu of `owner` by a right click on its row's middle, on `win` as it is.

@@ -445,6 +445,35 @@ fn perf_home() {
 
 #[test]
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_queue() {
+    head("The Queue page: the drawing's run with a long queue behind it, at rest (its loader turns) and scrolled by the wheel");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut repos = demo::many(count);
+        demo::show(&mut repos, demo::RUNNING).unwrap();
+        demo::hold_waiting_updates(&mut repos, LONG_QUEUE);
+        let mut window = home_window(repos);
+        window.pages.page = crate::shell::Page::Queue;
+        for _ in 0..WARM {
+            frame(&mut window, Vec::new());
+        }
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named(&format!("queue with {LONG_QUEUE} waiting, at rest"), count), took);
+        }
+        // The wheel over the list, down then up.
+        let room = crate::queue_screen::plan(&window.layout(), &window.session).body;
+        for index in 0..FRAMES {
+            let down = (index / 60) % 2 == 0;
+            let took = frame(&mut window, vec![Event::PointerMoved(room.center()), crate::dialogs::testing::wheel(if down { -40.0 } else { 40.0 })]);
+            rows.add(&named(&format!("queue with {LONG_QUEUE} waiting, scrolling"), count), took);
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
 fn perf_parts() {
     head("Parts of a table frame, alone (the core's list, the table's lines, the status)");
     for count in SIZES {

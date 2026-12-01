@@ -634,7 +634,7 @@ fn draw_line_under(painter: &Painter, row: Rect, palette: Palette) {
 }
 
 /// Paints the part of `shape` that is inside the panel at `panel` with its round corners in `colour`.
-fn fill_inside(painter: &Painter, shape: Rect, panel: Rect, colour: Color32) {
+pub(crate) fn fill_inside(painter: &Painter, shape: Rect, panel: Rect, colour: Color32) {
     if colour == Color32::TRANSPARENT || !shape.is_positive() {
         return;
     }

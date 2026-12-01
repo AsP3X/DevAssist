@@ -601,6 +601,13 @@ pub const HOME_RUN_WORDS_LEAST: f32 = 120.0;
 /// "and N more".
 pub const HOME_RUNNING_ROWS: usize = 6;
 
+/// How far the Queue page's items of the run stand in from the panel's left edge, as the dialog's task rows draw
+/// them from their own left edge ([`TASK_PAD`] in): their names start under the run's title, past its icon (the
+/// plan's own: "inset by the icon's width"; the Queue page has no drawing).
+pub const QUEUE_ITEM_INSET: f32 = HOME_RUN_PAD + ICON + HOME_RUN_GAP - TASK_PAD;
+/// How far Up and Down move the Queue page's list: one row of what runs and waits (the plan's own).
+pub const QUEUE_KEY_STEP: f32 = HOME_RUN_ROW;
+
 /// The value of [`RULE_WIDTH`].
 #[expect(clippy::cast_precision_loss, reason = "RULE_HALF is a few commits, far below what an f32 holds exactly")]
 const fn rule_width() -> f32 {

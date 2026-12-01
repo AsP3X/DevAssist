@@ -865,7 +865,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 87] = [
+const SHOTS: [Shot; 91] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1394,6 +1394,29 @@ const SHOTS: [Shot; 87] = [
             demo::updated(repos, &names);
         },
     },
+    // The Queue page: a run of four with an item of each state (a failed one in the danger colour) and two waiting;
+    // the drawing's run with 200 waiting; the run asked to stop ("Cancelling…", off); and nothing at all.
+    Shot { page: Page::Queue, name: "queue run with items", over: Over::Page, set_up: demo::queue_run },
+    Shot {
+        page: Page::Queue,
+        name: "queue 200 waiting",
+        over: Over::Page,
+        set_up: |repos| {
+            demo::show(repos, demo::RUNNING).unwrap();
+            demo::hold_waiting_updates(repos, 200);
+        },
+    },
+    Shot {
+        page: Page::Queue,
+        name: "queue cancelling",
+        over: Over::Page,
+        set_up: |repos| {
+            demo::queue_run(repos);
+            repos.held_player(true);
+            repos.cancel_work();
+        },
+    },
+    Shot { page: Page::Queue, name: "queue empty", over: Over::Page, set_up: |_| {} },
 ];
 
 /// The shot of the fetch of the forks of api that ends while its dialog shows it: the run is ended after the first
@@ -2970,12 +2993,26 @@ fn share(values: &[f64], at: f64) -> f64 {
 #[test]
 #[ignore = "Home's shots alone; the whole sweep measures them too"]
 fn the_home_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("Home", |shot| shot.page == Page::Home);
+}
+
+/// Not one of the two whole sweeps: the Queue page's shots alone ([`Page::Queue`]), as Home's are measured alone. For a
+/// task that changes the Queue page: run by hand with `--ignored`.
+#[test]
+#[ignore = "the Queue page's shots alone; the whole sweep measures them too"]
+fn the_queue_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("the Queue page", |shot| shot.page == Page::Queue);
+}
+
+/// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints
+/// each place with its lowest contrast, the 5th percentile and the median, and fails on a miss as the sweep does.
+fn the_shots_of_a_page_hold_their_contrast(page: &str, only: fn(&Shot) -> bool) {
     let mut renderings = vec![Rendering::Frosted];
     if shader_runs() {
         renderings.push(Rendering::Glass);
     }
-    let rows = measure_shots_of(&renderings, |shot| shot.page == Page::Home);
-    assert!(!rows.is_empty(), "no shot of Home");
+    let rows = measure_shots_of(&renderings, only);
+    assert!(!rows.is_empty(), "no shot of {page}");
     let table: Vec<String> = rows
         .iter()
         .map(|row| format!("{}    5th percentile {:.2}, median {:.2}", row.row.text().trim_end(), share(&row.all, 0.05), share(&row.all, 0.5)))

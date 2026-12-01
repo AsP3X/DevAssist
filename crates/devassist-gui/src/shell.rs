@@ -112,6 +112,9 @@ pub(crate) enum Command {
     CancelAll,
     /// Show the hidden run's progress dialog again (the core's `show_job`).
     ShowRun,
+    /// Show the run's progress dialog on its task at this place: the task picked first (the core's `pick_job_at`),
+    /// then the dialog shown (`show_job`).
+    ShowTask(usize),
 }
 
 /// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: with a run
