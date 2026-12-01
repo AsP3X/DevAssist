@@ -72,6 +72,24 @@ impl Page {
         }
     }
 
+    /// The page's name on the command line (`--page`): its name in lower case, words joined by a hyphen.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Page::Home => "home",
+            Page::Repositories => "repositories",
+            Page::Docker => "docker",
+            Page::Queue => "queue",
+            Page::LastUpdate => "last-update",
+        }
+    }
+
+    /// The page whose command-line name ([`Page::key`]) is `key`, if any.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|page| page.key() == key)
+    }
+
     /// The page's icon in the sidebar.
     fn icon(self) -> Icon {
         match self {
@@ -82,6 +100,51 @@ impl Page {
             Page::LastUpdate => Icon::ScrollText,
         }
     }
+}
+
+/// What a press or a key on a page's screen asks of the window, for the screens that share it (Home, the queue, the
+/// last update, and the pages whose screen is not built yet): the window does it ([`crate::app`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "Home's and the queue's buttons (the next steps) go to a page and cancel all"))]
+pub(crate) enum Command {
+    /// Go to this page.
+    Go(Page),
+    /// Stop the run and drop everything that waits (the core's `cancel_work`).
+    CancelAll,
+    /// Show the hidden run's progress dialog again (the core's `show_job`).
+    ShowRun,
+}
+
+/// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: with a run
+/// (`run`), its progress dialog shown again ([`Command::ShowRun`]), once for a held key and once for a double click.
+/// Not without `keys` (an overlay is open), nor for the rest of a double click whose first click closed one. Letters
+/// are read from the typed text, as the screens read them; text typed with Ctrl, Alt or Cmd held is no key here.
+pub(crate) fn run_asked(ui: &Ui, status: Rect, run: bool, keys: bool) -> Vec<Command> {
+    if !keys || !run {
+        return Vec::new();
+    }
+    let mut asked = Vec::new();
+    let (mut held, mut repeated) = (egui::Modifiers::NONE, false);
+    for event in ui.input(|input| input.events.clone()) {
+        match event {
+            egui::Event::Key { modifiers, repeat, .. } => (held, repeated) = (modifiers, repeat),
+            egui::Event::Text(text) if !(repeated || held.ctrl || held.alt || held.command || held.mac_cmd) => {
+                asked.extend(text.chars().filter(|typed| matches!(typed, 'l' | 'L')).map(|_| Command::ShowRun));
+            }
+            _ => {}
+        }
+    }
+    if !overlay::stale_click(ui.ctx()) {
+        let response = ui.interact(status, Id::unique("page-status-bar"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            asked.push(Command::ShowRun);
+        }
+    }
+    asked.truncate(1);
+    if !asked.is_empty() {
+        ui.ctx().request_repaint();
+    }
+    asked
 }
 
 /// Every rectangle of the window's frame. One that is not shown is an empty rectangle (no width, no height) at
@@ -393,11 +456,16 @@ fn top_row(ui: &mut Ui, layout: &Layout, maximized: bool) -> (Response, Vec<Capt
     if above { overlay::above(ui.ctx(), Id::unique("window-top-row"), bar, place) } else { place(ui) }
 }
 
-/// Paints the frosted panel at `panel` from `sheet` with the sentence of a screen that is not built yet.
-pub fn placeholder(ui: &Ui, panel: Rect, sheet: Option<&Sheet>, palette: Palette) {
+/// Paints the frosted panel at `panel` from `sheet`, when there is one: the sheet a screen is drawn on.
+pub fn frosted_panel(ui: &Ui, panel: Rect, sheet: Option<&Sheet>) {
     if let Some(sheet) = sheet {
         frost::paint(ui.painter(), Rect::from_min_size(Pos2::ZERO, ui.ctx().content_rect().size()), panel, RADIUS_PANEL, sheet);
     }
+}
+
+/// Paints the frosted panel at `panel` from `sheet` with the sentence of a screen that is not built yet.
+pub fn placeholder(ui: &Ui, panel: Rect, sheet: Option<&Sheet>, palette: Palette) {
+    frosted_panel(ui, panel, sheet);
     ui.painter().with_clip_rect(panel).text(panel.center(), Align2::CENTER_CENTER, PANEL_TEXT, font(TEXT, FontFamily::Proportional), palette.quiet);
 }
 

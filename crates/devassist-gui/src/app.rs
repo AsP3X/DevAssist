@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use devassist_core::config::{self, Settings};
+use devassist_core::repos::state::Repos;
 use devassist_glass::gpu;
 use egui::{Color32, LayerId, Mesh, vec2};
 
@@ -12,9 +13,12 @@ use crate::bench;
 use crate::demo;
 use crate::dialogs::{self, Dialogs};
 use crate::forks_screen;
+use crate::home_screen;
+use crate::last_screen;
 use crate::launch::{self, Launch};
 use crate::motion;
 use crate::overlay;
+use crate::queue_screen;
 use crate::repos_screen::{self, Screen};
 use crate::repos_view::Status;
 use crate::screenshot;
@@ -189,7 +193,7 @@ impl App {
             shot: launch.screenshot.clone().map(screenshot::Job::new),
             start: Instant::now(),
             session,
-            pages: Pages { sidebar_shown: !launch.sidebar_hidden, ..Pages::default() },
+            pages: Pages { page: launch.page(), sidebar_shown: !launch.sidebar_hidden, ..Pages::default() },
             dialogs: Dialogs::default(),
             notice,
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
@@ -250,7 +254,8 @@ impl eframe::App for App {
         }
 
         let size = ctx.content_rect().size();
-        // A dialog is on the Repositories screen: one the core's workers opened brings its page back.
+        // A dialog of the table is on the Repositories screen: one the core's workers opened brings its page back. The
+        // progress dialog stays over the page it opened on.
         self.pages.page = dialogs::page_for(self.session.repos(), self.pages.page);
         let painter = ctx.layer_painter(LayerId::background());
         // The screen's glass is placed before the bake, so it is baked where the screen draws over it.
@@ -294,7 +299,7 @@ impl eframe::App for App {
 }
 
 /// The page the sidebar has chosen and what its screens keep between frames: the Repositories screen, or the forks
-/// of a repository in its place while the core has them open.
+/// of a repository in its place while the core has them open; Home, the queue and the last update.
 pub(crate) struct Pages {
     /// The page the sidebar has chosen.
     pub(crate) page: Page,
@@ -304,7 +309,8 @@ pub(crate) struct Pages {
     screen: Screen,
     /// What the forks screen keeps between frames.
     forks: forks_screen::Screen,
-    /// The swap of the table and the forks in the screen's place: the page that went and the page that comes.
+    /// The swap of the screens in the screen's place (the table and the forks, the pages the sidebar chooses): the page
+    /// that went and the page that comes.
     swap: Swap<On>,
 }
 
@@ -315,14 +321,18 @@ impl Default for Pages {
     }
 }
 
-/// What a frame's screen draws, decided before the bake: the layout, the Repositories screen's controls or the
-/// forks' plan (never both), and the shell's title and status words for the forks.
+/// What a frame's screen draws, decided before the bake: the page, the layout, the plan of its screen (the
+/// Repositories screen's controls, the forks', Home's, the queue's or the last update's: one at most), and the
+/// shell's title and status words for the forks.
 pub(crate) struct Planned {
+    page: Page,
     layout: shell::Layout,
     plan: Option<repos_screen::Plan>,
     forks: Option<forks_screen::Plan>,
+    home: Option<home_screen::Plan>,
+    queue: Option<queue_screen::Plan>,
+    last: Option<last_screen::Plan>,
     title: Option<String>,
-    on_repositories: bool,
     status: Option<Status>,
 }
 
@@ -348,9 +358,11 @@ impl Planned {
 
 impl Pages {
     /// What the chosen page draws in a window of `size`, measured with `painter`'s faces: the forks of a repository
-    /// while the core has them open and the page is Repositories, else the Repositories screen there.
+    /// while the core has them open and the page is Repositories, else the Repositories screen there; Home, the queue
+    /// or the last update on theirs; nothing of its own on Docker, whose screen is not built yet.
     pub(crate) fn plan(&self, painter: &egui::Painter, size: egui::Vec2, session: &Session) -> Planned {
-        let on_repositories = self.page == Page::Repositories;
+        let page = self.page;
+        let on_repositories = page == Page::Repositories;
         let view = session.repos().and_then(|repos| repos.forks.as_ref()).filter(|_| on_repositories);
         // The forks have their toolbar always; the table when there are repositories to filter, sort and tick.
         let toolbar = view.is_some() || (on_repositories && repos_screen::has_toolbar(session));
@@ -359,13 +371,16 @@ impl Pages {
         let repos = view.and(session.repos());
         let forks = view.map(|view| forks_screen::plan(view, &layout, painter));
         Planned {
+            page,
             plan,
             // As the forks' plan shows it: cut when the top row's controls need the room.
             title: forks.as_ref().map(|forks| forks.title().to_owned()),
             forks,
+            home: (page == Page::Home).then(|| home_screen::plan(&layout)),
+            queue: (page == Page::Queue).then(|| queue_screen::plan(&layout)),
+            last: (page == Page::LastUpdate).then(|| last_screen::plan(&layout)),
             status: repos.and_then(forks_screen::status),
             layout,
-            on_repositories,
         }
     }
 
@@ -401,19 +416,20 @@ impl Pages {
     ) {
         let ctx = ui.ctx().clone();
         let status = notice.or_else(|| planned.status.clone()).or_else(|| repos_screen::status(session));
-        let waiting = session.repos().map_or(0, |repos| repos.queue.len());
+        let waiting = session.repos().map_or(0, Repos::waiting_count);
         let shown = Shown { mode, waiting, status: status.as_ref(), back: planned.title.as_deref() };
         let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
         // The page that comes in another's place (all the screen draws: its actions in the top row, its toolbar, its
         // panel) swaps with it as a pair (`swap`): the forks come from the right as the table's ghost leaves to the
-        // left, the table back from the left as the forks' leave to the right. The forks after another page come as a
-        // thing that arrives does, a little from the right. Its glass is whole at once.
+        // left, the table back from the left as the forks' leave to the right; a page chosen lower in the sidebar comes
+        // from below as the one before leaves upward, one higher from above. The forks of one repository after
+        // another's come as a thing that arrives does, a little from the right. The top row's title is the shell's: it
+        // changes at once, as for the forks. Its glass is whole at once.
         let key = match &planned.forks {
             Some(_) => On::Forks(session.repos().and_then(|repos| repos.forks.as_ref()).map_or_default(|view| view.repo.clone())),
-            None if planned.on_repositories => On::Table,
-            None => On::Elsewhere,
+            None => On::of(planned.page),
         };
         let came = widgets::came(&ctx, screen_arrival(), key.clone());
         let swap = came.as_ref().and_then(|(since, from)| way(from, &key).map(|way| (*since, way)));
@@ -427,8 +443,7 @@ impl Pages {
         let mut rooms: Vec<egui::Rect> = planned.wants().as_slice().iter().map(|want| want.rect).collect();
         rooms.extend([planned.layout.panel, planned.layout.actions]);
         let area = planned.layout.actions.union(planned.layout.toolbar).union(planned.layout.panel);
-        // The placeholder never swaps: its picture is not kept.
-        let how = widgets::Arriving { area, arrival: page, keep: motion::on(&ctx) && key != On::Elsewhere };
+        let how = widgets::Arriving { area, arrival: page, keep: motion::on(&ctx) };
         let ((), kept) = widgets::arriving_in(&ctx, layer, how, &rooms, || self.draw_screen(ui, planned, session, sheet, mode, (back, keys)));
         self.swap.after(&ctx, layer, (&key, page), kept, area);
         // Closed, the forks leave nothing behind: the next forks opened start at the top, their highlight followed, and
@@ -462,30 +477,89 @@ impl Pages {
                     forks_screen::status_bar(ui, &planned.layout, repos, keys);
                 }
             }
-        } else if planned.on_repositories {
+        } else if planned.page == Page::Repositories {
+            // The table and the forks hear `l` and a click on the status bar themselves.
             repos_screen::show(ui, &planned.layout, planned.plan.as_ref(), session, sheet, mode, &mut self.screen, keys);
         } else {
-            shell::placeholder(ui, planned.layout.panel, sheet, theme::palette(mode));
+            let (layout, run) = (&planned.layout, session.repos().is_some_and(|repos| repos.job.is_some()));
+            let asked = if let Some(plan) = &planned.home {
+                home_screen::show(ui, layout, plan, sheet, run, keys)
+            } else if let Some(plan) = &planned.queue {
+                queue_screen::show(ui, layout, plan, sheet, run, keys)
+            } else if let Some(plan) = &planned.last {
+                last_screen::show(ui, layout, plan, sheet, run, keys)
+            } else {
+                shell::placeholder(ui, layout.panel, sheet, theme::palette(mode));
+                shell::run_asked(ui, layout.status, run, keys)
+            };
+            apply(asked, session, &mut self.page);
+        }
+    }
+}
+
+/// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), or asks
+/// `session`'s repositories to stop all their work or to show their hidden run. What comes after one that opened a
+/// dialog is no longer the screen's.
+fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) {
+    for command in commands {
+        let Some(repos) = session.repos_mut() else { return };
+        if dialogs::which(repos).is_some() {
+            return;
+        }
+        match command {
+            shell::Command::Go(to) => *page = to,
+            shell::Command::CancelAll => repos.cancel_work(),
+            shell::Command::ShowRun => repos.show_job(),
         }
     }
 }
 
 /// Which screen the window shows, as its arrival knows it: the forks of a repository (by its row's name), the
-/// Repositories table, or another page.
+/// Repositories table, or the screen of another page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum On {
+    Home,
     Forks(String),
     Table,
-    Elsewhere,
+    Docker,
+    Queue,
+    LastUpdate,
+}
+
+impl On {
+    /// The screen of `page` (on Repositories, its table).
+    fn of(page: Page) -> On {
+        match page {
+            Page::Home => On::Home,
+            Page::Repositories => On::Table,
+            Page::Docker => On::Docker,
+            Page::Queue => On::Queue,
+            Page::LastUpdate => On::LastUpdate,
+        }
+    }
+
+    /// The page of the sidebar it is on: the forks are on Repositories.
+    fn page(&self) -> Page {
+        match self {
+            On::Home => Page::Home,
+            On::Forks(_) | On::Table => Page::Repositories,
+            On::Docker => Page::Docker,
+            On::Queue => Page::Queue,
+            On::LastUpdate => Page::LastUpdate,
+        }
+    }
 }
 
 /// Which way the screen's place swaps pages when it comes to show `to` in place of `from`: deeper from the table to a
-/// repository's forks, back from the forks to the table; `None` for any other change, which is no swap: the pages the
-/// sidebar chooses besides Repositories are one placeholder, which comes at once.
+/// repository's forks, back from the forks to the table; down to a page lower in the sidebar, up to one higher;
+/// `None` for any other change (the forks of one repository after another's), which is no swap.
 fn way(from: &On, to: &On) -> Option<Way> {
+    let place = |on: &On| Page::ALL.iter().position(|page| *page == on.page());
     match (from, to) {
         (On::Table, On::Forks(_)) => Some(Way::Deeper),
         (On::Forks(_), On::Table) => Some(Way::Back),
+        _ if place(to) > place(from) => Some(Way::Down),
+        _ if place(to) < place(from) => Some(Way::Up),
         _ => None,
     }
 }
@@ -835,7 +909,8 @@ pub(crate) mod tests {
 
         /// The window's layout in the next frame, as its pages plan it.
         pub(crate) fn layout(&self) -> shell::Layout {
-            let toolbar = self.session.repos().is_some_and(|repos| repos.forks.is_some()) || repos_screen::has_toolbar(&self.session);
+            let toolbar = self.pages.page == Page::Repositories
+                && (self.session.repos().is_some_and(|repos| repos.forks.is_some()) || repos_screen::has_toolbar(&self.session));
             shell::layout(self.size, self.pages.sidebar_shown, toolbar)
         }
     }
@@ -1406,15 +1481,146 @@ pub(crate) mod tests {
             }
             assert!(!window.repaint, "{} at rest asks for frames", show.unwrap_or("the table"));
         }
-        // A page the sidebar chooses besides Repositories: the placeholder.
+        // Every page the sidebar chooses, one after another, each once its swap is over.
         let (mut window, _) = at_rest(true, true);
-        let docker = shell::page_rows(window.layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
-        window.click(docker.center(), 0.01);
-        for after in [0.5, 0.5, 0.5] {
-            window.frame(after, Vec::new());
+        for page in [Page::Home, Page::Docker, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Home] {
+            window.click(page_row(&window, page).center(), 0.01);
+            for after in [0.01, 0.5, 0.5, 0.5] {
+                window.frame(after, Vec::new());
+            }
+            assert_eq!(window.pages.page, page);
+            assert!(!window.repaint, "{page:?} at rest asks for frames");
         }
-        assert_eq!(window.pages.page, Page::Docker);
-        assert!(!window.repaint, "the placeholder at rest asks for frames");
+    }
+
+    /// The row of `page` in the sidebar of `window`.
+    fn page_row(window: &Running, page: Page) -> egui::Rect {
+        shell::page_rows(window.layout().sidebar).into_iter().find(|(at, _)| *at == page).unwrap().1
+    }
+
+    /// The events of `l` typed once.
+    fn typed_l() -> Vec<egui::Event> {
+        let key = |pressed| egui::Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        vec![key(true), egui::Event::Text("l".to_owned()), key(false)]
+    }
+
+    #[test]
+    fn the_queue_badge_counts_what_waits_in_a_demo_too() {
+        let mut window = Running::new(false, true, Session::playing_demo(demo::repos()));
+        window.frame(0.0, Vec::new());
+        // A run asked of a demo that plays, and one asked after it: the second waits, held by the demo's core.
+        let repos = window.session.repos_mut().unwrap();
+        repos.update_chosen();
+        repos.update_all();
+        assert!(repos.queue.is_empty() && repos.waiting_count() == 1, "the demo holds no waiting run: {}", repos.waiting_count());
+        window.frame(0.01, Vec::new());
+        let queue = page_row(&window, Page::Queue);
+        assert!(window.inks.iter().any(|(said, at, _)| said == "1" && queue.contains(*at)), "the queue's row shows no 1");
+    }
+
+    #[test]
+    fn the_shared_commands_go_to_a_page_cancel_all_and_show_the_run() {
+        let mut repos = demo::repos();
+        demo::show(&mut repos, "progress").unwrap();
+        repos.hide_job();
+        let mut session = Session::demo(repos);
+        let mut page = Page::Home;
+        apply(vec![shell::Command::Go(Page::Queue)], &mut session, &mut page);
+        assert_eq!(page, Page::Queue);
+        apply(vec![shell::Command::ShowRun, shell::Command::Go(Page::Docker)], &mut session, &mut page);
+        assert_eq!(dialogs::which(session.repos().unwrap()), Some(dialogs::Which::Progress));
+        assert_eq!(page, Page::Queue, "what came after the dialog opened was done");
+        // Cancel all: the core asks its run to stop and drops what waits, as Cancel in the progress dialog does.
+        // (A demo that plays: its run is the player's to stop, so no git is asked to stop.)
+        let mut repos = demo::repos();
+        demo::show(&mut repos, "progress").unwrap();
+        repos.hide_job();
+        let mut asked = Session::playing_demo(repos);
+        apply(vec![shell::Command::CancelAll], &mut asked, &mut page);
+        assert!(asked.repos().unwrap().job.as_ref().unwrap().cancelling, "the run was not asked to stop");
+    }
+
+    #[test]
+    fn l_shows_a_hidden_run_on_every_page() {
+        for page in Page::ALL {
+            for how in ["l", "a click on the status bar"] {
+                let mut repos = demo::repos();
+                demo::show(&mut repos, "progress").unwrap();
+                repos.hide_job();
+                let mut window = Running::new(false, true, Session::demo(repos));
+                window.pages.page = page;
+                for after in [0.0, 0.1] {
+                    window.frame(after, Vec::new());
+                }
+                assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the run is not hidden");
+                if how == "l" {
+                    window.frame(0.01, typed_l());
+                } else {
+                    window.click(window.layout().status.center(), 0.01);
+                }
+                window.frame(0.01, Vec::new());
+                assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress), "{how} on {page:?} showed no run");
+                assert_eq!(window.pages.page, page, "{how} on {page:?} went to another page");
+            }
+        }
+        // Without a run, `l` shows nothing.
+        let (mut window, _) = at_rest(false, true);
+        window.pages.page = Page::Home;
+        window.frame(0.01, Vec::new());
+        window.frame(0.01, typed_l());
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None);
+    }
+
+    #[test]
+    fn with_motion_off_a_page_change_draws_the_new_page_at_once() {
+        let (mut window, _) = at_rest(false, true);
+        for page in [Page::Docker, Page::Home, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Docker] {
+            window.click(page_row(&window, page).center(), 0.01);
+            window.frame(0.01, Vec::new());
+            let first = (window.ink("Repository"), window.ink("The screens come next."));
+            assert_eq!(window.pages.page, page);
+            assert!(window.pages.swap.ghost().is_none(), "{page:?}: a ghost of the page before");
+            assert_eq!((first.0.is_some(), first.1.is_some()), (page == Page::Repositories, page == Page::Docker), "{page:?}: what is drawn");
+            window.frame(0.5, Vec::new());
+            assert_eq!((window.ink("Repository"), window.ink("The screens come next.")), first, "{page:?}: not at once where it rests");
+            window.frame(0.5, Vec::new());
+            assert!(!window.repaint, "{page:?}: frames asked for at rest");
+        }
+    }
+
+    #[test]
+    fn a_page_lower_in_the_sidebar_comes_from_below_and_a_higher_one_from_above() {
+        let forks = || On::Forks("api".to_owned());
+        assert_eq!(way(&On::Table, &On::Docker), Some(Way::Down));
+        assert_eq!(way(&On::Docker, &On::Table), Some(Way::Up));
+        assert_eq!(way(&On::Home, &On::Queue), Some(Way::Down));
+        assert_eq!(way(&On::LastUpdate, &On::Home), Some(Way::Up));
+        assert_eq!(way(&On::Queue, &On::LastUpdate), Some(Way::Down));
+        assert_eq!(way(&forks(), &On::Home), Some(Way::Up), "the forks are on the Repositories page");
+        assert_eq!(way(&On::Docker, &forks()), Some(Way::Up));
+        assert_eq!(way(&On::Table, &forks()), Some(Way::Deeper));
+        assert_eq!(way(&forks(), &On::Table), Some(Way::Back));
+        assert_eq!(way(&On::Home, &On::Home), None);
+        assert_eq!(way(&forks(), &On::Forks("web".to_owned())), None);
+        // Seen: the table's head and the placeholder's sentence, and a row of the sidebar, which never moves.
+        let words = ["The screens come next.", "Repository", "Home"];
+        let go = |page: Page| move |window: &mut Running| window.click(page_row(window, page).center(), 0.01);
+        let mut seen = Vec::new();
+        for motion in [false, true] {
+            let (mut window, before) = at_rest(motion, true);
+            let sidebar = window.ink("Home");
+            let down = swap_frames(&mut window, go(Page::Docker), &words);
+            let up = swap_frames(&mut window, go(Page::Repositories), &words);
+            for (frame, look) in down.1.iter().chain(&down.2).chain(&up.1).chain(&up.2).enumerate() {
+                assert_eq!(look.0[2], sidebar, "frame {frame}: the sidebar's row moved");
+            }
+            seen.push((down, up, crate::baker::bakes() - before));
+        }
+        let [(still_down, still_up, still_bakes), (moving_down, moving_up, moving_bakes)] = &seen[..] else { unreachable!() };
+        assert_eq!(moving_bakes, still_bakes, "motion baked more glass");
+        a_swap(still_down, moving_down, Way::Down, (0, 1));
+        a_swap(still_up, moving_up, Way::Up, (1, 0));
     }
 
     #[test]

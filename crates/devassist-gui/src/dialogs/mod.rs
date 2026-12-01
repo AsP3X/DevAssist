@@ -17,8 +17,9 @@
 //! was (else its centre), the menu from its corner nearest the row's button, and once it goes its last picture shrinks
 //! back and fades out under what comes next (`overlay::fade_out`, run at the end of [`after`]).
 //!
-//! A dialog is on the Repositories screen: one that opens while another page is shown brings that page back
-//! ([`page_for`]), so the status bar and `l`, which bring a hidden run back, are always at hand. A dialog's
+//! A dialog of the table is on the Repositories screen: one that opens while another page is shown brings that page
+//! back ([`page_for`]). The progress dialog opens over the page a person is on, where the status bar and `l` bring a
+//! hidden run back too. A dialog's
 //! parts are shared: [`Header`] (the title and the quiet line under it) and [`inset`] (a box with the field's fill
 //! that scrolls with the wheel).
 //!
@@ -444,10 +445,11 @@ pub fn before(ctx: &Context, repos: Option<&Repos>, anchor: Option<(Rect, menu::
     plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), repos, anchor, dialogs)
 }
 
-/// The page to show: the Repositories screen while a dialog is open over it, else `page`.
+/// The page to show: the Repositories screen while a dialog or a menu of the table is open over it, else `page`. The
+/// progress dialog belongs to no page: it stays over the one it was opened on.
 #[must_use]
 pub fn page_for(repos: Option<&Repos>, page: Page) -> Page {
-    if repos.and_then(which).is_some() { Page::Repositories } else { page }
+    if repos.and_then(which).is_some_and(|which| which != Which::Progress) { Page::Repositories } else { page }
 }
 
 /// After the screen: brings the overlay in line with what the screen asked of the core ([`sync`]), then draws the
@@ -614,15 +616,26 @@ mod tests {
     use crate::widgets::tests::context;
 
     #[test]
-    fn a_dialog_brings_the_repositories_page_with_it() {
+    fn the_progress_dialog_stays_on_the_page_it_opened_over_and_others_bring_repositories() {
         let mut session = Session::demo(crate::demo::repos());
         assert_eq!(page_for(session.repos(), Page::Docker), Page::Docker);
         session.repos_mut().unwrap().job = Some(run(&["api"], 1));
         session.repos_mut().unwrap().show_job();
-        assert_eq!(page_for(session.repos(), Page::Docker), Page::Repositories);
-        assert_eq!(page_for(session.repos(), Page::Repositories), Page::Repositories);
+        assert_eq!(which(session.repos().unwrap()), Some(Which::Progress));
+        for page in Page::ALL {
+            assert_eq!(page_for(session.repos(), page), page, "the progress dialog pulled {page:?} to another page");
+        }
         session.repos_mut().unwrap().hide_job();
         assert_eq!(page_for(session.repos(), Page::Docker), Page::Docker);
+        // Every other dialog, and the menus, belong to the table: they bring the Repositories page.
+        for name in ["remove", "group", "menu", "add", "import", "push"] {
+            let mut repos = crate::demo::repos();
+            crate::demo::show(&mut repos, name).unwrap();
+            assert!(which(&repos).is_some_and(|which| which != Which::Progress), "{name} opened no dialog of the table");
+            for page in Page::ALL {
+                assert_eq!(page_for(Some(&repos), page), Page::Repositories, "{name} over {page:?}");
+            }
+        }
         assert_eq!(page_for(None, Page::Docker), Page::Docker);
     }
 

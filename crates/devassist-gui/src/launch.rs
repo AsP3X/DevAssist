@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use devassist_core::config::{BACKDROPS, Look, Settings};
 
 use crate::demo;
+use crate::shell::Page;
 use crate::theme::Mode;
 
 /// How the command line is written.
-pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--demo [--show NAME]]";
+pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--demo [--show NAME]]";
 /// What `--bench` says when it is given without `--demo`, or with `--show` or `--screenshot`.
 const BENCH_ALONE: &str = "--bench is for the demo alone: add --demo, without --show or --screenshot";
 
@@ -32,6 +33,8 @@ pub struct Launch {
     pub no_motion: bool,
     /// The window shows the drawing's twelve repositories instead of the real ones, reading no disk and no network.
     pub demo: bool,
+    /// The page the window opens on (`--page`), instead of Repositories.
+    pub page: Option<Page>,
     /// The overlay or screen the demo opens before anything is drawn (one of `demo::SHOWS`): for pictures of a dialog.
     pub show: Option<String>,
     /// Where the demo writes its frame log (`crate::bench`), playing its script, before it closes: a hidden option for
@@ -57,6 +60,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
             "--no-sidebar" => launch.sidebar_hidden = true,
             "--no-motion" => launch.no_motion = true,
             "--demo" => launch.demo = true,
+            "--page" => launch.page = Some(page_named(&args.next().ok_or("--page needs the name of a page")?)?),
             "--show" => launch.show = Some(args.next().ok_or("--show needs the name of a dialog, menu or screen")?),
             "--bench" => launch.bench = Some(PathBuf::from(args.next().ok_or("--bench needs a file name")?)),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -77,7 +81,29 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
     Ok(launch)
 }
 
+/// The page `--page` names by `name` ([`Page::key`]).
+///
+/// # Errors
+/// A sentence naming the pages there are, when `name` is none of them.
+fn page_named(name: &str) -> Result<Page, String> {
+    Page::from_key(name).ok_or_else(|| {
+        let names: Vec<&str> = Page::ALL.iter().map(|page| page.key()).collect();
+        format!("--page knows {}, not {name}", names.join(", "))
+    })
+}
+
 impl Launch {
+    /// The page the window opens on: the one `--page` names, else Repositories. A demo's overlay (`--show`) other than
+    /// the progress dialog belongs to the table, so it opens on Repositories whatever `--page` says; the progress
+    /// dialog opens over any page.
+    #[must_use]
+    pub fn page(&self) -> Page {
+        match self.show.as_deref() {
+            Some(name) if self.demo && name != demo::PROGRESS => Page::Repositories,
+            _ => self.page.unwrap_or_default(),
+        }
+    }
+
     /// Whether things in the window move (see `motion`): not with `--no-motion`, and not in a `--screenshot` run,
     /// whose picture must be the same at every run.
     #[must_use]
@@ -152,6 +178,32 @@ mod tests {
         );
         assert_eq!(args(&["--demo", "--show"]).unwrap_err(), "--show needs the name of a dialog, menu or screen");
         assert_eq!(args(&["--demo"]).unwrap().show, None);
+    }
+
+    #[test]
+    fn page_names_are_read_and_an_unknown_one_is_refused_with_the_list() {
+        let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned()));
+        for (name, page) in [
+            ("home", Page::Home),
+            ("repositories", Page::Repositories),
+            ("docker", Page::Docker),
+            ("queue", Page::Queue),
+            ("last-update", Page::LastUpdate),
+        ] {
+            assert_eq!(args(&["--page", name]).unwrap().page, Some(page), "{name}");
+            assert_eq!(args(&["--page", name]).unwrap().page(), page, "{name}: without --demo");
+            assert_eq!(args(&["--demo", "--page", name]).unwrap().page(), page, "{name}: with --demo");
+        }
+        assert_eq!(args(&[]).unwrap().page(), Page::Repositories, "the window opens on Repositories");
+        assert_eq!(args(&["--page", "settings"]).unwrap_err(), "--page knows home, repositories, docker, queue, last-update, not settings");
+        assert_eq!(args(&["--page", "Home"]).unwrap_err(), "--page knows home, repositories, docker, queue, last-update, not Home");
+        assert_eq!(args(&["--page"]).unwrap_err(), "--page needs the name of a page");
+        assert!(USAGE.contains("[--page NAME]"));
+        // A demo's progress dialog opens over the page given; every other overlay, and the forks, on Repositories.
+        assert_eq!(args(&["--demo", "--page", "home", "--show", "progress"]).unwrap().page(), Page::Home);
+        for show in ["menu", "remove", "forks", "forks-fetching"] {
+            assert_eq!(args(&["--demo", "--page", "queue", "--show", show]).unwrap().page(), Page::Repositories, "{show}");
+        }
     }
 
     #[test]

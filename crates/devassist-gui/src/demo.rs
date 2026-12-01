@@ -334,7 +334,7 @@ pub(crate) fn updated(repos: &mut Repos, names: &[String]) {
 /// The overlays `--show` can open in a demo, by name, each with what sets it up in the demo's repositories.
 /// Another overlay is one more line here.
 pub const SHOWS: [(&str, Opener); 12] = [
-    ("progress", show_progress),
+    (PROGRESS, show_progress),
     ("remove", show_remove),
     ("group", show_group),
     ("menu", show_menu),
@@ -347,6 +347,10 @@ pub const SHOWS: [(&str, Opener); 12] = [
     (FORKS_SCREEN, show_forks),
     (FORKS_FETCHING, show_forks_fetching),
 ];
+
+/// The name `--show` opens the drawing's run by, in the progress dialog: the one overlay that opens over any page
+/// (`--page`); the others belong to the Repositories page.
+pub const PROGRESS: &str = "progress";
 
 /// The name `--show` opens the forks of api by: a screen of the Repositories page, not an overlay.
 pub const FORKS_SCREEN: &str = "forks";
@@ -2988,7 +2992,8 @@ pub(crate) mod tests {
     }
 
     /// Every page of the sidebar clicked, double-clicked and right-clicked, each on a fresh demo on the Repositories
-    /// page: a click goes to its page (its item pressed and let go), a right click does nothing at all; nothing runs,
+    /// page: a click goes to its page (its item pressed and let go), where `l` and a click on the status bar are pressed
+    /// too; a right click does nothing at all; nothing runs,
     /// is written or reaches out, and no overlay opens.
     fn press_every_page_of_the_sidebar(win: &mut Win, before: [usize; 5]) {
         use crate::shell::Page;
@@ -3005,7 +3010,16 @@ pub(crate) mod tests {
                         win.click(rect.center());
                         win.click(rect.center());
                     }
-                    _ => win.click(rect.center()),
+                    _ => {
+                        win.click(rect.center());
+                        // On a page of the shared screens: `l` and a click on the status bar, which show a hidden run
+                        // (there is none). (The table's `l` says the core's sentence for no run; its walk has it.)
+                        if page != Page::Repositories {
+                            win.frame(Vec::new());
+                            win.key(Key::L, Some("l"));
+                            win.click(win.pages_layout().status.center());
+                        }
+                    }
                 }
                 win.frame(Vec::new());
                 let what = format!("{how} on the sidebar's {}", page.name());

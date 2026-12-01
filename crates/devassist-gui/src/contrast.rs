@@ -605,6 +605,13 @@ fn on_workers<T: Copy + Sync, R: Send>(items: &[T], job: impl Fn(T) -> R + Sync)
 }
 
 #[test]
+fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories_page() {
+    // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks.
+    assert_eq!(SHOTS.len(), 82);
+    assert!(SHOTS.iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+}
+
+#[test]
 fn the_workers_keep_the_items_order_and_stop_after_a_panic() {
     let squares = on_workers(&(0..40).collect::<Vec<u32>>(), |n| n * n);
     assert_eq!(squares, (0..40).map(|n| n * n).collect::<Vec<u32>>());
@@ -819,8 +826,10 @@ const TOP_BARE: [f32; 2] = [780.0, 600.0];
 /// Both.
 const TOP_ROW_SIZES: [[f32; 2]; 2] = [TOP_COMPACT, TOP_BARE];
 
-/// A demo set up as a person would see it, to draw: its name, what is over the screen, and what sets it up.
+/// A demo set up as a person would see it, to draw: the page it is drawn on, its name, what is over the screen, and
+/// what sets it up.
 struct Shot {
+    page: Page,
     name: &'static str,
     over: Over,
     set_up: fn(&mut Repos),
@@ -853,6 +862,7 @@ struct Shot {
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
 const SHOTS: [Shot; 82] = [
     Shot {
+        page: Page::Repositories,
         name: "screen",
         over: Over::Nothing,
         set_up: |repos| {
@@ -860,8 +870,9 @@ const SHOTS: [Shot; 82] = [
             repos.ask_for_repositories_to_remove();
         },
     },
-    Shot { name: "progress", over: Over::Dialog, set_up: |repos| demo::show(repos, "progress").unwrap() },
+    Shot { page: Page::Repositories, name: "progress", over: Over::Dialog, set_up: |repos| demo::show(repos, "progress").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "progress cancelling",
         over: Over::Dialog,
         set_up: |repos| {
@@ -871,9 +882,10 @@ const SHOTS: [Shot; 82] = [
     },
     // The fetch of the forks of api as `--show forks-fetching` opens it: its count, its bar and its pause (icon and
     // sentence), the line under the title, the output.
-    Shot { name: "forks fetching", over: Over::Dialog, set_up: |repos| demo::show(repos, demo::FORKS_FETCHING).unwrap() },
+    Shot { page: Page::Repositories, name: "forks fetching", over: Over::Dialog, set_up: |repos| demo::show(repos, demo::FORKS_FETCHING).unwrap() },
     // The same once the fetch goes on: no pause.
     Shot {
+        page: Page::Repositories,
         name: "forks fetching counting",
         over: Over::Dialog,
         set_up: |repos| {
@@ -882,13 +894,14 @@ const SHOTS: [Shot; 82] = [
         },
     },
     // The same, ended while its dialog shows it (see `FETCH_FINISHED`): the last count, and Close.
-    Shot { name: FETCH_FINISHED, over: Over::Dialog, set_up: |repos| demo::show(repos, demo::FORKS_FETCHING).unwrap() },
+    Shot { page: Page::Repositories, name: FETCH_FINISHED, over: Over::Dialog, set_up: |repos| demo::show(repos, demo::FORKS_FETCHING).unwrap() },
     // A fetch of the forks of three repositories ("Update the forks of all repositories"): the dialog's task list,
     // the count of the one being fetched.
-    Shot { name: "forks fetching several", over: Over::Dialog, set_up: set_up_fetch_several },
+    Shot { page: Page::Repositories, name: "forks fetching several", over: Over::Dialog, set_up: set_up_fetch_several },
     // A fetch into a folder so deep that the line under the title cuts it from its left.
-    Shot { name: "forks fetching long folder", over: Over::Dialog, set_up: set_up_fetch_long_folder },
+    Shot { page: Page::Repositories, name: "forks fetching long folder", over: Over::Dialog, set_up: set_up_fetch_long_folder },
     Shot {
+        page: Page::Repositories,
         name: "remove",
         over: Over::Dialog,
         set_up: |repos| {
@@ -898,8 +911,9 @@ const SHOTS: [Shot; 82] = [
             repos.begin_remove();
         },
     },
-    Shot { name: "group", over: Over::Dialog, set_up: |repos| demo::show(repos, "group").unwrap() },
+    Shot { page: Page::Repositories, name: "group", over: Over::Dialog, set_up: |repos| demo::show(repos, "group").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "group refused",
         over: Over::Dialog,
         set_up: |repos| {
@@ -913,13 +927,14 @@ const SHOTS: [Shot; 82] = [
             assert!(repos.group_prompt.as_ref().is_some_and(|prompt| prompt.error.is_some()), "the core did not refuse");
         },
     },
-    Shot { name: "menu", over: Over::Menu, set_up: |repos| demo::show(repos, "menu").unwrap() },
+    Shot { page: Page::Repositories, name: "menu", over: Over::Menu, set_up: |repos| demo::show(repos, "menu").unwrap() },
     // The forks' lines highlighted, with their icons and keys (the menu on api and web: "Clone the forks", and no Show
     // the forks, which is for one repository). All three are drawn by the same code with the same inks on the same
     // fill; Show the forks' key alone, F, is 98 pixels, under the 100 a place must measure, so the highlighted state is
     // measured on Clone the forks (N, 126 pixels) and on the all-forks line (A, 112 pixels). Resting, the keys share
     // the menu's place of keys on its glass; Show the forks rests in the menu on api alone.
     Shot {
+        page: Page::Repositories,
         name: "menu on clone forks",
         over: Over::Menu,
         set_up: |repos| {
@@ -928,6 +943,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "menu on all forks",
         over: Over::Menu,
         set_up: |repos| {
@@ -937,6 +953,7 @@ const SHOTS: [Shot; 82] = [
     },
     // The menu on api alone, whose forks the demo holds: "Update the forks", resting.
     Shot {
+        page: Page::Repositories,
         name: "menu on api",
         over: Over::Menu,
         set_up: |repos| {
@@ -946,6 +963,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "menu on remove",
         over: Over::Menu,
         set_up: |repos| {
@@ -953,8 +971,9 @@ const SHOTS: [Shot; 82] = [
             repos.highlight_menu(MenuItem::Remove);
         },
     },
-    Shot { name: "migrate", over: Over::Menu, set_up: |repos| demo::show(repos, "migrate").unwrap() },
+    Shot { page: Page::Repositories, name: "migrate", over: Over::Menu, set_up: |repos| demo::show(repos, "migrate").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "migrate on push",
         over: Over::Menu,
         set_up: |repos| {
@@ -962,10 +981,11 @@ const SHOTS: [Shot; 82] = [
             repos.highlight_migrate(MigrateItem::Service);
         },
     },
-    Shot { name: "folder field", over: Over::Folder(FolderShot::Lit), set_up: |_| {} },
-    Shot { name: "folder field hovered", over: Over::Folder(FolderShot::Hovered), set_up: |_| {} },
-    Shot { name: "folder field empty", over: Over::Folder(FolderShot::Empty), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "folder field", over: Over::Folder(FolderShot::Lit), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "folder field hovered", over: Over::Folder(FolderShot::Hovered), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "folder field empty", over: Over::Folder(FolderShot::Empty), set_up: |_| {} },
     Shot {
+        page: Page::Repositories,
         name: "add",
         over: Over::Dialog,
         set_up: |repos| {
@@ -974,6 +994,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         // Searched for "p": api (installed, resting), artcraft (highlighted), artcraft-plugins (hovered), so all are
         // in view in the smallest window too. An ordinary row under the hover's fill.
         name: "add hovered",
@@ -981,12 +1002,14 @@ const SHOTS: [Shot; 82] = [
         set_up: set_up_pointing,
     },
     Shot {
+        page: Page::Repositories,
         // The same, the pointer resting on the installed api: it draws no hover, and its words are measured there.
         name: "add pointer on installed",
         over: Over::Hovering(0),
         set_up: set_up_pointing,
     },
     Shot {
+        page: Page::Repositories,
         name: "add searched and refused",
         over: Over::Entered,
         set_up: |repos| {
@@ -997,6 +1020,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "add failed",
         over: Over::Dialog,
         set_up: |repos| {
@@ -1006,6 +1030,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "empty",
         over: Over::Nothing,
         set_up: |repos| {
@@ -1013,9 +1038,10 @@ const SHOTS: [Shot; 82] = [
             repos.marked.clear();
         },
     },
-    Shot { name: "top row", over: Over::TopRow, set_up: |_| {} },
-    Shot { name: "import", over: Over::Dialog, set_up: |repos| demo::show(repos, "import").unwrap() },
+    Shot { page: Page::Repositories, name: "top row", over: Over::TopRow, set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "import", over: Over::Dialog, set_up: |repos| demo::show(repos, "import").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "import refused",
         over: Over::Entered,
         set_up: |repos| {
@@ -1025,6 +1051,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "import refused long",
         over: Over::Dialog,
         set_up: |repos| {
@@ -1034,19 +1061,20 @@ const SHOTS: [Shot; 82] = [
             set_up_file_refused(repos);
         },
     },
-    Shot { name: "add repository hovered", over: Over::MainHovered, set_up: |_| {} },
-    Shot { name: "update all forks hovered", over: Over::TopHovered(UPDATE_ALL_FORKS), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "add repository hovered", over: Over::MainHovered, set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "update all forks hovered", over: Over::TopHovered(UPDATE_ALL_FORKS), set_up: |_| {} },
     // The capsule's two others under the pointer, now that it has three items.
-    Shot { name: "import hovered", over: Over::TopHovered("Import"), set_up: |_| {} },
-    Shot { name: "update all hovered", over: Over::TopHovered("Update all"), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "import hovered", over: Over::TopHovered("Import"), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "update all hovered", over: Over::TopHovered("Update all"), set_up: |_| {} },
     // Pressed, the primary button held down: the main button, a capsule's action, a menu's line and a dialog's
     // button on their pressed fills, each held to the bars its hovered words are held to. A segment pressed has no
     // shot: its quiet count missed its bar of 6.0 at the least pressed strength (forest, light, 960 wide, through
     // the shader: 6.00 rounded, under 6.0), so it is left out (Task 2's report).
-    Shot { name: "add repository pressed", over: Over::TopPressed("Add repository"), set_up: |_| {} },
-    Shot { name: "import pressed", over: Over::TopPressed("Import"), set_up: |_| {} },
-    Shot { name: "menu pressed", over: Over::MenuPressed, set_up: |repos| demo::show(repos, "menu").unwrap() },
+    Shot { page: Page::Repositories, name: "add repository pressed", over: Over::TopPressed("Add repository"), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "import pressed", over: Over::TopPressed("Import"), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "menu pressed", over: Over::MenuPressed, set_up: |repos| demo::show(repos, "menu").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "remove cancel pressed",
         over: Over::DialogPressed("Cancel"),
         set_up: |repos| {
@@ -1056,10 +1084,11 @@ const SHOTS: [Shot; 82] = [
             repos.begin_remove();
         },
     },
-    Shot { name: "move", over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
+    Shot { page: Page::Repositories, name: "move", over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
     // The same, with api's forks folder unable to follow (its note under the rows: see `MOVE_FORKS_STAY`).
-    Shot { name: MOVE_FORKS_STAY, over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
+    Shot { page: Page::Repositories, name: MOVE_FORKS_STAY, over: Over::Dialog, set_up: |repos| demo::show(repos, "move").unwrap() },
     Shot {
+        page: Page::Repositories,
         // api and web are in the folder already; notes moves there.
         name: "move there already",
         over: Over::Dialog,
@@ -1070,6 +1099,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         // Into api itself: api cannot move there, web can.
         name: "move cannot",
         over: Over::Dialog,
@@ -1079,6 +1109,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         // A folder that is no full path: the targets quiet, the main button off.
         name: "move without a folder",
         over: Over::Dialog,
@@ -1088,6 +1119,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "move refused",
         over: Over::Dialog,
         set_up: |repos| {
@@ -1096,8 +1128,9 @@ const SHOTS: [Shot; 82] = [
             set_up_file_refused(repos);
         },
     },
-    Shot { name: "push", over: Over::Dialog, set_up: |repos| demo::show(repos, "push").unwrap() },
+    Shot { page: Page::Repositories, name: "push", over: Over::Dialog, set_up: |repos| demo::show(repos, "push").unwrap() },
     Shot {
+        page: Page::Repositories,
         name: "push without an address",
         over: Over::Dialog,
         set_up: |repos| {
@@ -1106,6 +1139,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "push refused",
         over: Over::Entered,
         set_up: |repos| {
@@ -1115,19 +1149,30 @@ const SHOTS: [Shot; 82] = [
         },
     },
     // The Add dialog's folder field at the demo's clone folder, with the keyboard: the demo's two folders that match.
-    Shot { name: "add folder rows lit", over: Over::Rows(RowsShot::Lit), set_up: |repos| demo::show(repos, demo::ADD_FOLDER).unwrap() },
-    Shot { name: "add folder rows hovered", over: Over::Rows(RowsShot::Hovered), set_up: |repos| demo::show(repos, demo::ADD_FOLDER).unwrap() },
+    Shot {
+        page: Page::Repositories,
+        name: "add folder rows lit",
+        over: Over::Rows(RowsShot::Lit),
+        set_up: |repos| demo::show(repos, demo::ADD_FOLDER).unwrap(),
+    },
+    Shot {
+        page: Page::Repositories,
+        name: "add folder rows hovered",
+        over: Over::Rows(RowsShot::Hovered),
+        set_up: |repos| demo::show(repos, demo::ADD_FOLDER).unwrap(),
+    },
     // The Import dialog's field (it has the keyboard as it opens) in the demo's made-up folder: its four folders.
-    Shot { name: "import folder rows lit", over: Over::Rows(RowsShot::Lit), set_up: set_up_import_rows },
-    Shot { name: "import folder rows hovered", over: Over::Rows(RowsShot::Hovered), set_up: set_up_import_rows },
+    Shot { page: Page::Repositories, name: "import folder rows lit", over: Over::Rows(RowsShot::Lit), set_up: set_up_import_rows },
+    Shot { page: Page::Repositories, name: "import folder rows hovered", over: Over::Rows(RowsShot::Hovered), set_up: set_up_import_rows },
     // The forks of api as `--show forks` opens them: bob (with changes) highlighted, every kind of cell resting.
-    Shot { name: "forks", over: Over::Forks(Pointing::Nowhere), set_up: set_up_forks },
+    Shot { page: Page::Repositories, name: "forks", over: Over::Forks(Pointing::Nowhere), set_up: set_up_forks },
     // A fork without changes under the pointer.
-    Shot { name: "forks hovered", over: Over::Forks(Pointing::Row("a-petrov")), set_up: set_up_forks },
+    Shot { page: Page::Repositories, name: "forks hovered", over: Over::Forks(Pointing::Row("a-petrov")), set_up: set_up_forks },
     // The gone fork highlighted (followed into view), a fork with changes under the pointer. Filtered by "n" (mkoenig,
     // lin-wei, northwind-it, hanna-l, old-contrib), so that under the toolbar in the smallest window every row is in
     // view with it: forks with changes resting (a broken bar among them) and under the pointer.
     Shot {
+        page: Page::Repositories,
         name: "forks gone highlighted",
         over: Over::Forks(Pointing::Row("lin-wei")),
         set_up: |repos| {
@@ -1138,6 +1183,7 @@ const SHOTS: [Shot; 82] = [
     },
     // By name (the arrow in the Fork column's head): a fork without changes highlighted, the gone one under the pointer.
     Shot {
+        page: Page::Repositories,
         name: "forks by name",
         over: Over::Forks(Pointing::Row("old-contrib")),
         set_up: |repos| {
@@ -1146,17 +1192,28 @@ const SHOTS: [Shot; 82] = [
             repos.pick_fork("hanna-l");
         },
     },
-    Shot { name: "forks back hovered", over: Over::Forks(Pointing::Back), set_up: set_up_forks },
+    Shot { page: Page::Repositories, name: "forks back hovered", over: Over::Forks(Pointing::Back), set_up: set_up_forks },
     // The top row and the toolbar resting, "All" chosen (with the counts of `set_up_forks_counted`).
-    Shot { name: "forks controls", over: Over::Forks(Pointing::Nowhere), set_up: set_up_forks_counted },
+    Shot { page: Page::Repositories, name: "forks controls", over: Over::Forks(Pointing::Nowhere), set_up: set_up_forks_counted },
     // The top row's actions and its main button under the pointer, in each way it fits.
-    Shot { name: "forks read again hovered", over: Over::Forks(Pointing::Control(FORKS_TOP[0])), set_up: set_up_forks_counted },
-    Shot { name: "forks open hovered", over: Over::Forks(Pointing::Control(FORKS_TOP[1])), set_up: set_up_forks_counted },
-    Shot { name: "forks fetch hovered", over: Over::Forks(Pointing::Control(FORKS_TOP[2])), set_up: set_up_forks_counted },
+    Shot {
+        page: Page::Repositories,
+        name: "forks read again hovered",
+        over: Over::Forks(Pointing::Control(FORKS_TOP[0])),
+        set_up: set_up_forks_counted,
+    },
+    Shot { page: Page::Repositories, name: "forks open hovered", over: Over::Forks(Pointing::Control(FORKS_TOP[1])), set_up: set_up_forks_counted },
+    Shot { page: Page::Repositories, name: "forks fetch hovered", over: Over::Forks(Pointing::Control(FORKS_TOP[2])), set_up: set_up_forks_counted },
     // The toolbar: "With changes" under the pointer beside the chosen "All"; then "With changes" chosen, "All" under
     // the pointer; the sort under the pointer; the filter with text.
-    Shot { name: "forks with changes hovered", over: Over::Forks(Pointing::Control("With changes")), set_up: set_up_forks_counted },
     Shot {
+        page: Page::Repositories,
+        name: "forks with changes hovered",
+        over: Over::Forks(Pointing::Control("With changes")),
+        set_up: set_up_forks_counted,
+    },
+    Shot {
+        page: Page::Repositories,
         name: "forks with changes",
         over: Over::Forks(Pointing::Control("All")),
         set_up: |repos| {
@@ -1164,8 +1221,14 @@ const SHOTS: [Shot; 82] = [
             repos.set_fork_changed_only(true);
         },
     },
-    Shot { name: "forks sort hovered", over: Over::Forks(Pointing::Control("Most changes first")), set_up: set_up_forks_counted },
     Shot {
+        page: Page::Repositories,
+        name: "forks sort hovered",
+        over: Over::Forks(Pointing::Control("Most changes first")),
+        set_up: set_up_forks_counted,
+    },
+    Shot {
+        page: Page::Repositories,
         name: "forks filtered",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1174,10 +1237,16 @@ const SHOTS: [Shot; 82] = [
         },
     },
     // A row's buttons under the pointer: on a resting row, and on the highlighted one.
-    Shot { name: "forks row button hovered", over: Over::Forks(Pointing::RowButton("a-petrov", 1)), set_up: set_up_forks },
-    Shot { name: "forks highlighted row button hovered", over: Over::Forks(Pointing::RowButton("bob", 0)), set_up: set_up_forks },
+    Shot { page: Page::Repositories, name: "forks row button hovered", over: Over::Forks(Pointing::RowButton("a-petrov", 1)), set_up: set_up_forks },
+    Shot {
+        page: Page::Repositories,
+        name: "forks highlighted row button hovered",
+        over: Over::Forks(Pointing::RowButton("bob", 0)),
+        set_up: set_up_forks,
+    },
     // The status bar: what the core said (the demo's refusal), and an error of a read while the rows show.
     Shot {
+        page: Page::Repositories,
         name: "forks notice",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1186,6 +1255,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "forks read failed",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1195,18 +1265,29 @@ const SHOTS: [Shot; 82] = [
     },
     // The row's menu on the ticked api (for api and web) opened by a right click on a row, in the smallest window the
     // app allows: near the table's middle, and near its bottom right corner, where it opens above and to the left.
-    Shot { name: "menu at a point", over: Over::MenuAt(MenuPoint::OnRow), set_up: |repos| demo::show(repos, "menu").unwrap() },
-    Shot { name: "menu at a point flipped", over: Over::MenuAt(MenuPoint::Corner), set_up: |repos| demo::show(repos, "menu").unwrap() },
+    Shot {
+        page: Page::Repositories,
+        name: "menu at a point",
+        over: Over::MenuAt(MenuPoint::OnRow),
+        set_up: |repos| demo::show(repos, "menu").unwrap(),
+    },
+    Shot {
+        page: Page::Repositories,
+        name: "menu at a point flipped",
+        over: Over::MenuAt(MenuPoint::Corner),
+        set_up: |repos| demo::show(repos, "menu").unwrap(),
+    },
     // The menu of a fork, opened by a right click on its row: as it opens, and with its second line under the pointer.
-    Shot { name: "fork menu", over: Over::ForkMenu(ForkMenuShot::Resting), set_up: set_up_fork_menu },
-    Shot { name: "fork menu hovered", over: Over::ForkMenu(ForkMenuShot::Hovered), set_up: set_up_fork_menu },
+    Shot { page: Page::Repositories, name: "fork menu", over: Over::ForkMenu(ForkMenuShot::Resting), set_up: set_up_fork_menu },
+    Shot { page: Page::Repositories, name: "fork menu hovered", over: Over::ForkMenu(ForkMenuShot::Hovered), set_up: set_up_fork_menu },
     // The progress dialog of an update of api, web and DevAssist as the demo plays it (`demo_play`): web failed while
     // DevAssist runs. The run ended with that failure and the run cancelled have no shot: each missed its bar (dark,
     // dusk: the done task's full bar on the selection, 2.83 against 3.0; the cancelled task's danger words on the
     // selection, 3.19 against 4.5), so they are left out (Task 11's report).
-    Shot { name: PLAYED_SHOTS[0], over: Over::Dialog, set_up: play_until_a_task_failed },
+    Shot { page: Page::Repositories, name: PLAYED_SHOTS[0], over: Over::Dialog, set_up: play_until_a_task_failed },
     // The sort capsule in its other two words, the arrow on the head of the column sorted by.
     Shot {
+        page: Page::Repositories,
         name: "forks sort newest",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1215,6 +1296,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "forks sort by name",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1223,11 +1305,12 @@ const SHOTS: [Shot; 82] = [
         },
     },
     // The filter with the keyboard: its focus ring, and its hint while it is empty.
-    Shot { name: "forks filter focused", over: Over::Forks(Pointing::Typing), set_up: set_up_forks_counted },
+    Shot { page: Page::Repositories, name: "forks filter focused", over: Over::Forks(Pointing::Typing), set_up: set_up_forks_counted },
     // The status bar's sentence alone, its notes given way.
-    Shot { name: "forks status narrow", over: Over::Forks(Pointing::Narrow), set_up: set_up_forks },
+    Shot { page: Page::Repositories, name: "forks status narrow", over: Over::Forks(Pointing::Narrow), set_up: set_up_forks },
     // The panel's sentence for a filter nothing matches.
     Shot {
+        page: Page::Repositories,
         name: "forks no match",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1237,6 +1320,7 @@ const SHOTS: [Shot; 82] = [
     },
     // The panel's sentence instead of the rows: nothing in the folder, the folder being read, and an error.
     Shot {
+        page: Page::Repositories,
         name: "forks empty",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1245,6 +1329,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "forks loading",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1255,6 +1340,7 @@ const SHOTS: [Shot; 82] = [
         },
     },
     Shot {
+        page: Page::Repositories,
         name: "forks error",
         over: Over::Forks(Pointing::Nowhere),
         set_up: |repos| {
@@ -1860,10 +1946,10 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
                 planned.as_ref().map_or_else(Vec::new, dialogs::Plan::wants)
             };
             let overlay_glass = overlay_drawn(&wanted, &mut glass, stage, shot.name);
-            let (layout, plan, forks_plan, wants) = screen_plans(ui.painter(), size, &session);
+            let (layout, plan, forks_plan, wants) = screen_plans(ui.painter(), size, &session, shot.page);
             draw_shell(ui, shot, &layout, &session, forks_plan.as_ref(), mode);
             let keys = !overlay::is_open(&ctx);
-            if !forks.show(ui, shot, &layout, forks_plan.as_ref(), &sheet, mode, keys) {
+            if !draw_page(ui, shot.page, &layout, &sheet, mode, keys) && !forks.show(ui, shot, &layout, forks_plan.as_ref(), &sheet, mode, keys) {
                 repos_screen::show(ui, &layout, plan.as_ref(), &mut session, Some(&sheet), mode, &mut screen, keys);
             }
             if let Over::Folder(_) = shot.over {
@@ -1930,17 +2016,19 @@ fn overlay_lands(shot: &Shot, ctx: &Context, glass: usize, session: &Session) {
     }
 }
 
-/// What the screen of `session` places in a window of `size`, measured with `painter`'s faces, as the window's pages
-/// place it: the layout (with the toolbar while the forks show, or while there are repositories), the Repositories
-/// screen's controls or the forks' plan, and the glass panes to bake.
+/// What the screen of `session` on `page` places in a window of `size`, measured with `painter`'s faces, as the
+/// window's pages place it: the layout (on Repositories with the toolbar while the forks show, or while there are
+/// repositories), the Repositories screen's controls or the forks' plan, and the glass panes to bake.
 fn screen_plans(
     painter: &egui::Painter,
     size: egui::Vec2,
     session: &Session,
+    page: Page,
 ) -> (shell::Layout, Option<repos_screen::Plan>, Option<forks_screen::Plan>, shell::Wants) {
-    let view = session.repos().and_then(|repos| repos.forks.as_ref());
-    let layout = shell::layout(size, true, view.is_some() || repos_screen::has_toolbar(session));
-    let plan = repos_screen::plan(painter, &layout, session);
+    let on_repositories = page == Page::Repositories;
+    let view = session.repos().and_then(|repos| repos.forks.as_ref()).filter(|_| on_repositories);
+    let layout = shell::layout(size, true, view.is_some() || (on_repositories && repos_screen::has_toolbar(session)));
+    let plan = if on_repositories { repos_screen::plan(painter, &layout, session) } else { None };
     let forks_plan = view.map(|view| forks_screen::plan(view, &layout, painter));
     let mut wants = shell::wants(&layout);
     if let Some(plan) = &plan {
@@ -1952,16 +2040,35 @@ fn screen_plans(
     (layout, plan, forks_plan, wants)
 }
 
-/// Draws the shell in `layout` under a shot of the screen (`shot`, of `session` in `mode`), as the window does: its
-/// status bar and title the forks' while they show (`forks`, the title as their plan shows it), else the Repositories
-/// screen's.
+/// Draws the shell in `layout` under a shot of the screen (`shot`, of `session` in `mode`, on its page), as the window
+/// does: its status bar and title the forks' while they show (`forks`, the title as their plan shows it), else the
+/// Repositories screen's; the queue's badge counting what waits.
 fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &Session, forks: Option<&forks_screen::Plan>, mode: Mode) {
     if !shot.over.is_screen() && shot.name != WHOLE_MENU {
         return;
     }
-    let status = session.repos().and_then(forks_screen::status).or_else(|| repos_screen::status(session));
-    let shown = ShellShown { mode, waiting: 0, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
-    shell::draw(ui, layout, &mut true, &mut Page::Repositories, shown);
+    let status = forks.and(session.repos()).and_then(forks_screen::status).or_else(|| repos_screen::status(session));
+    let waiting = session.repos().map_or(0, Repos::waiting_count);
+    let shown = ShellShown { mode, waiting, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
+    let mut page = shot.page;
+    shell::draw(ui, layout, &mut true, &mut page, shown);
+}
+
+/// Draws the screen of `page` in `layout` on `sheet` as the window does, taking no press, unless it is Repositories,
+/// whose screens the shot draws itself; whether it was drawn.
+fn draw_page(ui: &mut egui::Ui, page: Page, layout: &shell::Layout, sheet: &Sheet, mode: Mode, keys: bool) -> bool {
+    let asked = match page {
+        Page::Home => crate::home_screen::show(ui, layout, &crate::home_screen::plan(layout), Some(sheet), false, keys),
+        Page::Queue => crate::queue_screen::show(ui, layout, &crate::queue_screen::plan(layout), Some(sheet), false, keys),
+        Page::LastUpdate => crate::last_screen::show(ui, layout, &crate::last_screen::plan(layout), Some(sheet), false, keys),
+        Page::Docker => {
+            shell::placeholder(ui, layout.panel, Some(sheet), theme::palette(mode));
+            Vec::new()
+        }
+        Page::Repositories => return false,
+    };
+    assert_eq!(asked, [], "a press on {page:?}");
+    true
 }
 
 /// The forks screen in a shot's frames: what it keeps, its rows as it placed them in the last frame (whole, each with
@@ -2809,7 +2916,7 @@ const WHOLE_MENU: &str = "menu in the whole window";
 #[ignore = "draws pictures for a person to look at"]
 fn pictures_of_the_menu_in_the_smallest_window() {
     let Ok(folder) = std::env::var("DEVASSIST_PICTURES") else { return };
-    let shot = Shot { name: WHOLE_MENU, over: Over::Menu, set_up: |repos| demo::show(repos, "menu").unwrap() };
+    let shot = Shot { page: Page::Repositories, name: WHOLE_MENU, over: Over::Menu, set_up: |repos| demo::show(repos, "menu").unwrap() };
     for mode in [Mode::Light, Mode::Dark] {
         let scene = Scene { size: MIN_WINDOW, pixels_per_point: 1.0, mode, backdrop: BACKDROPS[0].to_owned(), blur: true };
         let stage = Stage::new(scene, Rendering::Frosted);
@@ -2830,7 +2937,7 @@ fn pictures_of_the_menu_in_the_smallest_window() {
 #[ignore = "draws pictures for a person to look at"]
 fn pictures_of_the_top_row_where_it_gives_way() {
     let Ok(folder) = std::env::var("DEVASSIST_PICTURES") else { return };
-    let shot = Shot { name: "top row", over: Over::TopRow, set_up: |_| {} };
+    let shot = Shot { page: Page::Repositories, name: "top row", over: Over::TopRow, set_up: |_| {} };
     for size in [MIN_WINDOW].into_iter().chain(TOP_ROW_SIZES) {
         for mode in [Mode::Light, Mode::Dark] {
             let scene = Scene { size, pixels_per_point: 1.0, mode, backdrop: BACKDROPS[0].to_owned(), blur: true };

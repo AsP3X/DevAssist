@@ -1,11 +1,12 @@
 //! How a page swaps with the next one in its place, as a pair a person sees: the Repositories table and a
-//! repository's forks. The old page's last picture is kept as a ghost that takes no input (paint only, like an
+//! repository's forks, and the pages the sidebar chooses. The old page's last picture is kept as a ghost that takes no input (paint only, like an
 //! overlay's [`crate::overlay::Ghost`], and repainted with the same helpers); over [`MOTION_PAGE`] it slides
 //! [`PAGE_SLIDE`] away (eased out: it moves at once) and fades out linearly over its first [`PAGE_OUT_SHARE`], cut to
 //! the page's area, while the new page slides in by as much from the other side (eased out) and fades in linearly from
 //! [`PAGE_IN_FROM`] to [`PAGE_IN_UNTIL`] of the time. Each is seen sliding most of its way, and the two are never both
 //! more than half there, so the pair reads as one page leaving and the next coming, not as two pages blurred into one.
-//! Going deeper (the table to the forks) moves leftward; going back moves rightward. Only paint moves: the glass panes
+//! Going deeper (the table to the forks) moves leftward; going back moves rightward. A page chosen lower in the sidebar
+//! comes from below (the old one leaves upward), one higher from above. Only paint moves: the glass panes
 //! stay where they are and are baked as they are, and the new page's controls answer at their final places from its
 //! first frame.
 //!
@@ -31,15 +32,22 @@ pub enum Way {
     Deeper,
     /// Back (the forks to the table): the old page leaves to the right, the new comes from the left.
     Back,
+    /// Down the sidebar (a page lower in it): the old page leaves upward, the new comes from below.
+    Down,
+    /// Up the sidebar (a page higher in it): the old page leaves downward, the new comes from above.
+    Up,
 }
 
 impl Way {
-    /// How far from its place the page that comes starts: [`PAGE_SLIDE`] to the right going deeper, to the left back.
+    /// How far from its place the page that comes starts: [`PAGE_SLIDE`] to the right going deeper, to the left back,
+    /// below going down the sidebar, above going up.
     #[must_use]
     pub fn from(self) -> Vec2 {
         match self {
             Way::Deeper => vec2(PAGE_SLIDE, 0.0),
             Way::Back => vec2(-PAGE_SLIDE, 0.0),
+            Way::Down => vec2(0.0, PAGE_SLIDE),
+            Way::Up => vec2(0.0, -PAGE_SLIDE),
         }
     }
 
@@ -227,9 +235,18 @@ mod tests {
     }
 
     #[test]
+    fn down_the_sidebar_the_new_page_comes_from_below_and_the_old_leaves_up_and_up_the_other_way() {
+        assert_eq!(Way::Down.from(), vec2(0.0, PAGE_SLIDE));
+        assert_eq!(Way::Down.away(), vec2(0.0, -PAGE_SLIDE));
+        assert_eq!(Way::Up.from(), vec2(0.0, -PAGE_SLIDE));
+        assert_eq!(Way::Up.away(), vec2(0.0, PAGE_SLIDE));
+        assert_eq!(start(Way::Up), Arrival { opacity: 0.0, offset: vec2(0.0, -PAGE_SLIDE) });
+    }
+
+    #[test]
     fn the_page_that_comes_slides_in_eased_out_over_the_whole_time_and_fades_in_linearly_inside_it_to_exactly_whole() {
         assert!((PAGE_IN_FROM - 0.15).abs() < f32::EPSILON && (PAGE_IN_UNTIL - 0.7).abs() < f32::EPSILON);
-        for way in [Way::Deeper, Way::Back] {
+        for way in [Way::Deeper, Way::Back, Way::Down, Way::Up] {
             let from = start(way);
             assert_eq!(coming(from, 0.0), from);
             // Unseen until it starts to fade in, though it slides from the start.
@@ -255,7 +272,7 @@ mod tests {
     fn the_page_that_goes_slides_away_eased_out_over_the_whole_time_and_fades_out_linearly_over_its_share() {
         assert!((PAGE_OUT_SHARE - 0.45).abs() < f32::EPSILON);
         let out = |t: f32| 1.0 - (1.0 - t).powi(3);
-        for way in [Way::Deeper, Way::Back] {
+        for way in [Way::Deeper, Way::Back, Way::Down, Way::Up] {
             assert_eq!(leaving(Arrival::WHOLE, way.away(), 0.0), Arrival::WHOLE);
             // Half its fade's time: half faded, and already well on its way.
             let early = leaving(Arrival::WHOLE, way.away(), PAGE_OUT_SHARE / 2.0);
@@ -280,7 +297,7 @@ mod tests {
 
     #[test]
     fn each_page_is_seen_sliding_the_old_one_most_of_its_way_out_and_the_new_one_much_of_its_way_in() {
-        for way in [Way::Deeper, Way::Back] {
+        for way in [Way::Deeper, Way::Back, Way::Down, Way::Up] {
             let (mut left_at_gone, mut to_go_at_seen) = (None, None);
             for step in 0..=10_000u16 {
                 let t = f32::from(step) / 10_000.0;
@@ -302,7 +319,7 @@ mod tests {
 
     #[test]
     fn at_no_time_of_a_swap_are_both_pages_more_than_half_there() {
-        for way in [Way::Deeper, Way::Back] {
+        for way in [Way::Deeper, Way::Back, Way::Down, Way::Up] {
             for step in 0..=1000u16 {
                 let t = f32::from(step) / 1000.0;
                 let (comes, goes) = (coming(start(way), t), leaving(Arrival::WHOLE, way.away(), t));
