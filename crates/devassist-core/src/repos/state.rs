@@ -860,6 +860,10 @@ pub struct Repos {
     status_stamp: u64,
     pub busy: bool,
     pub fetching: bool,
+    /// What the status line said when the work now `busy` began: the
+    /// title of its row in `running` when it has no job (a deletion from
+    /// disk, the automatic pull).
+    work_label: String,
     pub tick: u64,
     pub should_quit: bool,
     /// Look for a newer version at startup: the setting, kept to be saved.
@@ -1180,6 +1184,7 @@ impl Repos {
             status_stamp: 0,
             busy: false,
             fetching: false,
+            work_label: String::new(),
             tick: 0,
             should_quit: false,
             update_check: settings.update_check,
@@ -1280,13 +1285,16 @@ impl Repos {
     /// "Checking your clones…" while the first check runs. Until a fetch
     /// has reached a remote nothing is said to be up to date: "You have 12
     /// clones", "You have 1 clone" (what is known to be behind is said).
+    /// Part of `home_words`, which the window calls; kept as the plan's
+    /// named interface and for the tests.
     pub fn home_headline(&self) -> String {
         self.headline_for(self.behind_count())
     }
 
     /// The state on Home's Repositories card, and whether anything is
     /// behind (it is then said in the warning colour): "12 clones, 2
-    /// behind", else "12 clones", "1 clone" or "No clones yet".
+    /// behind", else "12 clones", "1 clone" or "No clones yet". Part of
+    /// `home_words`, as `home_headline` is.
     pub fn home_state(&self) -> (String, bool) {
         self.state_for(self.behind_count())
     }
@@ -1385,16 +1393,36 @@ impl Repos {
     }
 
     /// What runs and what waits, as Home and the Queue list it: first the
-    /// run that runs now, when one does, then every waiting task in the
+    /// run that runs now, when one does, or else the work the core does
+    /// without a job (`RunState::Working`: the fetch at start, a refresh,
+    /// a deletion from disk, the automatic pull), titled with what the
+    /// status line said when it began; then every waiting task in the
     /// order it starts, a held session's waiting wishes too, each titled
     /// by its label with its first letter in upper case ("Update api").
+    /// The whole of `running_at`, which the window calls; kept as the
+    /// list's named interface and for the tests.
     pub fn running(&self) -> Vec<Running> {
         self.running_at(0..self.running_len())
     }
 
     /// How many rows `running` has, without building them.
     pub fn running_len(&self) -> usize {
-        usize::from(self.run_shown().is_some()) + self.waiting_count()
+        usize::from(self.run_shown().is_some() || self.works_without_job()) + self.waiting_count()
+    }
+
+    /// The core works and no job runs: what runs is shown by no dialog.
+    fn works_without_job(&self) -> bool {
+        (self.busy || self.fetching) && self.run_shown().is_none()
+    }
+
+    /// The title of the work without a job (`works_without_job`): what the
+    /// status line said when it began.
+    fn work_title(&self) -> String {
+        if self.busy {
+            self.work_label.clone()
+        } else {
+            checking_words(self.installed.len())
+        }
     }
 
     /// The rows of `running` in `range` alone, the others not built: as
@@ -1404,15 +1432,23 @@ impl Repos {
         let start = range.start.min(end);
         let mut rows = Vec::with_capacity(end - start);
         let run = self.run_shown();
-        if let Some(job) = run.filter(|_| start == 0 && end > 0) {
-            rows.push(Running {
-                title: job.title.clone(),
-                state: run_now(job),
-            });
+        let working = self.works_without_job();
+        if start == 0 && end > 0 {
+            if let Some(job) = run {
+                rows.push(Running {
+                    title: job.title.clone(),
+                    state: run_now(job),
+                });
+            } else if working {
+                rows.push(Running {
+                    title: self.work_title(),
+                    state: RunState::Working,
+                });
+            }
         }
         // The waiting rows wanted, counted from the first waiting one: the
         // live queue's, then the held ones.
-        let first = usize::from(run.is_some());
+        let first = usize::from(run.is_some() || working);
         let (from, to) = (start.max(first) - first, end.saturating_sub(first));
         let live = self.queue.len();
         let labels = self
@@ -4342,13 +4378,11 @@ impl Repos {
             return false;
         }
         process::clear_cancel();
-        self.busy = true;
-        self.watch_status = Some((self.status.clone(), self.status_error));
         let named = match work.as_slice() {
             [(folder, _)] => folder.clone(),
             many => count_label(many.len()),
         };
-        self.notice(format!("{WATCH_LABEL} {named}…"), false);
+        self.watch_begins(named);
         let pull_requests = self.pull_requests;
         self.worker.spawn(move |tx| {
             let token = github::token();
@@ -4371,6 +4405,16 @@ impl Repos {
             let _ = tx.send(Msg::Watched { updated, failed });
         });
         true
+    }
+
+    /// An automatic pull of `named` (a folder, or how many) begins: the
+    /// core is busy without a job, and the status line says so in the
+    /// words its row in `running` has.
+    fn watch_begins(&mut self, named: String) {
+        self.busy = true;
+        self.watch_status = Some((self.status.clone(), self.status_error));
+        self.work_label = format!("{WATCH_LABEL} {named}…");
+        self.notice(self.work_label.clone(), false);
     }
 
     /// An automatic pull is done: say what came in, and read the rows
@@ -4985,12 +5029,17 @@ impl Repos {
         // player, the cancel is its to act on (`take_held_cancel`): the
         // dialog says it is cancelling and what waited is dropped, as a
         // live cancel drops the queue; nothing is said.
-        if self.held_running() {
+        // Held wishes that wait with no run are handled the same way: there
+        // is only nothing to stop.
+        let running = self.held_running();
+        if running || (self.work_held && !self.held_queue.is_empty()) {
             if self.player_listens {
-                self.held_cancel = true;
                 self.held_queue.clear();
-                if let Some(job) = self.job.as_mut() {
-                    job.cancelling = true;
+                if running {
+                    self.held_cancel = true;
+                    if let Some(job) = self.job.as_mut() {
+                        job.cancelling = true;
+                    }
                 }
             } else {
                 self.held();
@@ -5092,6 +5141,7 @@ impl Repos {
     {
         process::clear_cancel();
         self.busy = true;
+        self.work_label.clone_from(&label);
         self.job_whole = false;
         self.job_close_at = None;
         self.fork_watch = None;
@@ -5278,7 +5328,7 @@ impl Repos {
         if !keep_status {
             self.notice(
                 if fetch {
-                    format!("Checking {} repositories…", self.installed.len())
+                    checking_words(self.installed.len())
                 } else {
                     format!("Reading {} repositories…", self.installed.len())
                 },
@@ -5305,10 +5355,7 @@ impl Repos {
     fn fetch_in_place(&mut self) {
         self.generation += 1;
         self.fetching = true;
-        self.notice(
-            format!("Checking {} repositories…", self.installed.len()),
-            false,
-        );
+        self.notice(checking_words(self.installed.len()), false);
         self.spawn_status(self.generation, true);
     }
 
@@ -5897,6 +5944,11 @@ pub enum RunState {
         count: String,
         cancelling: bool,
     },
+    /// Work the core does without a job, and so without a progress
+    /// dialog: the fetch at start, a refresh, a deletion from disk, the
+    /// automatic pull. Its title is what the status line said when it
+    /// began; nothing counts how far it is.
+    Working,
     /// A task that starts after the ones above it.
     Waiting,
 }
@@ -5963,6 +6015,13 @@ fn first_upper(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// What the status line says while `count` repositories are fetched: the
+/// fetch at start and a refresh. Also the title of that work's row in
+/// `Repos::running`.
+fn checking_words(count: usize) -> String {
+    format!("Checking {count} repositories…")
 }
 
 /// A number of clones: "1 clone", "12 clones".
@@ -6502,6 +6561,15 @@ pub mod testing {
     pub fn fork_job(repos: &mut Repos, repo: &str, lines: &[(&str, bool)]) {
         repos.hold_work();
         repos.hold_fork_job(repo, lines);
+    }
+
+    /// Makes `repos` busy with work that has no job, begun with the words
+    /// `label` (as a deletion from disk is), without a worker: nothing
+    /// runs, and only a test ends it. For the window's tests of the row
+    /// that work has in `Repos::running`.
+    pub fn works_without_a_job(repos: &mut Repos, label: &str) {
+        repos.busy = true;
+        label.clone_into(&mut repos.work_label);
     }
 
     /// Gives `repos` `job` as a run that starts now in its progress dialog,
@@ -12343,6 +12411,132 @@ mod tests {
         assert_eq!((*fraction, count.as_str()), (0.0, "0 of 1"));
     }
 
+    /// `app`'s rows of what runs and waits, each as its title and whether
+    /// it is work without a job.
+    fn working_rows(app: &Repos) -> Vec<(String, bool)> {
+        app.running()
+            .into_iter()
+            .map(|row| (row.title, row.state == RunState::Working))
+            .collect()
+    }
+
+    #[test]
+    fn a_fetch_without_a_job_is_listed_first_in_the_words_it_began_with() {
+        // The fetch at start and a refresh: the core fetches, no job runs.
+        let mut app = grouped_app();
+        app.fetching = true;
+        assert_eq!(app.running_len(), 1);
+        assert_eq!(
+            working_rows(&app),
+            vec![(checking_words(app.installed.len()), true)]
+        );
+        assert_eq!(checking_words(4), "Checking 4 repositories…");
+        // What is queued behind it waits for it, under it.
+        app.submit(Queued::Update(vec!["notes".into()]));
+        assert_eq!(app.waiting_count(), 1);
+        assert_eq!(
+            working_rows(&app),
+            vec![
+                ("Checking 4 repositories…".to_string(), true),
+                ("Update notes".to_string(), false),
+            ]
+        );
+        assert_eq!(app.running_at(1..2)[0].state, RunState::Waiting);
+        // The fetch over: what waited is first.
+        app.fetching = false;
+        assert_eq!(
+            working_rows(&app),
+            vec![("Update notes".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_deletion_from_disk_is_listed_in_the_words_it_began_with() {
+        let mut app = grouped_app();
+        // An update ran and ended; then a deletion, which has no job.
+        let mut job = Job::new("Updating api", vec!["api".into()], 0);
+        job.finish(Ok("Updated api.".into()), false);
+        app.job = Some(job);
+        app.start_job("Removing api…".into(), None, |_| Ok("Removed api.".into()));
+        assert_eq!(app.status, "Removing api…");
+        assert_eq!(app.running_len(), 1);
+        assert_eq!(
+            working_rows(&app),
+            vec![("Removing api…".to_string(), true)]
+        );
+        // A run with a job is its own row, not this one.
+        app.start_job(
+            "Updating web…".into(),
+            Some(Job::new("Updating web", vec!["web".into()], 0)),
+            |_| Ok("Done.".into()),
+        );
+        assert_eq!(
+            working_rows(&app),
+            vec![("Updating web".to_string(), false)]
+        );
+        assert!(matches!(app.running()[0].state, RunState::Now { .. }));
+    }
+
+    #[test]
+    fn the_automatic_pull_is_listed_in_the_words_it_began_with() {
+        // No rows: its end reads none again.
+        let mut app = Repos::empty(test_settings());
+        app.watch_begins("api".into());
+        assert_eq!(app.status, format!("{WATCH_LABEL} api…"));
+        assert_eq!(
+            working_rows(&app),
+            vec![(format!("{WATCH_LABEL} api…"), true)]
+        );
+        app.queue.push_back(Queued::Refresh);
+        assert_eq!(
+            working_rows(&app),
+            vec![
+                ("Auto-pull: checking api…".to_string(), true),
+                ("Refresh".to_string(), false),
+            ]
+        );
+        // Over, it leaves the list.
+        app.on_watched(Vec::new(), Vec::new());
+        assert_eq!(working_rows(&app), vec![("Refresh".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_held_core_does_no_work_without_a_job() {
+        let mut app = played_app();
+        app.held_player(true);
+        app.update_chosen();
+        app.refresh();
+        app.hold_job(Job::new("Updating api", vec!["api".into()], 0));
+        app.hold_waiting(HeldWish::ForksOf("api".into()));
+        assert!(!app.busy && !app.fetching);
+        assert!(
+            !app.running()
+                .iter()
+                .any(|row| row.state == RunState::Working),
+            "{:?}",
+            app.running()
+        );
+    }
+
+    #[test]
+    fn cancel_all_on_a_held_core_with_wishes_and_no_run_is_not_silent() {
+        // Without a player: the held notice, as for every held action, and
+        // nothing dropped.
+        let mut app = played_app();
+        app.hold_waiting(HeldWish::ForksOf("api".into()));
+        app.cancel_work();
+        assert_eq!(app.status, HELD);
+        assert_eq!(app.waiting_count(), 1);
+        // With one: what waits is dropped, as a live cancel drops the queue.
+        let mut app = played_app();
+        app.held_player(true);
+        app.hold_waiting(HeldWish::ForksOf("api".into()));
+        app.cancel_work();
+        assert_eq!(app.status, "before");
+        assert_eq!(app.waiting_count(), 0);
+        assert!(!app.take_held_cancel(), "no run to cancel");
+    }
+
     #[test]
     fn a_held_core_lists_its_waiting_wishes_too() {
         let mut app = played_app();
@@ -12467,7 +12661,12 @@ mod tests {
         });
         let mut idle = played_app();
         idle.queue.push_back(Queued::Refresh);
-        for app in [&app, &idle, &grouped_app()] {
+        let mut working = grouped_app();
+        working.fetching = true;
+        working.queue.push_back(Queued::Refresh);
+        working.queue.push_back(Queued::UpdateAll);
+        assert_eq!(working.running_len(), 3);
+        for app in [&app, &idle, &grouped_app(), &working] {
             let whole = app.running();
             assert_eq!(app.running_len(), whole.len());
             assert_eq!(app.running_at(0..app.running_len()), whole);
