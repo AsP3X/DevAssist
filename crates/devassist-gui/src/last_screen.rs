@@ -214,12 +214,13 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         ui.ctx().data_mut(|data| data.insert_temp(kept_id(), kept));
     }
     // The core is told how many lines the output shows first, so a scroll stops at the first line; the frame after shows
-    // the output as the core then holds it, so it is asked for (no input brings it). Only with the keys: under an open
-    // dialog, which holds its own view and drops the page's commands, the frame would be asked for again every frame
-    // (the drawing's own clamp keeps the page's box full there).
+    // the output as the core then holds it, so it is asked for (no input brings it). Never while a dialog is open: it
+    // holds its own view and the page's commands are dropped, so the frame would be asked for again every frame (the
+    // drawing's own clamp keeps the page's box full there). Once the core has closed the dialog it is asked for, also
+    // in the frame where the closing overlay still takes the keys.
     if view != job.view {
         asked.insert(0, Command::OutputView(view));
-        if keys {
+        if dialogs::which(repos).is_none() {
             ui.ctx().request_repaint();
         }
     }

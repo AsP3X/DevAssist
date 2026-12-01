@@ -338,7 +338,7 @@ pub(crate) fn draw_list(ui: &mut Ui, plan: &Plan, scroll: f32, lines: Range<usiz
             fetched.first()
         };
         match run_row.map(|row| &row.state) {
-            Some(RunState::Now { count, .. }) => widgets::width(&painter, count, &font(TEXT, FontFamily::Proportional)),
+            Some(RunState::Now { count, .. }) if !count.is_empty() => widgets::width(&painter, count, &font(TEXT, FontFamily::Proportional)),
             _ => 0.0,
         }
     } else {
@@ -487,7 +487,7 @@ pub(crate) fn draw_entry(ui: &Ui, painter: &Painter, row: Rect, (entry, run): (&
     let y = row.center().y;
     match &entry.state {
         RunState::Now { fraction, words, count, .. } => {
-            let count_width = widgets::width(painter, count, &regular);
+            let count_width = if count.is_empty() { 0.0 } else { widgets::width(painter, count, &regular) };
             let places = row_places(row, count_width);
             widgets::spinner(painter, ui.input(|input| input.time), places.icon, ICON, palette.on_glass);
             ui.ctx().request_repaint_after(SPINNER_FRAME);
@@ -499,7 +499,10 @@ pub(crate) fn draw_entry(ui: &Ui, painter: &Painter, row: Rect, (entry, run): (&
             }
             let said = widgets::ellipsis(words, &regular, places.words.width(), ui);
             painter.text(pos2(places.words.left(), y), Align2::LEFT_CENTER, said, regular.clone(), palette.on_glass);
-            painter.text(pos2(places.count.right(), y), Align2::RIGHT_CENTER, count, regular, palette.quiet);
+            // A run of several has no count (its words say which of how many): nothing is drawn, no room is kept.
+            if !count.is_empty() {
+                painter.text(pos2(places.count.right(), y), Align2::RIGHT_CENTER, count, regular, palette.quiet);
+            }
         }
         RunState::Working => {
             // No bar and no count: nothing says how far it is. Its title may use the whole row.

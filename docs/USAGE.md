@@ -671,8 +671,11 @@ buttons still go to their pages.
 
 Under the cards, **Running now** lists what runs and what waits:
 
-- the run that runs now, with its loader, its title, its bar, what it does and
-  its count ("133 of 266"); a click on it opens its progress dialog;
+- the run that runs now, with its loader, its title, its bar and what it does:
+  for an update of one repository, what Git does and how far ("Receiving
+  objects, 50%" and "133 of 266"); for a run of several, which of how many
+  runs and its name, as its progress dialog says it ("2 of 3  docs"). A click
+  on it opens its progress dialog;
 - or, when the program works without a dialog, that work: the fetch at start
   and a refresh ("Checking 12 repositories…"), a deletion from disk ("Removing
   api…") or the automatic pull ("Auto-pull: checking api…"). It has the loader

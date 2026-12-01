@@ -5935,9 +5935,10 @@ pub struct Running {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunState {
     /// The run that runs now: how far it is, from 0 to 1 (0 while a run
-    /// of one says no percentage), what it does (`Summary::words`), how
-    /// many of its tasks have ended, "1 of 3", and whether a cancel was
-    /// asked.
+    /// of one says no percentage), what it does (a run of several: its
+    /// whole summary, "2 of 3  docs"; a run of one: `Summary::words`), its
+    /// count (a run of one: its steps, "133 of 266"; empty for a run of
+    /// several, whose words count), and whether a cancel was asked.
     Now {
         fraction: f32,
         words: String,
@@ -5954,12 +5955,21 @@ pub enum RunState {
 }
 
 /// The row of `job`, which runs, in `Repos::running`. A run of several
-/// tasks counts the tasks that ended, "1 of 3", and says the job's
-/// summary, the running task's name. A run of one task that runs says
-/// that task's own steps when it counts them, "133 of 266" (else "0 of
-/// 1"), and what it does with its percentage when one is known,
+/// tasks says the job's summary as the progress dialog's line says it,
+/// which of how many runs and its name ("2 of 3  docs"), and has no count
+/// of its own (empty): one "of 3" is enough. A run of one task that runs
+/// says that task's own steps when it counts them, "133 of 266" (else "0
+/// of 1"), and what it does with its percentage when one is known,
 /// "Receiving objects, 50%" (while cancelling, only "■ Cancelling…").
 fn run_now(job: &Job) -> RunState {
+    if job.items.len() > 1 {
+        return RunState::Now {
+            fraction: job.fraction().unwrap_or(0.0) as f32,
+            words: job.summary().to_string(),
+            count: String::new(),
+            cancelling: job.cancelling,
+        };
+    }
     let summary = job.summary().words;
     let only = match job.items.as_slice() {
         [item] if item.state == ItemState::Running => Some(item),
@@ -12370,10 +12380,12 @@ mod tests {
             running[0],
             Running {
                 title: "Updating 3 repositories".into(),
+                // A run of several says which of how many runs once, in its words as the dialog's line says
+                // them; it has no count of its own.
                 state: RunState::Now {
                     fraction: 1.0 / 3.0,
-                    words: "docs".into(),
-                    count: "1 of 3".into(),
+                    words: "2 of 3  docs".into(),
+                    count: String::new(),
                     cancelling: false,
                 },
             }

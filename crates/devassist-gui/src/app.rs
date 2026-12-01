@@ -1987,12 +1987,16 @@ pub(crate) mod tests {
         for (name, _) in &lines[1..5] {
             assert_eq!(name.x, lines[0].0.x + theme::QUEUE_ITEM_INSET, "an item does not start under the run's title, in by the icon");
         }
-        // The run's row as Home draws it: its words and its count; the waiting rows say so.
+        // The run's row as Home draws it: its words, which say which of how many runs ("3 of 4  …"), and no count of
+        // its own, so "of 4" is said once; the waiting rows say so.
         let Some(devassist_core::repos::state::RunState::Now { words, count, .. }) = repos.running_at(0..1).pop().map(|row| row.state) else {
             panic!("no run")
         };
-        assert!(window.ink(&words).is_some() && window.ink(&count).is_some(), "{:?}", window.inks);
-        // (The run's words are its running task's name: the first text that says them is the run's row's.)
+        assert!(count.is_empty() && words.starts_with("3 of 4"), "{words:?} {count:?}");
+        assert!(window.ink(&words).is_some(), "{:?}", window.inks);
+        let of_four = window.inks.iter().filter(|(said, ..)| said.contains("of 4")).count();
+        assert_eq!(of_four, 1, "the run's row says its count twice: {:?}", window.inks);
+        // (The run's words: the first text that says them is the run's row's.)
         let run_words = window.inks.iter().find(|(said, ..)| *said == words).map(|(_, at, _)| *at).unwrap();
         let palette = theme::palette(Mode::Light);
         for (item, colour) in job.items.iter().zip([palette.on_glass, palette.danger, palette.on_glass, palette.quiet]) {
@@ -2005,6 +2009,15 @@ pub(crate) mod tests {
         // The whole page is one frosted sheet: one pane in the panel, the panel (the backdrop under it is the window's).
         let panel = window.layout().panel;
         assert_eq!(window.panes.iter().filter(|pane| panel.contains_rect(**pane)).collect::<Vec<_>>(), [&panel], "{:?}", window.panes);
+    }
+
+    #[test]
+    fn a_run_of_several_says_its_count_once_on_home() {
+        let window = home(demo::queue_run, Session::demo);
+        let row = home_plan(&window).rows[0];
+        let on_row: Vec<&str> = window.inks.iter().filter(|(_, at, _)| row.contains(*at)).map(|(said, ..)| said.as_str()).collect();
+        assert_eq!(on_row.iter().filter(|said| said.contains("of 4")).count(), 1, "{on_row:?}");
+        assert!(on_row.iter().any(|said| said.starts_with("3 of 4")), "{on_row:?}");
     }
 
     #[test]
@@ -2679,11 +2692,12 @@ pub(crate) mod tests {
         // Behind the scrim the page's taller box is full: the oldest lines it can show from, none empty.
         let page: Vec<String> = window.inks.iter().filter(|(said, ..)| said.starts_with("api line ")).map(|(said, ..)| said.clone()).collect();
         assert!(page.len() >= view, "the page behind the dialog shows {} of {view} lines", page.len());
-        // The dialog closes: the core takes the page's view.
+        // The dialog closes (motion off): in the next frame the core takes the page's view, and the frame that shows it
+        // is asked for then, though the overlay may still count as open in that frame.
         window.session.repos_mut().unwrap().hide_job();
         window.frame(0.01, Vec::new());
-        window.frame(0.01, Vec::new());
         assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().view, view);
+        assert!(window.repaint, "the page told the core its view as the dialog closed and asked for no frame");
     }
 
     #[test]
