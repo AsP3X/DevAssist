@@ -19,7 +19,7 @@ use crate::repos::gitprogress;
 use crate::sys::open;
 use crate::sys::paths;
 use crate::sys::process;
-use crate::task::job::{Job, JobEvent};
+use crate::task::job::{Item, ItemState, Job, JobEvent};
 use crate::task::worker::Worker;
 
 /// How long the Add search waits after the last key before asking GitHub.
@@ -939,6 +939,9 @@ pub struct Repos {
     /// When the last fetch of every repository ended well. None until
     /// one has; a held session is given it (`hold_fetched`).
     fetched_at: Option<Instant>,
+    /// Rows of the round of status checks under way whose fetch reached
+    /// their remote.
+    round_fetched: usize,
     worker: Worker<Msg>,
     /// The settings as this program last read or wrote them. A save writes
     /// only what changed since, so what another DevAssist changed in the
@@ -1212,6 +1215,7 @@ impl Repos {
             lookup_due: None,
             lookup_running: None,
             fetched_at: None,
+            round_fetched: 0,
             worker: Worker::default(),
             last_saved: None,
         };
@@ -1341,12 +1345,7 @@ impl Repos {
         if let Some(job) = self.job.as_ref().filter(|job| job.running()) {
             rows.push(Running {
                 title: job.title.clone(),
-                state: RunState::Now {
-                    fraction: job.fraction().unwrap_or(0.0) as f32,
-                    words: job.summary().words,
-                    count: format!("{} of {}", job.settled(), job.items.len()),
-                    cancelling: job.cancelling,
-                },
+                state: run_now(job),
             });
         }
         let waiting = self
@@ -5317,6 +5316,7 @@ impl Repos {
             .map(|repo| (repo.folder.clone(), repo.path.clone()))
             .collect();
         self.status_pending = repos.len();
+        self.round_fetched = 0;
         if repos.is_empty() {
             self.fetching = false;
             if !self.busy
@@ -5360,6 +5360,28 @@ impl Repos {
         }
     }
 
+    /// The last row of a round of status checks has landed, the round
+    /// `cancelled` or not: the fetch is over, and the status line says
+    /// how it went. A fetch that was not cancelled and reached the remote
+    /// of at least one row (`round_fetched`) is the last fetch
+    /// (`fetched_at`); any other round leaves the time as it was.
+    fn round_ended(&mut self, cancelled: bool) {
+        let fetched = std::mem::take(&mut self.fetching);
+        if cancelled {
+            if !self.busy {
+                self.notice("Cancelled.".to_string(), false);
+            }
+            return;
+        }
+        if fetched && self.round_fetched > 0 {
+            self.fetched_at = Some(Instant::now());
+        }
+        if !self.busy && (self.status.starts_with("Reading") || self.status.starts_with("Checking"))
+        {
+            self.notice(self.ready_message(), false);
+        }
+    }
+
     #[doc(hidden)]
     pub fn on_msg(&mut self, message: Msg) {
         match message {
@@ -5370,6 +5392,9 @@ impl Repos {
             } => {
                 if generation != self.generation {
                     return;
+                }
+                if check.fetched {
+                    self.round_fetched += 1;
                 }
                 if let Some(repo) = self.installed.iter_mut().find(|repo| repo.folder == folder) {
                     if let Some(pending) = check.pulls {
@@ -5393,23 +5418,11 @@ impl Repos {
                         self.fetch_in_place();
                         return;
                     }
-                    let fetched = std::mem::take(&mut self.fetching);
-                    if process::was_cancelled() {
+                    let cancelled = process::was_cancelled();
+                    if cancelled {
                         process::clear_cancel();
-                        if !self.busy {
-                            self.notice("Cancelled.".to_string(), false);
-                        }
-                        return;
                     }
-                    if fetched {
-                        self.fetched_at = Some(Instant::now());
-                    }
-                    if !self.busy
-                        && (self.status.starts_with("Reading")
-                            || self.status.starts_with("Checking"))
-                    {
-                        self.notice(self.ready_message(), false);
-                    }
+                    self.round_ended(cancelled);
                 }
             }
             Msg::Github {
@@ -5775,6 +5788,7 @@ pub struct Running {
     /// The run's title, "Updating customer-portal-i18n", or what a
     /// waiting task will do, "Update api".
     pub title: String,
+    /// Whether it runs now, and how far, or waits.
     pub state: RunState,
 }
 
@@ -5793,6 +5807,37 @@ pub enum RunState {
     },
     /// A task that starts after the ones above it.
     Waiting,
+}
+
+/// The row of `job`, which runs, in `Repos::running`. A run of several
+/// tasks counts the tasks that ended, "1 of 3", and says the job's
+/// summary, the running task's name. A run of one task that runs says
+/// that task's own steps when it counts them, "133 of 266" (else "0 of
+/// 1"), and what it does with its percentage when one is known,
+/// "Receiving objects, 50%" (while cancelling, only "■ Cancelling…").
+fn run_now(job: &Job) -> RunState {
+    let summary = job.summary().words;
+    let only = match job.items.as_slice() {
+        [item] if item.state == ItemState::Running => Some(item),
+        _ => None,
+    };
+    let steps = only
+        .and_then(|item| item.steps)
+        .filter(|(_, total)| *total > 0);
+    let count = match steps {
+        Some((done, total)) => format!("{done} of {total}"),
+        None => format!("{} of {}", job.settled(), job.items.len()),
+    };
+    let words = match only.and_then(Item::percent) {
+        Some(percent) if !job.cancelling => format!("{summary}, {percent}%"),
+        _ => summary,
+    };
+    RunState::Now {
+        fraction: job.fraction().unwrap_or(0.0) as f32,
+        words,
+        count,
+        cancelling: job.cancelling,
+    }
 }
 
 /// `text` with its first letter in upper case: "update api" becomes
@@ -11950,28 +11995,12 @@ mod tests {
         app.fetched_at = Some(after(10));
         assert_eq!(app.fetched_words(at), "Fetched just now.");
 
-        // A fetch that ends sets it; a local read does not.
+        // A fetch that reached a remote sets it; a local read does not.
         let mut app = grouped_app();
-        let check = || gitops::RepoCheck {
-            info: Err("not read".into()),
-            warning: None,
-            fetched: false,
-            pulls: None,
-        };
-        app.status_pending = 1;
-        app.on_msg(Msg::Status {
-            generation: app.generation,
-            folder: "api".into(),
-            check: check(),
-        });
+        land_round(&mut app, &[false]);
         assert_eq!(app.fetched_words(Instant::now()), "Not fetched yet.");
         app.fetching = true;
-        app.status_pending = 1;
-        app.on_msg(Msg::Status {
-            generation: app.generation,
-            folder: "api".into(),
-            check: check(),
-        });
+        land_round(&mut app, &[false, true]);
         assert!(!app.fetching);
         assert_eq!(app.fetched_words(Instant::now()), "Fetched just now.");
 
@@ -11982,6 +12011,124 @@ mod tests {
         let mut live = grouped_app();
         live.hold_fetched(Duration::from_secs(120));
         assert_eq!(live.fetched_words(Instant::now()), "Not fetched yet.");
+    }
+
+    /// Lands a round of status checks on `app`, one per entry, each
+    /// saying whether its fetch reached the remote (false with a warning,
+    /// as `gitops::check` says a fetch that failed).
+    fn land_round(app: &mut Repos, fetched: &[bool]) {
+        app.round_fetched = 0;
+        app.status_pending = fetched.len();
+        for fetched in fetched {
+            app.on_msg(Msg::Status {
+                generation: app.generation,
+                folder: "api".into(),
+                check: gitops::RepoCheck {
+                    info: Err("not read".into()),
+                    warning: (!fetched).then(|| "could not reach github.com".to_string()),
+                    fetched: *fetched,
+                    pulls: None,
+                },
+            });
+        }
+    }
+
+    #[test]
+    fn a_fetch_that_reached_no_remote_says_nothing_was_fetched_and_keeps_an_earlier_time() {
+        let mut app = grouped_app();
+        app.fetching = true;
+        land_round(&mut app, &[false, false, false]);
+        assert!(!app.fetching);
+        assert_eq!(app.fetched_words(Instant::now()), "Not fetched yet.");
+        // The first check is over: the headline counts what is known.
+        assert_eq!(app.home_headline(), "Your 4 clones are up to date");
+        // An earlier good fetch is kept, not cleared.
+        let earlier = Instant::now();
+        app.fetched_at = Some(earlier);
+        app.fetching = true;
+        land_round(&mut app, &[false, false]);
+        assert_eq!(app.fetched_at, Some(earlier));
+        // A round where some rows reached their remote counts as fetched.
+        app.fetching = true;
+        land_round(&mut app, &[false, true, false]);
+        assert!(app.fetched_at.is_some_and(|at| at > earlier));
+    }
+
+    #[test]
+    fn a_cancelled_fetch_says_nothing_was_fetched_and_keeps_an_earlier_time() {
+        let mut app = grouped_app();
+        app.fetching = true;
+        app.round_fetched = 2;
+        app.round_ended(true);
+        assert!(!app.fetching);
+        assert_eq!(app.status, "Cancelled.");
+        assert_eq!(app.fetched_words(Instant::now()), "Not fetched yet.");
+        let earlier = Instant::now();
+        app.fetched_at = Some(earlier);
+        app.fetching = true;
+        app.round_fetched = 2;
+        app.round_ended(true);
+        assert_eq!(app.fetched_at, Some(earlier));
+        // The same round not cancelled is a fetch.
+        app.fetching = true;
+        app.round_fetched = 2;
+        app.round_ended(false);
+        assert!(app.fetched_at.is_some_and(|at| at > earlier));
+    }
+
+    #[test]
+    fn a_run_of_one_item_says_its_own_steps_and_percentage() {
+        let now = |app: &Repos| match app.running().into_iter().next().map(|row| row.state) {
+            Some(RunState::Now { words, count, .. }) => (words, count),
+            other => panic!("no run: {other:?}"),
+        };
+        let mut app = played_app();
+        app.hold_job(Job::new(
+            "Updating customer-portal-i18n",
+            vec!["customer-portal-i18n".into()],
+            0,
+        ));
+        // Starting: nothing said yet.
+        assert_eq!(now(&app), ("Working".into(), "0 of 1".into()));
+        app.held_job_event(JobEvent::Start(0));
+        assert_eq!(now(&app), ("Working".into(), "0 of 1".into()));
+        // A percentage, no steps yet.
+        app.held_job_event(JobEvent::Line(
+            "Receiving objects:  50% (133/266)".into(),
+            true,
+        ));
+        assert_eq!(
+            now(&app),
+            ("Receiving objects, 50%".into(), "0 of 1".into())
+        );
+        // Steps known.
+        app.held_job_event(JobEvent::Steps(133, 266));
+        assert_eq!(
+            now(&app),
+            ("Receiving objects, 50%".into(), "133 of 266".into())
+        );
+        // Cancelling: the summary's words, the steps still counted.
+        app.held_player(true);
+        app.cancel_work();
+        assert_eq!(now(&app), ("■ Cancelling…".into(), "133 of 266".into()));
+        // Ended: no row.
+        app.end_held_job(Err("cancelled".into()));
+        assert!(app.running().is_empty());
+        // Steps without a percentage: the phase, the steps.
+        let mut app = played_app();
+        let mut job = Job::new("Fetching the forks of api", vec!["api".into()], 0);
+        job.on(JobEvent::Start(0));
+        job.on(JobEvent::Steps(3, 38));
+        app.hold_job(job);
+        assert_eq!(now(&app), ("Working".into(), "3 of 38".into()));
+    }
+
+    #[test]
+    fn first_upper_takes_empty_and_any_letter() {
+        assert_eq!(first_upper(""), "");
+        assert_eq!(first_upper("update api"), "Update api");
+        assert_eq!(first_upper("ßtraße"), "SStraße");
+        assert_eq!(first_upper("éclair"), "Éclair");
     }
 
     /// The titles of `running()` and whether each waits.
