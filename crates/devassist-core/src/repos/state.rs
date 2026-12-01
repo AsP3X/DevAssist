@@ -3486,7 +3486,7 @@ impl Repos {
             self.dialog_hidden = false;
             self.mode = Mode::Progress;
         } else {
-            self.notice("Nothing has been updated or cloned yet.", false);
+            self.notice(NOTHING_UPDATED, false);
         }
     }
 
@@ -5857,6 +5857,10 @@ pub const WAITS: &str = "Waits for the task above";
 
 /// What the list of what runs and waits says when it is empty.
 pub const NOTHING_RUNS: &str = "Nothing is running.";
+
+/// What `Repos::show_job` says when there is no run to show: nothing has
+/// run since the program started (runs are kept in memory only).
+pub const NOTHING_UPDATED: &str = "Nothing has been updated or cloned yet.";
 
 /// One row of what runs and waits (`Repos::running`).
 #[derive(Clone, Debug, PartialEq)]
@@ -12519,5 +12523,15 @@ mod tests {
         assert_eq!(words, "■ Cancelling…");
         assert_eq!(WAITS, "Waits for the task above");
         assert_eq!(NOTHING_RUNS, "Nothing is running.");
+    }
+
+    #[test]
+    fn show_job_without_a_run_says_the_sentence_a_front_end_can_read() {
+        let mut app = grouped_app();
+        assert!(app.job.is_none());
+        app.show_job();
+        assert_eq!(app.status, NOTHING_UPDATED);
+        assert_eq!(NOTHING_UPDATED, "Nothing has been updated or cloned yet.");
+        assert!(app.mode == Mode::List, "no dialog without a run");
     }
 }

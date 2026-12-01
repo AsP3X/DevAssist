@@ -115,6 +115,15 @@ pub(crate) enum Command {
     /// Show the run's progress dialog on its task at this place: the task picked first (the core's `pick_job_at`),
     /// then the dialog shown (`show_job`).
     ShowTask(usize),
+    /// Show the run's task at this place, without its dialog (the core's `pick_job_at`).
+    PickTask(usize),
+    /// Show the task this many places below (above, when negative) the one shown (the core's `pick_job`).
+    PickBy(isize),
+    /// Scroll the shown task's output this many lines back (forward, when negative) (the core's `scroll_job`).
+    ScrollOutput(isize),
+    /// The shown task's output shows this many lines, so scrolling it back stops at its first (the core's
+    /// `set_job_view`).
+    OutputView(usize),
 }
 
 /// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: with a run

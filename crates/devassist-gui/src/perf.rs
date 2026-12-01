@@ -472,6 +472,45 @@ fn perf_queue() {
     }
 }
 
+/// How many lines of output a task keeps (the core's limit): the Last update page is measured with that many.
+const OUTPUT_KEPT: usize = 500;
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_last_update() {
+    head(
+        "The Last update page: the drawing's run under way, its task's output as long as the core keeps it, at rest (its time is kept) and scrolled by the wheel",
+    );
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut repos = demo::many(count);
+        demo::show(&mut repos, demo::PROGRESS_HIDDEN).unwrap();
+        let job = repos.job.as_mut().unwrap();
+        for line in 0..OUTPUT_KEPT + 100 {
+            job.on(devassist_core::task::job::JobEvent::Line(format!("   4c1e2aa..9d03b71  branch-{line:04}  -> origin/branch-{line:04}"), false));
+        }
+        assert_eq!(job.items[0].output.len(), OUTPUT_KEPT);
+        let mut window = home_window(repos);
+        window.pages.page = crate::shell::Page::LastUpdate;
+        for _ in 0..WARM {
+            frame(&mut window, Vec::new());
+        }
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named(&format!("last update with {OUTPUT_KEPT} lines, at rest"), count), took);
+        }
+        // The wheel over the output, back then forward.
+        let output = window.layout().panel.shrink(theme::LAST_PAD).max - egui::vec2(200.0, 100.0);
+        for index in 0..FRAMES {
+            let back = (index / 60) % 2 == 0;
+            let took = frame(&mut window, vec![Event::PointerMoved(output), crate::dialogs::testing::wheel(if back { 40.0 } else { -40.0 })]);
+            rows.add(&named(&format!("last update with {OUTPUT_KEPT} lines, scrolling"), count), took);
+        }
+        assert!(window.session.repos().unwrap().job.as_ref().unwrap().view > 0);
+        rows.print();
+    }
+}
+
 #[test]
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
 fn perf_parts() {

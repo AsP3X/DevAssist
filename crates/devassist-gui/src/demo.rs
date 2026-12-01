@@ -338,8 +338,9 @@ pub(crate) fn updated(repos: &mut Repos, names: &[String]) {
 
 /// The overlays `--show` can open in a demo, by name, each with what sets it up in the demo's repositories.
 /// Another overlay is one more line here.
-pub const SHOWS: [(&str, Opener); 13] = [
+pub const SHOWS: [(&str, Opener); 14] = [
     (PROGRESS, show_progress),
+    (PROGRESS_HIDDEN, show_progress_hidden),
     ("remove", show_remove),
     ("group", show_group),
     ("menu", show_menu),
@@ -408,6 +409,44 @@ pub(crate) fn queue_run(repos: &mut Repos) {
     repos.hide_job();
 }
 
+/// For the Last update page's shots and benchmark: the drawing's run (`--show progress-hidden`), ended well: api and
+/// web updated.
+#[cfg(test)]
+pub(crate) fn last_ended_well(repos: &mut Repos) {
+    show_progress_hidden(repos);
+    if let Some(job) = repos.job.as_mut() {
+        for event in [
+            JobEvent::Done(0, String::new()),
+            JobEvent::Start(1),
+            JobEvent::Line("Already up to date.".to_owned(), false),
+            JobEvent::Done(1, String::new()),
+        ] {
+            job.on(event);
+        }
+        job.finish(Ok("Updated 2.".to_owned()), false);
+    }
+}
+
+/// For the Last update page's shots: the drawing's run ended with web failed, api picked (its output on the page, its
+/// row on the selection's fill), web's state in the danger colour on the tasks' field. (With web picked, its danger
+/// words stand on the selection's fill in the dark theme, the known miss Task 6 settles; that shot waits for it.)
+#[cfg(test)]
+pub(crate) fn last_failed(repos: &mut Repos) {
+    show_progress_hidden(repos);
+    if let Some(job) = repos.job.as_mut() {
+        for event in [
+            JobEvent::Done(0, String::new()),
+            JobEvent::Start(1),
+            JobEvent::Line("fatal: unable to access 'https://github.com/acme/web/': Could not resolve host".to_owned(), false),
+            JobEvent::Failed(1, "could not reach the origin".to_owned()),
+        ] {
+            job.on(event);
+        }
+        job.finish(Err("Updated 1, 1 failed: web".to_owned()), false);
+    }
+    repos.pick_job_at(0);
+}
+
 /// For the Queue page's tests, shots and benchmark: `count` updates held waiting behind what already waits, each of one
 /// of `repos`'s clones in turn.
 #[cfg(test)]
@@ -422,6 +461,17 @@ pub(crate) fn hold_waiting_updates(repos: &mut Repos, count: usize) {
 /// The name `--show` opens the drawing's run by, in the progress dialog: the one overlay that opens over any page
 /// (`--page`); the others belong to the Repositories page.
 pub const PROGRESS: &str = "progress";
+
+/// The name `--show` holds the drawing's run by with its dialog hidden: no overlay, so the Last update page shows it
+/// uncovered (`--page last-update --show progress-hidden`).
+pub const PROGRESS_HIDDEN: &str = "progress-hidden";
+
+/// The drawing's run of [`show_progress`], its dialog hidden through the core (`hide_job`): the run goes on, nothing
+/// covers the page under it.
+fn show_progress_hidden(repos: &mut Repos) {
+    show_progress(repos);
+    repos.hide_job();
+}
 
 /// The name `--show` opens the forks of api by: a screen of the Repositories page, not an overlay.
 pub const FORKS_SCREEN: &str = "forks";
@@ -711,7 +761,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not nothing"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not nothing"
         );
     }
 
@@ -1136,6 +1186,7 @@ pub(crate) mod tests {
         press_every_page_of_the_sidebar(&mut win, before);
         press_every_control_of_home(&mut win, before);
         press_every_control_of_the_queue(&mut win, before);
+        press_every_control_of_the_last_update(&mut win, before);
         type_into_the_forks_filter(&mut win, before);
         walk_the_fetch_dialog_over_the_forks(&mut win, before);
         walk_the_ways_into_the_forks(&mut win, before);
@@ -2012,11 +2063,11 @@ pub(crate) mod tests {
     /// The overlays the walk opens, by name, each with what opens it on a fresh demo and what is done once it is open:
     /// every overlay `--show` opens, and the Add dialog with GitHub failed (Retry) and searched (a hidden tick).
     fn walked_overlays() -> Vec<(&'static str, Opener, Prepare)> {
-        // The forks are a screen, and the drawing's run of Home a run hidden: neither is walked as an overlay (Home's walk
-        // has the run).
+        // The forks are a screen, and the drawing's run of Home and its run with the dialog hidden are runs hidden: none
+        // is walked as an overlay (Home's and the Last update page's walks have the runs).
         let mut overlays: Vec<(&'static str, Opener, Prepare)> = SHOWS
             .iter()
-            .filter(|(name, _)| *name != FORKS_SCREEN && *name != RUNNING)
+            .filter(|(name, _)| *name != FORKS_SCREEN && *name != RUNNING && *name != PROGRESS_HIDDEN)
             .map(|&(name, open)| (name, open, if name == ADD_FOLDER { into_the_folder_field as Prepare } else { as_opened }))
             .collect();
         overlays.push(("add failed", show_add_failed, as_opened));
@@ -3172,11 +3223,11 @@ pub(crate) mod tests {
                 None,
             ),
             ("Open Docker", |win| win.click(words_at(win, crate::home_screen::OPEN_DOCKER)), Some(Page::Docker), Expect::Free, None),
-            ("Cancel all", |win| win.click(words_at(win, crate::home_screen::CANCEL_ALL)), None, Expect::Held, None),
+            ("Cancel all", |win| win.click(words_at(win, crate::queue_screen::CANCEL_ALL)), None, Expect::Held, None),
             (
                 "Cancel all, double-clicked",
                 |win| {
-                    let at = words_at(win, crate::home_screen::CANCEL_ALL);
+                    let at = words_at(win, crate::queue_screen::CANCEL_ALL);
                     win.click(at);
                     win.click(at);
                 },
@@ -3346,6 +3397,115 @@ pub(crate) mod tests {
         held_in(win.repos(), "the empty Queue page", Expect::Free, before);
         assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the empty Queue page did something");
         assert_eq!(win.pages.page, Page::Queue);
+    }
+
+    /// The drawing's run with its dialog hidden (`--show progress-hidden`), api's output sixty lines longer: more than
+    /// the Last update page's output box shows, so its wheel has something to scroll.
+    fn progress_with_lines(repos: &mut Repos) {
+        show_progress_hidden(repos);
+        let job = repos.job.as_mut().expect("no run");
+        for line in 0..60 {
+            job.on(JobEvent::Line(format!("api line {line}"), false));
+        }
+    }
+
+    /// The drawing's run, ended with web failed, its dialog hidden.
+    fn progress_failed(repos: &mut Repos) {
+        show_progress_hidden(repos);
+        let job = repos.job.as_mut().expect("no run");
+        job.on(JobEvent::Done(0, String::new()));
+        job.on(JobEvent::Start(1));
+        job.on(JobEvent::Failed(1, "the remote hung up".to_owned()));
+        job.finish(Err("Updated 1, 1 failed: web".to_owned()), false);
+    }
+
+    /// Every control of the Last update page pressed, each on a fresh demo on the page with the drawing's run under way,
+    /// its dialog hidden (`--show progress-hidden`), its output long: "Show progress", `l` and a click on the status bar
+    /// show the run's dialog; a click on a task, Down and Up pick it (in memory, the core's pick); the wheel over the
+    /// output scrolls it back; the wheel over the tasks does nothing more. Then the run ended with a failure (no "Show
+    /// progress"; its tasks, keys and output) and the page without a run (its keys, `l`, a click on its sentence).
+    /// Nothing runs, is written or reaches out.
+    fn press_every_control_of_the_last_update(win: &mut Win, before: [usize; 5]) {
+        use crate::shell::Page;
+        type Press = (&'static str, fn(&mut Win), Option<Which>, (Option<usize>, bool));
+        /// The wheel turned back over the text `words`, and the frames of its glide.
+        fn wheel_over(win: &mut Win, words: &str) {
+            win.frame(vec![Event::PointerMoved(words_at(win, words)), crate::dialogs::testing::wheel(120.0)]);
+            for _ in 0..20 {
+                win.frame(Vec::new());
+            }
+        }
+        /// A click on the status bar.
+        fn status(win: &mut Win) {
+            let status = crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false).status;
+            win.click(status.center());
+        }
+        let fresh_last = |win: &mut Win, start: fn(&mut Repos)| {
+            fresh_win(win, start);
+            win.pages.page = Page::LastUpdate;
+            win.frame(Vec::new());
+            win.frame(Vec::new());
+        };
+        // Each press, the dialog it opens, and the task the core then shows with whether the output was scrolled back.
+        let presses: [Press; 9] = [
+            ("Show progress", |win| win.click(words_at(win, crate::last_screen::SHOW_PROGRESS)), Some(Which::Progress), (Some(0), false)),
+            ("a click on web", |win| win.click(words_at(win, "web")), None, (Some(1), false)),
+            ("a click on api", |win| win.click(words_at(win, "api")), None, (Some(0), false)),
+            ("Down", |win| win.key(Key::ArrowDown, None), None, (Some(1), false)),
+            (
+                "Down and Up",
+                |win| {
+                    win.key(Key::ArrowDown, None);
+                    win.key(Key::ArrowUp, None);
+                },
+                None,
+                (Some(0), false),
+            ),
+            ("the wheel over the output", |win| wheel_over(win, "api line 59"), None, (Some(0), true)),
+            ("the wheel over the tasks", |win| wheel_over(win, "web"), None, (Some(0), false)),
+            ("l", |win| win.key(Key::L, Some("l")), Some(Which::Progress), (Some(0), false)),
+            ("a click on the status bar", status, Some(Which::Progress), (Some(0), false)),
+        ];
+        for (name, press, dialog, (shown, scrolled)) in presses {
+            fresh_last(win, progress_with_lines);
+            let stamp = win.repos().status_stamp();
+            press(win);
+            win.frame(Vec::new());
+            let what = format!("{name} on the Last update page");
+            held_in(win.repos(), &what, Expect::Free, before);
+            said_in(win.repos(), &what, Says::HeldOrFetching);
+            assert_eq!(win.pages.page, Page::LastUpdate, "{what}: not on the page it should be");
+            assert_eq!(crate::dialogs::which(win.repos()), dialog, "{what}: the dialog");
+            let job = win.repos().job.as_ref().expect("the run went");
+            assert_eq!((Some(job.shown()), job.scroll > 0), (shown, scrolled), "{what}: the task shown, the output scrolled");
+            if dialog.is_none() {
+                assert_eq!(win.repos().status_stamp(), stamp, "{what}: the core said something");
+            }
+        }
+        // The run ended with a failure: no "Show progress"; a click on a task, the keys and the wheel only show.
+        fresh_last(win, progress_failed);
+        assert!(win.ink(crate::last_screen::SHOW_PROGRESS).is_none(), "an ended run offers its progress");
+        let stamp = win.repos().status_stamp();
+        win.click(words_at(win, "api"));
+        win.key(Key::ArrowDown, None);
+        win.key(Key::ArrowUp, None);
+        win.frame(Vec::new());
+        held_in(win.repos(), "the ended run on the Last update page", Expect::Free, before);
+        assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the ended run's page did something");
+        // No run: the core's sentence; its keys, `l` and a click on it do nothing.
+        fresh_last(win, unchanged);
+        assert!(win.ink(devassist_core::repos::state::NOTHING_UPDATED).is_some(), "the page without a run says nothing");
+        let stamp = win.repos().status_stamp();
+        for key in [Key::ArrowDown, Key::ArrowUp, Key::L] {
+            win.key(key, None);
+        }
+        win.key(Key::L, Some("l"));
+        win.click(words_at(win, devassist_core::repos::state::NOTHING_UPDATED));
+        status(win);
+        win.frame(Vec::new());
+        held_in(win.repos(), "the Last update page without a run", Expect::Free, before);
+        assert_eq!((win.repos().status_stamp(), crate::dialogs::which(win.repos())), (stamp, None), "the page without a run did something");
+        assert_eq!(win.pages.page, Page::LastUpdate);
     }
 
     /// Opens the fork menu of `owner` by a right click on its row's middle, on `win` as it is.

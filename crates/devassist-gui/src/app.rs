@@ -378,7 +378,7 @@ impl Pages {
             forks,
             home: (page == Page::Home).then(|| home_screen::plan(&layout, session)),
             queue: (page == Page::Queue).then(|| queue_screen::plan(&layout, session)),
-            last: (page == Page::LastUpdate).then(|| last_screen::plan(&layout, session)),
+            last: (page == Page::LastUpdate).then(|| last_screen::plan(painter, &layout, session)),
             status: repos.and_then(forks_screen::status),
             layout,
         }
@@ -515,7 +515,20 @@ fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) 
                 repos.pick_job_at(index);
                 repos.show_job();
             }
-            (shell::Command::CancelAll | shell::Command::ShowRun | shell::Command::ShowTask(_), None) => {}
+            (shell::Command::PickTask(index), Some(repos)) => repos.pick_job_at(index),
+            (shell::Command::PickBy(delta), Some(repos)) => repos.pick_job(delta),
+            (shell::Command::ScrollOutput(lines), Some(repos)) => repos.scroll_job(lines),
+            (shell::Command::OutputView(lines), Some(repos)) => repos.set_job_view(lines),
+            (
+                shell::Command::CancelAll
+                | shell::Command::ShowRun
+                | shell::Command::ShowTask(_)
+                | shell::Command::PickTask(_)
+                | shell::Command::PickBy(_)
+                | shell::Command::ScrollOutput(_)
+                | shell::Command::OutputView(_),
+                None,
+            ) => {}
         }
     }
 }
@@ -1532,6 +1545,16 @@ pub(crate) mod tests {
             window.frame(after, Vec::new());
         }
         assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the ended run still asks for frames: {:?}", window.delay);
+        // The Last update page with the drawing's run under way: only its clock asks, once a second, never at once.
+        let mut repos = demo::repos();
+        demo::show(&mut repos, demo::PROGRESS_HIDDEN).unwrap();
+        let mut window = Running::new(true, true, Session::demo(repos));
+        window.pages.page = Page::LastUpdate;
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the Last update page asks for frames: {:?}", window.delay);
+        assert!(window.delay <= std::time::Duration::from_secs(1), "the clock is not kept: {:?}", window.delay);
     }
 
     /// The row of `page` in the sidebar of `window`.
@@ -1693,8 +1716,8 @@ pub(crate) mod tests {
     fn cancel_all_asks_the_core_once_and_is_off_while_cancelling() {
         // A demo that plays: its held run is the player's to stop, so the core marks it cancelling and drops what waits.
         let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::playing_demo);
-        assert!(window.ink(home_screen::CANCEL_ALL).is_some() && window.ink(home_screen::CANCELLING).is_none());
-        let at = on_words(&window, home_screen::CANCEL_ALL);
+        assert!(window.ink(queue_screen::CANCEL_ALL).is_some() && window.ink(queue_screen::CANCELLING).is_none());
+        let at = on_words(&window, queue_screen::CANCEL_ALL);
         // A double click: one press.
         window.click(at, 0.01);
         window.click(at, 0.01);
@@ -1702,13 +1725,13 @@ pub(crate) mod tests {
         let repos = window.session.repos().unwrap();
         assert!(repos.job.as_ref().is_some_and(|job| job.cancelling), "the run was not asked to stop");
         assert_eq!(repos.waiting_count(), 0, "what waited was not dropped");
-        assert!(window.ink(home_screen::CANCELLING).is_some() && window.ink(home_screen::CANCEL_ALL).is_none(), "the button does not say so");
-        let (_, ink) = window.ink(home_screen::CANCELLING).unwrap();
+        assert!(window.ink(queue_screen::CANCELLING).is_some() && window.ink(queue_screen::CANCEL_ALL).is_none(), "the button does not say so");
+        let (_, ink) = window.ink(queue_screen::CANCELLING).unwrap();
         let off = theme::palette(Mode::Light).on_glass.gamma_multiply(theme::BUTTON_OFF_OPACITY);
         assert_eq!(ink, off, "the button is not off");
         // Pressed again while cancelling: nothing more is asked, nothing said.
         let stamp = window.session.repos().unwrap().status_stamp();
-        window.click(on_words(&window, home_screen::CANCELLING), 0.5);
+        window.click(on_words(&window, queue_screen::CANCELLING), 0.5);
         window.frame(0.01, Vec::new());
         assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the core was asked again");
         assert_eq!(window.pages.page, Page::Home);
@@ -1716,13 +1739,13 @@ pub(crate) mod tests {
         // refused once.
         let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
         let stamp = window.session.repos().unwrap().status_stamp();
-        let at = on_words(&window, home_screen::CANCEL_ALL);
+        let at = on_words(&window, queue_screen::CANCEL_ALL);
         window.click(at, 0.01);
         window.click(at, 0.01);
         window.frame(0.01, Vec::new());
         let repos = window.session.repos().unwrap();
         assert_eq!((repos.status.as_str(), repos.status_stamp()), (devassist_core::repos::state::HELD, stamp + 1), "not refused exactly once");
-        assert!(window.ink(home_screen::CANCEL_ALL).is_some(), "the held core's run is not cancelling");
+        assert!(window.ink(queue_screen::CANCEL_ALL).is_some(), "the held core's run is not cancelling");
     }
 
     #[test]
@@ -1989,6 +2012,221 @@ pub(crate) mod tests {
         window.frame(0.01, Vec::new());
         assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the press showed the next run");
         assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the press asked the core");
+    }
+
+    /// A window on the Last update page over the demo set up by `set_up`, at rest, motion off.
+    pub(crate) fn last(set_up: impl FnOnce(&mut Repos), session: impl FnOnce(Repos) -> Session) -> Running {
+        let mut window = home(set_up, session);
+        window.pages.page = Page::LastUpdate;
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        window
+    }
+
+    /// The Last update page's places in `window` as its pages plan it.
+    fn last_places(window: &Running) -> last_screen::Places {
+        let ctx = crate::widgets::tests::context();
+        let mut places = None;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window.size)), ..Default::default() };
+        ctx.run_ui(input, |ui| places = last_screen::plan(ui.painter(), &window.layout(), &window.session).places()).drop_without_applying_deltas();
+        places.expect("the page shows no run")
+    }
+
+    /// The drawing's run (api at 3 of 4 branches, web waiting), its dialog hidden, ended with web failed: a failed task
+    /// for the page to show.
+    fn ended_with_a_failure(repos: &mut Repos) {
+        demo::show(repos, demo::PROGRESS_HIDDEN).unwrap();
+        let job = repos.job.as_mut().unwrap();
+        job.on(devassist_core::task::job::JobEvent::Done(0, String::new()));
+        job.on(devassist_core::task::job::JobEvent::Start(1));
+        job.on(devassist_core::task::job::JobEvent::Line("fatal: could not read from remote repository".to_owned(), false));
+        job.on(devassist_core::task::job::JobEvent::Failed(1, "the remote hung up".to_owned()));
+        job.finish(Err("Updated 1, 1 failed: web".to_owned()), false);
+    }
+
+    #[test]
+    fn the_last_update_shows_the_runs_tasks_and_the_picked_tasks_output() {
+        let window = last(|repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), Session::demo);
+        let said = |words: &str| window.ink(words).unwrap_or_else(|| panic!("{words} is not drawn: {:?}", window.inks));
+        let repos = window.session.repos().unwrap();
+        assert_eq!(dialogs::which(repos), None, "the dialog covers the page");
+        let job = repos.job.as_ref().unwrap();
+        let places = last_places(&window);
+        // The title, the dialog's line under it (the core's summary), the time at the right, "Show progress".
+        let (title, title_ink) = said(&job.title);
+        assert_eq!(title_ink, theme::palette(Mode::Light).on_glass);
+        assert!(places.header.contains(title), "{title:?} in {places:?}");
+        let (line, line_ink) = said(&job.summary().to_string());
+        assert!(line.y > title.y && line_ink == theme::palette(Mode::Light).quiet);
+        let time = devassist_core::task::job::clock(job.elapsed());
+        assert!(window.ink(&time).is_some_and(|(at, _)| places.clock.contains(at)), "no time: {:?}", window.inks);
+        assert!(window.ink(last_screen::SHOW_PROGRESS).is_some_and(|(at, _)| places.button.unwrap().contains(at)));
+        // The tasks, in the dialog's look: each name and state in its row, in order.
+        let (api, _) = said("api");
+        let (web, _) = said("web");
+        assert!(places.tasks.contains(api) && places.tasks.contains(web) && api.y < web.y);
+        assert_eq!(said(&job.items[1].short_state()).1, theme::palette(Mode::Light).quiet);
+        // The shown task's output (api's seven lines), in the output's box, in order; the box is the rest of the panel.
+        let lines: Vec<egui::Pos2> = demo::RUN_OUTPUT.iter().map(|line| said(line).0).collect();
+        assert!(lines.iter().all(|at| places.output.contains(*at)), "{lines:?} out of {places:?}");
+        assert!(lines.windows(2).all(|pair| pair[0].y < pair[1].y));
+        let inside = window.layout().panel.shrink(theme::LAST_PAD);
+        assert_eq!(places.output.bottom(), inside.bottom());
+        // The whole page is one frosted sheet: one pane, the panel.
+        assert!(window.panes.contains(&window.layout().panel), "{:?}", window.panes);
+
+        // Ended, with a failure: the failed task is shown (the core's choice), its output, no "Show progress".
+        let window = last(ended_with_a_failure, Session::demo);
+        let job = window.session.repos().unwrap().job.as_ref().unwrap();
+        assert_eq!(job.shown(), 1);
+        assert!(window.ink("fatal: could not read from remote repository").is_some(), "{:?}", window.inks);
+        assert!(window.ink(demo::RUN_OUTPUT[0]).is_none(), "api's output is shown");
+        assert!(window.ink(last_screen::SHOW_PROGRESS).is_none(), "an ended run offers its progress");
+        assert!(window.ink(&job.summary().to_string()).is_some_and(|(_, ink)| ink == theme::palette(Mode::Light).quiet));
+        assert_eq!(window.ink(&job.items[1].short_state()).map(|(_, ink)| ink), Some(theme::palette(Mode::Light).danger));
+    }
+
+    #[test]
+    fn picking_a_task_here_picks_it_in_the_dialog_too() {
+        let mut window = last(|repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), Session::demo);
+        let places = last_places(&window);
+        let row = |index: f32| pos2(places.tasks.center().x, places.tasks.top() + (index + 0.5) * theme::TASK_HEIGHT);
+        // A click on web: the core shows web, the page web's output (none yet), the dialog web too.
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.click(row(1.0), 0.01);
+        window.frame(0.01, Vec::new());
+        let job = window.session.repos().unwrap().job.as_ref().unwrap();
+        assert_eq!((job.picked, job.shown()), (Some(1), 1));
+        assert!(window.ink(demo::RUN_OUTPUT[0]).is_none(), "the page still shows api's output");
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "a pick opened the dialog");
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the core said something");
+        // Up: api again; Down: web.
+        window.frame(0.01, tapped(egui::Key::ArrowUp));
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().shown(), 0);
+        assert!(window.ink(demo::RUN_OUTPUT[0]).is_some());
+        window.frame(0.01, tapped(egui::Key::ArrowDown));
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().shown(), 1);
+        // The dialog, shown now, is on web; a pick in it is the page's too.
+        window.session.repos_mut().unwrap().show_job();
+        window.frame(0.01, Vec::new());
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress));
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().shown(), 1, "the dialog is not on web");
+        // Keys under the dialog are the dialog's: Up picks nothing on the page.
+        window.frame(0.01, tapped(egui::Key::ArrowUp));
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().shown(), 1, "a key under the dialog picked a task");
+        window.session.repos_mut().unwrap().pick_job_at(0);
+        window.session.repos_mut().unwrap().hide_job();
+        window.frame(0.01, Vec::new());
+        window.frame(0.01, Vec::new());
+        assert!(window.ink(demo::RUN_OUTPUT[0]).is_some(), "the page does not follow the dialog's pick");
+    }
+
+    #[test]
+    fn with_no_run_the_page_says_the_cores_sentence() {
+        let mut window = last(|_| {}, Session::demo);
+        let (at, colour) = window.ink(devassist_core::repos::state::NOTHING_UPDATED).expect("the page says nothing");
+        assert_eq!(colour, theme::palette(Mode::Light).quiet);
+        let panel = window.layout().panel;
+        assert!(at.x < panel.center().x && at.y < panel.center().y && panel.center().y - at.y < theme::TEXT * 1.5, "{at:?} in {panel:?}");
+        // Drawing it said nothing in the core.
+        let stamp = window.session.repos().unwrap().status_stamp();
+        for _ in 0..3 {
+            window.frame(0.1, Vec::new());
+        }
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "drawing the page changed the core");
+        assert_ne!(window.session.repos().unwrap().status, devassist_core::repos::state::NOTHING_UPDATED);
+        // Keys and clicks do nothing; `l` neither (no run).
+        for key in [egui::Key::ArrowDown, egui::Key::ArrowUp] {
+            window.frame(0.01, tapped(key));
+        }
+        window.click(panel.center(), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp);
+        // Settings that failed to load: the same sentence.
+        let mut window = Running::new(false, true, Session::Broken("line 1: theme is light, dark or system".to_owned()));
+        window.pages.page = Page::LastUpdate;
+        window.frame(0.0, Vec::new());
+        window.frame(0.1, Vec::new());
+        assert!(window.ink(devassist_core::repos::state::NOTHING_UPDATED).is_some());
+    }
+
+    #[test]
+    fn show_progress_and_l_show_the_run_and_the_wheel_scrolls_the_output() {
+        // "Show progress": the dialog, over this page.
+        let mut window = last(|repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), Session::demo);
+        window.click(last_places(&window).button.unwrap().center(), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress));
+        assert_eq!(window.pages.page, Page::LastUpdate);
+        // `l`, also with the run ended: the dialog.
+        for set_up in [|repos: &mut Repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), ended_with_a_failure] {
+            let mut window = last(set_up, Session::demo);
+            window.frame(0.01, typed_l());
+            window.frame(0.01, Vec::new());
+            assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress));
+        }
+        // 500 lines: only the lines the box shows are laid out, the newest at the bottom; the wheel scrolls them back,
+        // the core knowing how many the box shows.
+        let mut window = last(
+            |repos| {
+                demo::show(repos, demo::PROGRESS_HIDDEN).unwrap();
+                let job = repos.job.as_mut().unwrap();
+                for line in 0..600 {
+                    job.on(devassist_core::task::job::JobEvent::Line(format!("api line {line}"), false));
+                }
+            },
+            Session::demo,
+        );
+        let output = last_places(&window).output;
+        let drawn = |window: &Running| window.inks.iter().filter(|(said, ..)| said.starts_with("api line ")).count();
+        let view = window.session.repos().unwrap().job.as_ref().unwrap().view;
+        // (More lines than the dialog's seven: the page's output is taller than the dialog's.)
+        assert!(view > theme::OUTPUT_ROWS && drawn(&window) == view, "{view} lines shown, {} laid out", drawn(&window));
+        assert!(window.ink("api line 599").is_some_and(|(at, _)| output.contains(at)));
+        window.frame(0.01, vec![egui::Event::PointerMoved(output.center())]);
+        for _ in 0..10 {
+            window.frame(0.01, vec![crate::dialogs::testing::wheel(60.0)]);
+        }
+        for _ in 0..20 {
+            window.frame(0.05, Vec::new());
+        }
+        let scroll = window.session.repos().unwrap().job.as_ref().unwrap().scroll;
+        assert!(scroll > 0, "the wheel did not scroll the output");
+        assert!(window.ink("api line 599").is_none() && drawn(&window) == view, "{scroll}");
+        // To the oldest line kept (500 of them), and no further.
+        for _ in 0..200 {
+            window.frame(0.01, vec![crate::dialogs::testing::wheel(400.0)]);
+        }
+        for _ in 0..20 {
+            window.frame(0.05, Vec::new());
+        }
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().scroll, 500 - view);
+        assert!(window.ink("api line 100").is_some(), "the oldest line kept is not in view");
+        // Twelve tasks, more than the list's six rows: the wheel over the list moves it, and leaves the output alone.
+        let mut window = last(
+            |repos| {
+                let names = (0..12).map(|index| format!("repo-{index:02}")).collect();
+                repos.hold_job(devassist_core::task::job::Job::new("Updating 12 repositories", names, 0));
+                repos.hide_job();
+            },
+            Session::demo,
+        );
+        let tasks = last_places(&window).tasks;
+        assert!(window.ink("repo-00").is_some() && window.ink("repo-11").is_none());
+        window.frame(0.01, vec![egui::Event::PointerMoved(tasks.center())]);
+        for _ in 0..20 {
+            window.frame(0.01, vec![crate::dialogs::testing::wheel(-200.0)]);
+        }
+        for _ in 0..20 {
+            window.frame(0.05, Vec::new());
+        }
+        assert!(window.ink("repo-11").is_some_and(|(at, _)| tasks.contains(at)), "the list did not move to its end");
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().scroll, 0, "the wheel over the list scrolled the output");
     }
 
     #[test]

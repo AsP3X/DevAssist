@@ -57,7 +57,7 @@ use devassist_core::repos::state::{Mode as CoreMode, Purpose, Repos};
 use egui::text::LayoutJob;
 use egui::{Color32, Context, Event, FontFamily, Galley, Id, Key, LayerId, Painter, Pos2, Rect, Ui, pos2};
 
-pub(crate) use self::progress::{draw_bar, eased, task_row};
+pub(crate) use self::progress::{ListIds, dialog_columns, draw_bar, eased, header_line, output, output_height, task_row, tasks};
 pub use self::remove::remove_title;
 use crate::assets;
 use crate::baker::{Drawn, Want};
@@ -238,6 +238,12 @@ impl Header {
     #[must_use]
     pub fn height(&self) -> f32 {
         self.title.size().y + HEADER_GAP + self.line.size().y
+    }
+
+    /// How tall its title is.
+    #[must_use]
+    pub fn title_height(&self) -> f32 {
+        self.title.size().y
     }
 
     /// Draws it at the top left of `rect`, cut to `rect`.

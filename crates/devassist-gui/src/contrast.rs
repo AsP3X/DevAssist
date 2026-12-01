@@ -865,7 +865,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 91] = [
+const SHOTS: [Shot; 95] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1417,6 +1417,14 @@ const SHOTS: [Shot; 91] = [
         },
     },
     Shot { page: Page::Queue, name: "queue empty", over: Over::Page, set_up: |_| {} },
+    // The Last update page: the drawing's run under way ("Show progress", its time), ended well, ended with a failed task
+    // (its state in the danger colour on the tasks' field, api picked), and no run at all (the core's sentence). The
+    // failed task picked (its danger words on the selection's fill) misses 4.5 in the dark theme, as the dialog's does:
+    // it waits for Task 6's nudge.
+    Shot { page: Page::LastUpdate, name: "last update running", over: Over::Page, set_up: |repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap() },
+    Shot { page: Page::LastUpdate, name: "last update ended well", over: Over::Page, set_up: demo::last_ended_well },
+    Shot { page: Page::LastUpdate, name: "last update failed", over: Over::Page, set_up: demo::last_failed },
+    Shot { page: Page::LastUpdate, name: "last update none", over: Over::Page, set_up: |_| {} },
 ];
 
 /// The shot of the fetch of the forks of api that ends while its dialog shows it: the run is ended after the first
@@ -2125,16 +2133,21 @@ fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &
 /// is Repositories, whose screens the shot draws itself; whether it was drawn.
 fn draw_page(ui: &mut egui::Ui, shot: &Shot, layout: shell::Layout, session: &Session, sheet: &Sheet, mode: Mode, keys: bool) -> bool {
     let (page, layout) = (shot.page, &layout);
-    let asked = match page {
+    let mut asked = match page {
         Page::Home => crate::home_screen::show(ui, layout, &crate::home_screen::plan(layout, session), session, Some(sheet), mode, keys),
         Page::Queue => crate::queue_screen::show(ui, layout, &crate::queue_screen::plan(layout, session), session, Some(sheet), mode, keys),
-        Page::LastUpdate => crate::last_screen::show(ui, layout, &crate::last_screen::plan(layout, session), session, Some(sheet), mode, keys),
+        Page::LastUpdate => {
+            let plan = crate::last_screen::plan(ui.painter(), layout, session);
+            crate::last_screen::show(ui, layout, &plan, session, Some(sheet), mode, keys)
+        }
         Page::Docker => {
             shell::placeholder(ui, layout.panel, Some(sheet), theme::palette(mode));
             Vec::new()
         }
         Page::Repositories => return false,
     };
+    // The Last update page tells the core how many lines its output shows: no press.
+    asked.retain(|command| !matches!(command, shell::Command::OutputView(_)));
     assert_eq!(asked, [], "a press on {page:?}");
     true
 }
@@ -3002,6 +3015,14 @@ fn the_home_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "the Queue page's shots alone; the whole sweep measures them too"]
 fn the_queue_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("the Queue page", |shot| shot.page == Page::Queue);
+}
+
+/// Not one of the two whole sweeps: the Last update page's shots alone ([`Page::LastUpdate`]), as Home's are measured
+/// alone. For a task that changes the Last update page: run by hand with `--ignored`.
+#[test]
+#[ignore = "the Last update page's shots alone; the whole sweep measures them too"]
+fn the_last_update_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("the Last update page", |shot| shot.page == Page::LastUpdate);
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

@@ -349,7 +349,7 @@ pub(crate) fn draw_list(ui: &mut Ui, plan: &Plan, scroll: f32, lines: Range<usiz
                     asked.push(Command::ShowTask(at));
                 }
                 let inset = Rect::from_min_max(pos2(row.left() + QUEUE_ITEM_INSET, row.top()), row.max);
-                crate::dialogs::task_row(ui, &painter, inset, (item, run, at), "queue-task-bar", palette);
+                crate::dialogs::task_row(ui, &painter, crate::dialogs::dialog_columns(inset), (item, run, at), "queue-task-bar", palette);
             }
         }
     }

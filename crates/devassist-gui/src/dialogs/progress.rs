@@ -145,7 +145,7 @@ pub(super) struct Places {
 }
 
 /// The height of an output box that shows `lines` lines.
-fn output_height(lines: usize) -> f32 {
+pub(crate) fn output_height(lines: usize) -> f32 {
     2.0 * OUTPUT_PAD + rows(lines) * OUTPUT_LINE + rows(lines.saturating_sub(1)) * OUTPUT_GAP
 }
 
@@ -197,16 +197,24 @@ fn places_with(window: Rect, header: f32, tasks: Option<usize>, count: Option<f3
     Places { pane, header, tasks: tasks_rect, count, output, buttons }
 }
 
+/// The line under the title of `repos`'s run, laid out with `painter`'s faces in `width`: for a fetch of forks that
+/// knows where they go, where they go ([`into_line`]); else the run's summary in the core's words (`Job::summary`).
+/// `None` without a run. The progress dialog and the Last update page say the same.
+pub(crate) fn header_line(painter: &Painter, repos: &Repos, width: f32) -> Option<String> {
+    let job = repos.job.as_ref()?;
+    Some(match fetch_shown(repos).as_ref().and_then(|fetch| fetch.into.as_ref()) {
+        Some(folder) => into_line(painter, &folder.display().to_string(), width),
+        None => job.summary().to_string(),
+    })
+}
+
 /// Where the progress dialog of `repos`'s run stands in `window`, its header laid out with `painter`'s faces. `None`
 /// without a run.
 pub(super) fn plan(painter: &Painter, window: Rect, repos: &Repos) -> Option<Plan> {
     let job = repos.job.as_ref()?;
     let fetch = fetch_shown(repos);
     let width = if fetch.is_some() { FETCH_WIDTH } else { PROGRESS_WIDTH } - 2.0 * DIALOG_PAD;
-    let line = match fetch.as_ref().and_then(|fetch| fetch.into.as_ref()) {
-        Some(folder) => into_line(painter, &folder.display().to_string(), width),
-        None => job.summary().to_string(),
-    };
+    let line = header_line(painter, repos, width)?;
     let header = Header::new(painter, &job.title, &line, width);
     // A fetch of one repository's forks shows its count in the task list's place.
     let tasks = (fetch.is_none() || job.items.len() > 1).then_some(job.items.len());
@@ -320,9 +328,10 @@ pub(super) fn show(ui: &mut Ui, header: &Header, places: Places, repos: &mut Rep
     }
     // A fetch of one repository's forks has no task list: its count stands there.
     if places.count.is_none() || job.items.len() > 1 {
-        done.picked = tasks(ui, places.tasks, (job, repos.job_stamp()), palette, dialogs);
+        let kept = (&mut dialogs.tasks_scroll, &mut dialogs.shown);
+        done.picked = tasks(ui, places.tasks, (job, repos.job_stamp()), palette, kept, (DIALOG_LIST, &overlay::fresh_click));
     }
-    (done.view, done.scrolled) = output(ui, places.output, job, palette, dialogs);
+    (done.view, done.scrolled) = output(ui, places.output, job, palette, &mut dialogs.wheel);
     let widths: Vec<f32> = buttons.iter().map(|button| widgets::button_width(ui, button.words)).collect();
     for (place, button) in overlay::buttons(places.buttons, &widths).into_iter().zip(&buttons) {
         match button.press {
@@ -359,32 +368,58 @@ fn act(repos: &mut Repos, done: Done) {
     }
 }
 
-/// Draws the tasks of `job`, the core's run `run`, in the box at `rect`: one row each, the shown one on the selection's fill, scrolled by
-/// the wheel. Says which one was clicked.
-fn tasks(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dialogs: &mut Dialogs) -> Option<usize> {
+/// The names a list of task rows ([`tasks`]) keeps its presses, its rows' tints and its bars under: one set for each
+/// list, so two lists drawn in one frame (the dialog over the Last update page) keep theirs apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ListIds {
+    /// A row's press, with its place.
+    pub(crate) row: &'static str,
+    /// A row's tint, with the run and its place.
+    pub(crate) chosen: &'static str,
+    /// A row's bar, with its place ([`task_row`]).
+    pub(crate) bar: &'static str,
+}
+
+/// The names of the progress dialog's task list: those it always had.
+pub(crate) const DIALOG_LIST: ListIds = ListIds { row: "dialog-task", chosen: "dialog-task-chosen", bar: DIALOG_TASK_BAR };
+
+/// Whether a press on a row of a task list acts: on an overlay, a fresh click ([`overlay::fresh_click`]).
+pub(crate) type Clicked<'a> = &'a dyn Fn(&Ui, &egui::Response) -> bool;
+
+/// Draws the tasks of `job`, the core's run `run`, in the box at `rect`: one row each, the shown one on the selection's
+/// fill, scrolled by the wheel. What the list keeps between frames is `scroll` (how far it is moved up) and `followed`
+/// (the task it showed last, so it follows a run that moves on); its names are `ids`, and a press on a row acts when
+/// `clicked` says so. Says which one was clicked. The progress dialog and the Last update page draw their tasks with it.
+pub(crate) fn tasks(
+    ui: &Ui,
+    rect: Rect,
+    (job, run): (&Job, u64),
+    palette: Palette,
+    (scroll, followed): (&mut f32, &mut Option<usize>),
+    (ids, clicked): (ListIds, Clicked<'_>),
+) -> Option<usize> {
     let inset = inset(ui, rect, palette);
     let most = (TASK_HEIGHT * rows(job.items.len()) - rect.height()).max(0.0);
     let shown = job.shown();
-    if dialogs.shown != Some(shown) {
-        dialogs.shown = Some(shown);
-        dialogs.tasks_scroll = follow(shown, dialogs.tasks_scroll, rect.height());
+    if *followed != Some(shown) {
+        *followed = Some(shown);
+        *scroll = follow(shown, *scroll, rect.height());
     }
-    dialogs.tasks_scroll = (dialogs.tasks_scroll - inset.wheel).clamp(0.0, most);
+    *scroll = (*scroll - inset.wheel).clamp(0.0, most);
     let last = job.items.len().saturating_sub(1);
     let mut picked = None;
     for (index, item) in job.items.iter().enumerate() {
-        let row =
-            Rect::from_min_size(pos2(rect.left(), rect.top() + rows(index) * TASK_HEIGHT - dialogs.tasks_scroll), vec2(rect.width(), TASK_HEIGHT));
+        let row = Rect::from_min_size(pos2(rect.left(), rect.top() + rows(index) * TASK_HEIGHT - *scroll), vec2(rect.width(), TASK_HEIGHT));
         let visible = row.intersect(rect);
         if !visible.is_positive() {
             continue;
         }
-        if overlay::fresh_click(ui, &ui.interact(visible, Id::unique(("dialog-task", index)), Sense::CLICK)) {
+        if clicked(ui, &ui.interact(visible, Id::unique((ids.row, index)), Sense::CLICK)) {
             picked = Some(index);
         }
         // A task keeps its place in its run: the run (`run`, the core's stamp) and its index name its tint, so a new
         // run does not take on the last one's.
-        let chosen = widgets::tint(ui.ctx(), Id::unique(("dialog-task-chosen", run, index)), index == shown, Color32::TRANSPARENT, palette.selection);
+        let chosen = widgets::tint(ui.ctx(), Id::unique((ids.chosen, run, index)), index == shown, Color32::TRANSPARENT, palette.selection);
         if chosen != Color32::TRANSPARENT {
             inset.painter.rect_filled(visible, row_corners(visible, rect), chosen);
         }
@@ -392,7 +427,7 @@ fn tasks(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dia
             let y = row.bottom() - HAIRLINE / 2.0;
             inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
         }
-        task_row(ui, &inset.painter, row, (item, run, index), DIALOG_TASK_BAR, palette);
+        task_row(ui, &inset.painter, dialog_columns(row), (item, run, index), ids.bar, palette);
     }
     picked
 }
@@ -413,20 +448,57 @@ fn row_corners(visible: Rect, rect: Rect) -> CornerRadius {
     }
 }
 
-/// Draws one task's row at `row` with `painter`: its name, its bar (none while it waits; easing to its fill while it
-/// runs, named by `bars` (one name for each list that draws task rows), the run `run` and its place `index`) and its
-/// state in the core's words. The progress dialog's task list draws its rows with it, and the Queue page the items of
-/// the run: one look for both.
-pub(crate) fn task_row(ui: &Ui, painter: &Painter, row: Rect, (item, run, index): (&Item, u64, usize), bars: &str, palette: Palette) {
-    let y = row.center().y;
+/// A column of a task's row: where it starts and how wide it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Column {
+    /// Where it starts.
+    pub(crate) left: f32,
+    /// How wide it is: its words are cut with an ellipsis past it.
+    pub(crate) width: f32,
+}
+
+/// Where the parts of a task's row lie: the height its line is centred on, its name's column, its bar's (none: no
+/// bar) and its state's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TaskColumns {
+    /// The height the row's words and bar are centred on.
+    pub(crate) y: f32,
+    /// The name.
+    pub(crate) name: Column,
+    /// The bar, when the row has room for one.
+    pub(crate) bar: Option<Column>,
+    /// The state, in the core's words.
+    pub(crate) state: Column,
+}
+
+/// The progress dialog's columns of a task's row at `row`: the name [`TASK_NAME`] wide after [`TASK_PAD`], the bar
+/// [`TASK_BAR`] wide, the state to the row's end less [`TASK_PAD`].
+pub(crate) fn dialog_columns(row: Rect) -> TaskColumns {
+    let left = row.left() + TASK_PAD;
+    let bar_left = left + TASK_NAME + TASK_PAD;
+    let state_left = bar_left + TASK_BAR + TASK_PAD;
+    TaskColumns {
+        y: row.center().y,
+        name: Column { left, width: TASK_NAME },
+        bar: Some(Column { left: bar_left, width: TASK_BAR }),
+        state: Column { left: state_left, width: row.right() - TASK_PAD - state_left },
+    }
+}
+
+/// Draws one task's row in the columns `columns` with `painter`: its name, its bar (none while it waits; easing to its
+/// fill while it runs, named by `bars` (one name for each list that draws task rows), the run `run` and its place
+/// `index`) and its state in the core's words. The progress dialog's and the Last update page's task lists draw their
+/// rows with it in the dialog's columns ([`dialog_columns`]), and the Queue page the items of the run in its run row's:
+/// one look for all.
+pub(crate) fn task_row(ui: &Ui, painter: &Painter, columns: TaskColumns, (item, run, index): (&Item, u64, usize), bars: &str, palette: Palette) {
+    let y = columns.y;
     let medium = font(TEXT, assets::medium_family());
     let regular = font(TEXT, FontFamily::Proportional);
-    let left = row.left() + TASK_PAD;
-    painter.text(pos2(left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.name, &medium, TASK_NAME, ui), medium.clone(), palette.on_glass);
-    let bar = Rect::from_min_size(pos2(left + TASK_NAME + TASK_PAD, y - PROGRESS_HEIGHT / 2.0), vec2(TASK_BAR, PROGRESS_HEIGHT));
-    if item.state != ItemState::Waiting {
+    let name = widgets::ellipsis(&item.name, &medium, columns.name.width, ui);
+    painter.text(pos2(columns.name.left, y), egui::Align2::LEFT_CENTER, name, medium.clone(), palette.on_glass);
+    if let Some(bar) = columns.bar.filter(|_| item.state != ItemState::Waiting) {
         let fill = eased(ui.ctx(), (Id::unique((bars, index)), run), item.bar_fill(), item.state == ItemState::Running);
-        draw_bar(painter, bar.min, TASK_BAR, fill, palette);
+        draw_bar(painter, pos2(bar.left, y - PROGRESS_HEIGHT / 2.0), bar.width, fill, palette);
     }
     let colour = match item.state {
         ItemState::Waiting => palette.quiet,
@@ -435,9 +507,8 @@ pub(crate) fn task_row(ui: &Ui, painter: &Painter, row: Rect, (item, run, index)
     };
     // The running task's state is in the medium face, as the design sets it; the others in the regular one.
     let words = if item.state == ItemState::Running { medium } else { regular };
-    let state_left = bar.right() + TASK_PAD;
-    let room = row.right() - TASK_PAD - state_left;
-    painter.text(pos2(state_left, y), egui::Align2::LEFT_CENTER, widgets::ellipsis(&item.short_state(), &words, room, ui), words, colour);
+    let state = widgets::ellipsis(&item.short_state(), &words, columns.state.width, ui);
+    painter.text(pos2(columns.state.left, y), egui::Align2::LEFT_CENTER, state, words, colour);
 }
 
 /// What a bar of the dialog kept of its fill between frames ([`eased`]).
@@ -549,8 +620,10 @@ fn whole_folder_on_hover(ui: &Ui, header: &Header, rect: Rect, folder: &str) {
 }
 
 /// Draws the shown task's output in the box at `rect`, the newest line at the bottom, in the 12-point monospaced
-/// face. Gives how many lines the box shows, and how many lines the wheel scrolled it back.
-fn output(ui: &Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dialogs) -> (usize, isize) {
+/// face: only the lines the box shows are laid out. Gives how many lines the box shows, and how many lines the wheel
+/// scrolled it back; `wheel` keeps the turn that does not come to a whole line yet. The progress dialog and the Last
+/// update page draw their output with it.
+pub(crate) fn output(ui: &Ui, rect: Rect, job: &Job, palette: Palette, wheel: &mut f32) -> (usize, isize) {
     let inset = inset(ui, rect, palette);
     let view = output_rows(rect.height());
     let mono = font(OUTPUT_TEXT, FontFamily::Monospace);
@@ -562,10 +635,10 @@ fn output(ui: &Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dialog
             inset.painter.text(pos2(rect.left() + OUTPUT_PAD, top), egui::Align2::LEFT_TOP, words, mono.clone(), palette.on_glass);
         }
     }
-    dialogs.wheel += inset.wheel;
+    *wheel += inset.wheel;
     let step = OUTPUT_LINE + OUTPUT_GAP;
-    let lines = (dialogs.wheel / step).trunc();
-    dialogs.wheel -= lines * step;
+    let lines = (*wheel / step).trunc();
+    *wheel -= lines * step;
     #[expect(clippy::cast_possible_truncation, reason = "a frame's wheel turn is a few lines")]
     let lines = lines as isize;
     (view, lines)
@@ -642,34 +715,42 @@ mod tests {
 
     #[test]
     fn a_task_row_draws_what_the_dialog_drew() {
-        // A run with a task of each state: done, failed, running part of the way (its bar easing), and waiting.
-        let mut job =
-            Job::new("Updating 4 repositories", ["api", "web", "homelab", "a-name-far-too-long-for-its-column"].map(str::to_owned).to_vec(), 0);
-        for event in [
-            JobEvent::Start(0),
-            JobEvent::Done(0, String::new()),
-            JobEvent::Start(1),
-            JobEvent::Failed(1, "boom".to_owned()),
-            JobEvent::Start(2),
-            JobEvent::Steps(3, 4),
-        ] {
-            job.on(event);
-        }
+        // A run with a task of each state: done, failed, running part of the way, and waiting. Its first frame is drawn
+        // by the old row at 1 of 4 steps, so the running bar's fill is kept under the name the dialog always kept it
+        // under; then it is at 3 of 4, and 4 of 4 a frame later: the frames after the first are on the bar's way from
+        // the kept fill, which a row that kept its fill under another name would not be (it would start afresh).
         let paint = |before: bool| -> Vec<Vec<String>> {
             let ctx = context();
             crate::motion::set_on(&ctx, true);
-            (0..4)
+            let names = ["api", "web", "homelab", "a-name-far-too-long-for-its-column"].map(str::to_owned).to_vec();
+            let mut job = Job::new("Updating 4 repositories", names, 0);
+            for event in [
+                JobEvent::Start(0),
+                JobEvent::Done(0, String::new()),
+                JobEvent::Start(1),
+                JobEvent::Failed(1, "boom".to_owned()),
+                JobEvent::Start(2),
+                JobEvent::Steps(1, 4),
+            ] {
+                job.on(event);
+            }
+            (0..5)
                 .map(|frame| {
+                    match frame {
+                        1 => job.on(JobEvent::Steps(3, 4)),
+                        2 => job.on(JobEvent::Steps(4, 4)),
+                        _ => {}
+                    }
                     let input = RawInput { screen_rect: Some(window()), time: Some(1.0 + 0.05 * f64::from(frame)), ..Default::default() };
                     let output = ctx.run_ui(input, |ui| {
                         for mode in [crate::theme::Mode::Light, crate::theme::Mode::Dark] {
                             let palette = crate::theme::palette(mode);
                             for (index, item) in job.items.iter().enumerate() {
                                 let row = Rect::from_min_size(pos2(40.0, 60.0 + TASK_HEIGHT * rows(index)), vec2(PROGRESS_WIDTH, TASK_HEIGHT));
-                                if before {
+                                if before || frame == 0 {
                                     task_before(ui, ui.painter(), row, (item, 7, index), palette);
                                 } else {
-                                    task_row(ui, ui.painter(), row, (item, 7, index), DIALOG_TASK_BAR, palette);
+                                    task_row(ui, ui.painter(), dialog_columns(row), (item, 7, index), DIALOG_TASK_BAR, palette);
                                 }
                             }
                         }
@@ -682,7 +763,228 @@ mod tests {
         };
         let (before, now) = (paint(true), paint(false));
         assert!(before.iter().all(|frame| frame.len() >= 4 * 3 * 2 - 2), "the rows painted too little: {before:?}");
+        // The running bar is on its way: each frame from the second draws it otherwise than the one before, and the third
+        // is not yet where it ends.
+        for pair in before.windows(2).take(3) {
+            assert_ne!(pair[0], pair[1], "the bar did not move");
+        }
+        assert_ne!(before[2], before[4], "the bar was not on its way");
         assert_eq!(now, before, "the dialog's task rows draw otherwise than they did");
+    }
+
+    /// The progress dialog's `plan` as it was before its line under the title became [`header_line`], kept word for
+    /// word.
+    fn plan_before(painter: &Painter, window: Rect, repos: &Repos) -> Option<(Header, Places)> {
+        let job = repos.job.as_ref()?;
+        let fetch = fetch_shown(repos);
+        let width = if fetch.is_some() { FETCH_WIDTH } else { PROGRESS_WIDTH } - 2.0 * DIALOG_PAD;
+        let line = match fetch.as_ref().and_then(|fetch| fetch.into.as_ref()) {
+            Some(folder) => super::into_line(painter, &folder.display().to_string(), width),
+            None => job.summary().to_string(),
+        };
+        let header = Header::new(painter, &job.title, &line, width);
+        let tasks = (fetch.is_none() || job.items.len() > 1).then_some(job.items.len());
+        let count = fetch.as_ref().map(|fetch| count_height(painter, &fetch.progress, width));
+        let places = places_with(window, header.height(), tasks, count);
+        Some((header, places))
+    }
+
+    /// The progress dialog's `show` as it was before its task list and its output became functions the Last update
+    /// page calls too, kept word for word (its task rows drawn by [`task_before`]).
+    fn show_before(ui: &mut Ui, header: &Header, places: Places, repos: &mut Repos, palette: Palette, dialogs: &mut Dialogs, scrim: bool) {
+        let fetch = fetch_shown(repos);
+        let Some(job) = repos.job.as_ref() else { return };
+        let running = job.running();
+        let buttons = progress_buttons(job);
+        let ids: Vec<Id> = buttons.iter().filter(|button| button.press.is_some()).map(|button| button.id()).collect();
+        overlay::walk(ui, &ids);
+        header.draw(ui, places.header, palette);
+        let mut done = Done::default();
+        if let Some(fetch) = &fetch {
+            if let Some(folder) = &fetch.into {
+                whole_folder_on_hover(ui, header, places.header, &folder.display().to_string());
+            }
+            if let Some(rect) = places.count {
+                count(ui, rect, &fetch.progress, (repos.job_stamp(), running), palette);
+            }
+        }
+        if places.count.is_none() || job.items.len() > 1 {
+            done.picked = tasks_before(ui, places.tasks, (job, repos.job_stamp()), palette, dialogs);
+        }
+        (done.view, done.scrolled) = output_before(ui, places.output, job, palette, dialogs);
+        let widths: Vec<f32> = buttons.iter().map(|button| widgets::button_width(ui, button.words)).collect();
+        for (place, button) in overlay::buttons(places.buttons, &widths).into_iter().zip(&buttons) {
+            match button.press {
+                Some(press) => {
+                    if widgets::button(ui, place, button.words, button.kind, palette, button.id()) {
+                        done.pressed = Some(press);
+                    }
+                }
+                None => widgets::button_off(ui, place, button.words, palette),
+            }
+        }
+        let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if done.pressed.is_none() && (escape || (scrim && !running)) {
+            done.pressed = Some(if running { Press::Hide } else { Press::Close });
+        }
+        act(repos, done);
+    }
+
+    /// The dialog's task list as it was, kept word for word (its rows by [`task_before`]).
+    fn tasks_before(ui: &mut Ui, rect: Rect, (job, run): (&Job, u64), palette: Palette, dialogs: &mut Dialogs) -> Option<usize> {
+        let inset = inset(ui, rect, palette);
+        let most = (TASK_HEIGHT * rows(job.items.len()) - rect.height()).max(0.0);
+        let shown = job.shown();
+        if dialogs.shown != Some(shown) {
+            dialogs.shown = Some(shown);
+            dialogs.tasks_scroll = follow(shown, dialogs.tasks_scroll, rect.height());
+        }
+        dialogs.tasks_scroll = (dialogs.tasks_scroll - inset.wheel).clamp(0.0, most);
+        let last = job.items.len().saturating_sub(1);
+        let mut picked = None;
+        for (index, item) in job.items.iter().enumerate() {
+            let row = Rect::from_min_size(
+                pos2(rect.left(), rect.top() + rows(index) * TASK_HEIGHT - dialogs.tasks_scroll),
+                vec2(rect.width(), TASK_HEIGHT),
+            );
+            let visible = row.intersect(rect);
+            if !visible.is_positive() {
+                continue;
+            }
+            if overlay::fresh_click(ui, &ui.interact(visible, Id::unique(("dialog-task", index)), Sense::CLICK)) {
+                picked = Some(index);
+            }
+            let chosen =
+                widgets::tint(ui.ctx(), Id::unique(("dialog-task-chosen", run, index)), index == shown, Color32::TRANSPARENT, palette.selection);
+            if chosen != Color32::TRANSPARENT {
+                inset.painter.rect_filled(visible, row_corners(visible, rect), chosen);
+            }
+            if index != last {
+                let y = row.bottom() - HAIRLINE / 2.0;
+                inset.painter.hline(row.x_range(), y, Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY)));
+            }
+            task_before(ui, &inset.painter, row, (item, run, index), palette);
+        }
+        picked
+    }
+
+    /// The dialog's output as it was, kept word for word.
+    fn output_before(ui: &Ui, rect: Rect, job: &Job, palette: Palette, dialogs: &mut Dialogs) -> (usize, isize) {
+        let inset = inset(ui, rect, palette);
+        let view = output_rows(rect.height());
+        let mono = font(OUTPUT_TEXT, FontFamily::Monospace);
+        let room = rect.width() - 2.0 * OUTPUT_PAD;
+        if let Some(item) = job.items.get(job.shown()) {
+            for (at, line) in visible_lines(&item.output, job.scroll, view).into_iter().enumerate() {
+                let top = rect.top() + OUTPUT_PAD + rows(at) * (OUTPUT_LINE + OUTPUT_GAP);
+                let words = widgets::ellipsis(line, &mono, room, ui);
+                inset.painter.text(pos2(rect.left() + OUTPUT_PAD, top), egui::Align2::LEFT_TOP, words, mono.clone(), palette.on_glass);
+            }
+        }
+        dialogs.wheel += inset.wheel;
+        let step = OUTPUT_LINE + OUTPUT_GAP;
+        let lines = (dialogs.wheel / step).trunc();
+        dialogs.wheel -= lines * step;
+        #[expect(clippy::cast_possible_truncation, reason = "a frame's wheel turn is a few lines")]
+        let lines = lines as isize;
+        (view, lines)
+    }
+
+    /// Each shape of `shapes` as text, a text by its words, faces, place and colours (where its glyphs lie in the
+    /// font's atlas depends on what was laid out before it).
+    fn shapes_said(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        shapes
+            .iter()
+            .map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => format!(
+                    "{:?} {:?} {:?} at {:?} in {:?} {:?} {:?}",
+                    clipped.clip_rect,
+                    text.galley.text(),
+                    text.galley.job.sections,
+                    text.pos,
+                    text.galley.rect,
+                    text.fallback_color,
+                    text.override_text_color
+                ),
+                shape => format!("{:?} {shape:?}", clipped.clip_rect),
+            })
+            .collect()
+    }
+
+    /// The core of the demo with the run `set_up` gives it.
+    fn repos_with(set_up: fn(&mut Repos)) -> Repos {
+        let mut repos = crate::demo::repos();
+        set_up(&mut repos);
+        repos
+    }
+
+    /// What the progress dialog of the core `set_up` makes paints in five frames, with the code as it was (`before`) or
+    /// as it is, light and dark, the pointer over the output and the wheel turned in the third frame; and what the core
+    /// was left with (the picked task, the scroll, the view).
+    fn paint_dialog(set_up: fn(&mut Repos), before: bool) -> (Vec<Vec<String>>, (Option<usize>, usize, usize)) {
+        let ctx = context();
+        crate::motion::set_on(&ctx, true);
+        let mut repos = repos_with(set_up);
+        let mut dialogs = Dialogs::default();
+        let mut frames = Vec::new();
+        for frame in 0..5 {
+            let mode = if frame % 2 == 0 { crate::theme::Mode::Light } else { crate::theme::Mode::Dark };
+            let mut events = Vec::new();
+            if frame == 2 {
+                // Over the output of the dialog in the design's window: the wheel scrolls it back a line or two.
+                events.push(Event::PointerMoved(pos2(720.0, 560.0)));
+                events.push(wheel(60.0));
+            }
+            let input = RawInput { screen_rect: Some(window()), time: Some(1.0 + 0.05 * f64::from(frame)), events, ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                let palette = crate::theme::palette(mode);
+                if before {
+                    let (header, places) = plan_before(ui.painter(), window(), &repos).expect("no run");
+                    show_before(ui, &header, places, &mut repos, palette, &mut dialogs, false);
+                } else {
+                    let Some(Plan(super::super::Planned::Dialog(header, Parts::Progress(places)))) = plan(ui.painter(), window(), &repos) else {
+                        panic!("not the progress dialog")
+                    };
+                    show(ui, &header, places, &mut repos, palette, &mut dialogs, false);
+                }
+            });
+            frames.push(shapes_said(&output.shapes));
+            output.drop_without_applying_deltas();
+        }
+        let job = repos.job.as_ref().expect("the run went");
+        (frames, (job.picked, job.scroll, job.view))
+    }
+
+    /// A run the dialog is drawn over, by name, and what sets it up in the demo's core.
+    type State = (&'static str, fn(&mut Repos));
+
+    #[test]
+    fn the_dialog_draws_what_it_drew() {
+        // The demo's fetch of forks opens the forks screen through the core: held, it runs nothing, as the demo's own
+        // test of it holds.
+        let _live = crate::session::tests::live_git();
+        let states: [State; 4] = [
+            ("a running run", |repos| crate::demo::show(repos, "progress").unwrap()),
+            ("an ended run", |repos| {
+                crate::demo::show(repos, "progress").unwrap();
+                repos.job.as_mut().unwrap().finish(Ok("Updated 2.".to_owned()), false);
+            }),
+            ("a failed task picked", |repos| {
+                crate::demo::queue_run(repos);
+                repos.end_held_job(Err("Updated 1, 1 failed: web".to_owned()));
+                repos.pick_job_at(1);
+            }),
+            ("a fork fetch", |repos| crate::demo::show(repos, crate::demo::FORKS_FETCHING).unwrap()),
+        ];
+        for (name, set_up) in states {
+            let (before, left_before) = paint_dialog(set_up, true);
+            let (now, left_now) = paint_dialog(set_up, false);
+            assert!(before.iter().all(|frame| frame.len() > 10), "{name}: the dialog painted too little: {before:?}");
+            for (frame, (now, before)) in now.iter().zip(&before).enumerate() {
+                assert_eq!(now, before, "{name}, frame {frame}: the dialog draws otherwise than it did");
+            }
+            assert_eq!(left_now, left_before, "{name}: the core was left otherwise");
+        }
     }
 
     #[test]
