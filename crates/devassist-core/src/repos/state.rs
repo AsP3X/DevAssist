@@ -1277,7 +1277,9 @@ impl Repos {
     /// Home's headline: "2 of your 12 clones are behind", "1 of your 12
     /// clones is behind", "Your 12 clones are up to date", "Your clone is
     /// up to date", "Your clone is behind", "No clones yet", and
-    /// "Checking your clones…" while the first check runs.
+    /// "Checking your clones…" while the first check runs. Until a fetch
+    /// has reached a remote nothing is said to be up to date: "You have 12
+    /// clones", "You have 1 clone" (what is known to be behind is said).
     pub fn home_headline(&self) -> String {
         let clones = self.installed.len();
         if clones == 0 {
@@ -1286,7 +1288,11 @@ impl Repos {
         if self.first_check_runs() {
             return "Checking your clones…".to_string();
         }
-        match (clones, self.behind_count()) {
+        let behind = self.behind_count();
+        if self.fetched_at.is_none() && behind == 0 {
+            return format!("You have {}", clones_words(clones));
+        }
+        match (clones, behind) {
             (1, 0) => "Your clone is up to date".to_string(),
             (1, _) => "Your clone is behind".to_string(),
             (_, 0) => format!("Your {clones} clones are up to date"),
@@ -1334,6 +1340,17 @@ impl Repos {
         }
         let now = Instant::now();
         self.fetched_at = Some(now.checked_sub(ago).unwrap_or(now));
+    }
+
+    /// Gives a held session `wish` as one that waits behind the others,
+    /// as a story tells it (`running`): nothing is said and nothing else
+    /// changes, as when a player was handed it while a run played. A
+    /// player that listens takes it in its turn (`take_held_wish`). A
+    /// live session gets nothing here.
+    pub fn hold_waiting(&mut self, wish: HeldWish) {
+        if self.work_held {
+            self.held_queue.push_back(wish);
+        }
     }
 
     /// What runs and what waits, as Home and the Queue list it: first the
@@ -11929,6 +11946,30 @@ mod tests {
         assert_eq!(app.tool_summary(), "3 clones · 1 behind");
     }
 
+    /// `clones(count, behind)` after a fetch that reached a remote.
+    fn fetched_clones(count: usize, behind: usize) -> Repos {
+        let mut app = clones(count, behind);
+        app.fetched_at = Some(Instant::now());
+        app
+    }
+
+    #[test]
+    fn before_any_fetch_the_headline_says_how_many_clones_and_never_up_to_date() {
+        assert_eq!(clones(12, 0).home_headline(), "You have 12 clones");
+        assert_eq!(clones(1, 0).home_headline(), "You have 1 clone");
+        // What is known to be behind is said all the same.
+        assert_eq!(
+            clones(12, 2).home_headline(),
+            "2 of your 12 clones are behind"
+        );
+        assert_eq!(clones(1, 1).home_headline(), "Your clone is behind");
+        assert_eq!(clones(0, 0).home_headline(), "No clones yet");
+        // While the first check runs it is still checking.
+        let mut app = clones(12, 0);
+        app.fetching = true;
+        assert_eq!(app.home_headline(), "Checking your clones…");
+    }
+
     #[test]
     fn the_headline_names_how_many_are_behind_and_has_words_for_one_none_and_nothing() {
         assert_eq!(
@@ -11940,10 +11981,13 @@ mod tests {
             "1 of your 12 clones is behind"
         );
         assert_eq!(
-            clones(12, 0).home_headline(),
+            fetched_clones(12, 0).home_headline(),
             "Your 12 clones are up to date"
         );
-        assert_eq!(clones(1, 0).home_headline(), "Your clone is up to date");
+        assert_eq!(
+            fetched_clones(1, 0).home_headline(),
+            "Your clone is up to date"
+        );
         assert_eq!(clones(1, 1).home_headline(), "Your clone is behind");
         assert_eq!(clones(0, 0).home_headline(), "No clones yet");
         assert_eq!(
@@ -12040,8 +12084,9 @@ mod tests {
         land_round(&mut app, &[false, false, false]);
         assert!(!app.fetching);
         assert_eq!(app.fetched_words(Instant::now()), "Not fetched yet.");
-        // The first check is over: the headline counts what is known.
-        assert_eq!(app.home_headline(), "Your 4 clones are up to date");
+        // The first check is over: the headline counts what is known, and
+        // claims no "up to date" that no fetch has shown.
+        assert_eq!(app.home_headline(), "You have 4 clones");
         // An earlier good fetch is kept, not cleared.
         let earlier = Instant::now();
         app.fetched_at = Some(earlier);
@@ -12226,6 +12271,36 @@ mod tests {
                 ("Update all".to_string(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_story_gives_a_held_core_a_waiting_wish_silently_and_a_live_one_nothing() {
+        let mut app = played_app();
+        app.hold_job(Job::new("Updating api", vec!["api".into()], 0));
+        let (status, stamp, marked) = (app.status.clone(), app.status_stamp(), app.marked.clone());
+        let wish = || HeldWish::Update {
+            names: vec!["docs".into()],
+            skipped: None,
+        };
+        app.hold_waiting(wish());
+        assert_eq!(
+            rows(&app),
+            vec![
+                ("Updating api".to_string(), false),
+                ("Update docs".to_string(), true),
+            ]
+        );
+        assert_eq!(app.waiting_count(), 1);
+        // Nothing is said, nothing else changes, and no player is asked to listen.
+        assert_eq!(
+            (app.status.clone(), app.status_stamp(), app.marked.clone()),
+            (status, stamp, marked)
+        );
+        assert_eq!(app.take_held_wish(), None, "the run still plays");
+        // A live core is given nothing.
+        let mut live = grouped_app();
+        live.hold_waiting(wish());
+        assert_eq!(live.waiting_count(), 0);
     }
 
     #[test]

@@ -376,9 +376,9 @@ impl Pages {
             // As the forks' plan shows it: cut when the top row's controls need the room.
             title: forks.as_ref().map(|forks| forks.title().to_owned()),
             forks,
-            home: (page == Page::Home).then(|| home_screen::plan(&layout)),
-            queue: (page == Page::Queue).then(|| queue_screen::plan(&layout)),
-            last: (page == Page::LastUpdate).then(|| last_screen::plan(&layout)),
+            home: (page == Page::Home).then(|| home_screen::plan(&layout, session)),
+            queue: (page == Page::Queue).then(|| queue_screen::plan(&layout, session)),
+            last: (page == Page::LastUpdate).then(|| last_screen::plan(&layout, session)),
             status: repos.and_then(forks_screen::status),
             layout,
         }
@@ -481,35 +481,35 @@ impl Pages {
             // The table and the forks hear `l` and a click on the status bar themselves.
             repos_screen::show(ui, &planned.layout, planned.plan.as_ref(), session, sheet, mode, &mut self.screen, keys);
         } else {
-            let (layout, run) = (&planned.layout, session.repos().is_some_and(|repos| repos.job.is_some()));
+            let layout = &planned.layout;
             let asked = if let Some(plan) = &planned.home {
-                home_screen::show(ui, layout, plan, sheet, run, keys)
+                home_screen::show(ui, layout, plan, session, sheet, mode, keys)
             } else if let Some(plan) = &planned.queue {
-                queue_screen::show(ui, layout, plan, sheet, run, keys)
+                queue_screen::show(ui, layout, plan, session, sheet, mode, keys)
             } else if let Some(plan) = &planned.last {
-                last_screen::show(ui, layout, plan, sheet, run, keys)
+                last_screen::show(ui, layout, plan, session, sheet, mode, keys)
             } else {
                 shell::placeholder(ui, layout.panel, sheet, theme::palette(mode));
-                shell::run_asked(ui, layout.status, run, keys)
+                shell::run_asked(ui, layout.status, session.repos().is_some_and(|repos| repos.job.is_some()), keys)
             };
             apply(asked, session, &mut self.page);
         }
     }
 }
 
-/// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), or asks
-/// `session`'s repositories to stop all their work or to show their hidden run. What comes after one that opened a
-/// dialog is no longer the screen's.
+/// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), also
+/// when the settings could not be read and nothing is loaded, or asks `session`'s repositories to stop all their work or
+/// to show their hidden run. What comes after one that opened a dialog is no longer the screen's.
 fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) {
     for command in commands {
-        let Some(repos) = session.repos_mut() else { return };
-        if dialogs::which(repos).is_some() {
+        if session.repos().is_some_and(|repos| dialogs::which(repos).is_some()) {
             return;
         }
-        match command {
-            shell::Command::Go(to) => *page = to,
-            shell::Command::CancelAll => repos.cancel_work(),
-            shell::Command::ShowRun => repos.show_job(),
+        match (command, session.repos_mut()) {
+            (shell::Command::Go(to), _) => *page = to,
+            (shell::Command::CancelAll, Some(repos)) => repos.cancel_work(),
+            (shell::Command::ShowRun, Some(repos)) => repos.show_job(),
+            (shell::Command::CancelAll | shell::Command::ShowRun, None) => {}
         }
     }
 }
@@ -1491,6 +1491,16 @@ pub(crate) mod tests {
             assert_eq!(window.pages.page, page);
             assert!(!window.repaint, "{page:?} at rest asks for frames");
         }
+        // Home with a run: once its bar has eased in, only its loader asks for frames, one a [`theme::SPINNER_FRAME`],
+        // never at once.
+        let mut repos = demo::repos();
+        demo::show(&mut repos, demo::RUNNING).unwrap();
+        let mut window = Running::new(true, true, Session::demo(repos));
+        window.pages.page = Page::Home;
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(!window.repaint, "Home with a run asks for frames at once");
     }
 
     /// The row of `page` in the sidebar of `window`.
@@ -1538,6 +1548,174 @@ pub(crate) mod tests {
         let mut asked = Session::playing_demo(repos);
         apply(vec![shell::Command::CancelAll], &mut asked, &mut page);
         assert!(asked.repos().unwrap().job.as_ref().unwrap().cancelling, "the run was not asked to stop");
+        // Settings that could not be read: nothing is loaded, yet a page is still gone to; the rest asks nothing.
+        let mut broken = Session::Broken("line 1: theme is light, dark or system".to_owned());
+        let mut page = Page::Home;
+        apply(vec![shell::Command::CancelAll, shell::Command::ShowRun, shell::Command::Go(Page::Docker)], &mut broken, &mut page);
+        assert_eq!(page, Page::Docker, "a broken session went to no page");
+        apply(vec![shell::Command::Go(Page::Repositories)], &mut broken, &mut page);
+        assert_eq!(page, Page::Repositories);
+    }
+
+    #[test]
+    fn the_ways_between_pages_follow_the_sidebars_rows() {
+        // `way` reads the order of `Page::ALL`: it must be the sidebar's, row by row.
+        let rows: Vec<Page> =
+            shell::page_rows(shell::layout(egui::vec2(1440.0, 900.0), true, false).sidebar).into_iter().map(|(page, _)| page).collect();
+        assert_eq!(rows, Page::ALL, "the sidebar's rows and the pages' order differ");
+        for (index, from) in rows.iter().enumerate() {
+            for (other, to) in rows.iter().enumerate() {
+                let wanted = match index.cmp(&other) {
+                    std::cmp::Ordering::Less => Some(Way::Down),
+                    std::cmp::Ordering::Greater => Some(Way::Up),
+                    std::cmp::Ordering::Equal => None,
+                };
+                assert_eq!(way(&On::of(*from), &On::of(*to)), wanted, "{from:?} to {to:?}");
+            }
+        }
+    }
+
+    /// A window on Home over the demo set up by `set_up`, at rest, motion off.
+    pub(crate) fn home(set_up: impl FnOnce(&mut Repos), session: impl FnOnce(Repos) -> Session) -> Running {
+        let mut repos = demo::repos();
+        set_up(&mut repos);
+        let mut window = Running::new(false, true, session(repos));
+        window.pages.page = Page::Home;
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        window
+    }
+
+    /// Home's plan in `window` as its pages plan it.
+    fn home_plan(window: &Running) -> home_screen::Plan {
+        home_screen::plan(&window.layout(), &window.session)
+    }
+
+    /// The middle of the words `words` in the last frame of `window`, where they were painted (their left end and
+    /// centre line for words drawn from their left, as Home draws them) nudged into them.
+    fn on_words(window: &Running, words: &str) -> egui::Pos2 {
+        let (at, _) = window.ink(words).unwrap_or_else(|| panic!("{words} is not drawn"));
+        at + egui::vec2(4.0, 6.0)
+    }
+
+    #[test]
+    fn open_repositories_and_open_docker_go_to_their_pages() {
+        for (button, page) in [(home_screen::OPEN_REPOSITORIES, Page::Repositories), (home_screen::OPEN_DOCKER, Page::Docker)] {
+            for broken in [false, true] {
+                let mut window = if broken {
+                    let mut window = Running::new(false, true, Session::Broken("line 1: theme is light, dark or system".to_owned()));
+                    window.pages.page = Page::Home;
+                    window.frame(0.0, Vec::new());
+                    window.frame(0.1, Vec::new());
+                    window
+                } else {
+                    home(|_| {}, Session::demo)
+                };
+                let at = on_words(&window, button);
+                window.click(at, 0.01);
+                window.frame(0.01, Vec::new());
+                assert_eq!(window.pages.page, page, "{button}, broken {broken}");
+            }
+        }
+    }
+
+    #[test]
+    fn home_says_the_cores_words_with_no_clones_and_with_settings_that_failed() {
+        let said = |window: &Running| -> Vec<String> { window.inks.iter().map(|(words, ..)| words.clone()).collect() };
+        // The drawing's twelve: the core's headline, the time of its fetch and the window's own Docker sentence.
+        let window = home(|_| {}, Session::demo);
+        let repos = window.session.repos().unwrap();
+        assert!(window.ink(&repos.home_headline()).is_some(), "no headline: {:?}", said(&window));
+        assert!(window.ink(&format!("{} {}", repos.fetched_words(Instant::now()), home_screen::DOCKER_NOT_ASKED)).is_some(), "{:?}", said(&window));
+        assert!(window.ink(&repos.home_state().0).is_some() && window.ink(devassist_core::repos::state::NOTHING_RUNS).is_some());
+        // No clones at all: the core's words, and no "0 of your 0".
+        let mut empty = Repos::offline(devassist_core::repos::state::testing::test_settings());
+        empty.hold_work();
+        let mut window = Running::new(false, true, Session::demo(empty));
+        window.pages.page = Page::Home;
+        window.frame(0.0, Vec::new());
+        window.frame(0.1, Vec::new());
+        assert_eq!(window.session.repos().unwrap().home_headline(), "No clones yet");
+        let texts = said(&window);
+        assert!(texts.iter().filter(|words| *words == "No clones yet").count() >= 2, "the headline and the card's state: {texts:?}");
+        assert!(!texts.iter().any(|words| words.contains("0 of your") || words.contains("0 clones")), "{texts:?}");
+        // Settings that failed to load: the window's words for it and the reason, the cards' buttons still there.
+        let reason = "line 1: theme is light, dark or system";
+        let mut window = Running::new(false, true, Session::Broken(reason.to_owned()));
+        window.pages.page = Page::Home;
+        window.frame(0.0, Vec::new());
+        window.frame(0.1, Vec::new());
+        let texts = said(&window);
+        assert!(window.ink(crate::repos_screen::BROKEN).is_some() && window.ink(reason).is_some(), "{texts:?}");
+        assert!(window.ink(home_screen::OPEN_REPOSITORIES).is_some() && window.ink(home_screen::OPEN_DOCKER).is_some(), "{texts:?}");
+        assert!(!texts.iter().any(|words| words.contains("clones are") || words.contains("Fetched") || words.contains("0 clones")), "{texts:?}");
+    }
+
+    #[test]
+    fn cancel_all_asks_the_core_once_and_is_off_while_cancelling() {
+        // A demo that plays: its held run is the player's to stop, so the core marks it cancelling and drops what waits.
+        let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::playing_demo);
+        assert!(window.ink(home_screen::CANCEL_ALL).is_some() && window.ink(home_screen::CANCELLING).is_none());
+        let at = on_words(&window, home_screen::CANCEL_ALL);
+        // A double click: one press.
+        window.click(at, 0.01);
+        window.click(at, 0.01);
+        window.frame(0.01, Vec::new());
+        let repos = window.session.repos().unwrap();
+        assert!(repos.job.as_ref().is_some_and(|job| job.cancelling), "the run was not asked to stop");
+        assert_eq!(repos.waiting_count(), 0, "what waited was not dropped");
+        assert!(window.ink(home_screen::CANCELLING).is_some() && window.ink(home_screen::CANCEL_ALL).is_none(), "the button does not say so");
+        let (_, ink) = window.ink(home_screen::CANCELLING).unwrap();
+        let off = theme::palette(Mode::Light).on_glass.gamma_multiply(theme::BUTTON_OFF_OPACITY);
+        assert_eq!(ink, off, "the button is not off");
+        // Pressed again while cancelling: nothing more is asked, nothing said.
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.click(on_words(&window, home_screen::CANCELLING), 0.5);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the core was asked again");
+        assert_eq!(window.pages.page, Page::Home);
+    }
+
+    #[test]
+    fn a_click_on_the_running_row_shows_its_dialog_and_a_waiting_row_does_nothing() {
+        let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the run is not hidden");
+        let rows = home_plan(&window).rows;
+        assert_eq!(rows.len(), 2);
+        let stamp = window.session.repos().unwrap().status_stamp();
+        window.click(rows[1].center(), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the waiting row showed something");
+        assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the waiting row asked the core");
+        window.click(rows[0].center(), 0.5);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress), "the running row showed no run");
+        assert_eq!(window.pages.page, Page::Home, "the dialog took the window to another page");
+    }
+
+    #[test]
+    fn a_row_whose_run_ended_under_the_press_does_nothing() {
+        for next in [false, true] {
+            let mut window = home(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+            let row = home_plan(&window).rows[0].center();
+            let [moved, down, up] = clicked(row);
+            window.frame(0.01, moved);
+            window.frame(0.01, down);
+            // The run ends between the press and its letting go; with `next`, another run starts in its row.
+            let repos = window.session.repos_mut().unwrap();
+            repos.end_held_job(Ok("Updated customer-portal-i18n.".to_owned()));
+            repos.hide_job();
+            if next {
+                repos.hold_job(devassist_core::repos::state::update_job(vec!["web".to_owned()], None));
+                repos.hide_job();
+            }
+            let stamp = window.session.repos().unwrap().status_stamp();
+            window.frame(0.01, up);
+            window.frame(0.01, Vec::new());
+            assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "next {next}: the press showed a run");
+            assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "next {next}: the press asked the core");
+        }
     }
 
     #[test]

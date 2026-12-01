@@ -396,6 +396,53 @@ fn perf_played_run() {
     }
 }
 
+/// How many tasks wait behind the run in the long queue Home is measured with.
+const LONG_QUEUE: usize = 200;
+
+/// A window of `repos` on Home, motion on, the sidebar shown, at rest, then measured.
+fn home_window(repos: Repos) -> Running {
+    let mut window = Running::new(true, true, Session::demo(repos));
+    window.pages.page = crate::shell::Page::Home;
+    for _ in 0..WARM {
+        window.frame(STEP, Vec::new());
+    }
+    window.measure = true;
+    window
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_home() {
+    head("Home: at rest, with the drawing's run (its loader turns, so every frame draws), and with a long queue");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = home_window(demo::many(count));
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("home at rest", count), took);
+        }
+        let mut repos = demo::many(count);
+        demo::show(&mut repos, demo::RUNNING).unwrap();
+        let mut window = home_window(repos);
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("home with a run", count), took);
+        }
+        let mut repos = demo::many(count);
+        demo::show(&mut repos, demo::RUNNING).unwrap();
+        for index in 0..LONG_QUEUE {
+            let name = repos.installed[index % repos.installed.len()].folder.clone();
+            repos.hold_waiting(devassist_core::repos::state::HeldWish::Update { names: vec![name], skipped: None });
+        }
+        let mut window = home_window(repos);
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named(&format!("home with a run and {LONG_QUEUE} waiting"), count), took);
+        }
+        rows.print();
+    }
+}
+
 #[test]
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
 fn perf_parts() {

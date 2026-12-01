@@ -534,6 +534,67 @@ pub const FOCUS_RING: f32 = 2.0;
 /// The gap between that ring and its control, so the ring shows on an accent fill too.
 pub const FOCUS_GAP: f32 = 2.0;
 
+// Home (`v5-app.mjs` 252-279).
+/// The room around Home's welcome, its headline and the line under it, from the top, right, bottom and left
+/// (`Welcome`'s `padding: [24, 12, 12, 12]`).
+pub const HOME_WELCOME_PAD: [f32; 4] = [24.0, 12.0, 12.0, 12.0];
+/// The gap between the headline and the line under it (`Welcome`'s `gap: 8`).
+pub const HOME_WELCOME_GAP: f32 = 8.0;
+/// The size of Home's headline (`fontSize: 24`, medium).
+pub const HOME_HEADLINE: f32 = 24.0;
+/// The height of the headline's line: its size and a third (the design sets no line height; the plan's own).
+pub const HOME_HEADLINE_ROW: f32 = 32.0;
+/// The height of the line under the headline, a [`TEXT`] line of [`HOME_LINE_HEIGHT`] (the plan's own).
+pub const HOME_LINE_ROW: f32 = 20.0;
+/// The height of the two tool cards (`Tools`' `height: 216`).
+pub const HOME_CARD_HEIGHT: f32 = 216.0;
+/// The gap between the two cards, and between the welcome, the cards and "Running now" (`gap: 12`).
+pub const HOME_GAP: f32 = 12.0;
+/// The least width of a card beside the other: narrower, the cards stack (the plan's own: three lines of the
+/// Repositories card's words and its button keep their room).
+pub const HOME_CARD_MIN: f32 = 280.0;
+/// The room inside a card (`padding: 24`).
+pub const HOME_CARD_PAD: f32 = 24.0;
+/// The gap between a card's head, its words and its foot (`gap: 16`).
+pub const HOME_CARD_GAP: f32 = 16.0;
+/// The size of a card's icon (`icon(…, 24)`).
+pub const HOME_CARD_ICON: f32 = 24.0;
+/// The gap between a card's icon and its name, and between its state and its button (`gap: 12`).
+pub const HOME_CARD_ICON_GAP: f32 = 12.0;
+/// The size of a card's name (`fontSize: 16`, medium).
+pub const HOME_CARD_NAME: f32 = 16.0;
+/// The line height of a card's words, as a share of their size (`lineHeight: 1.45`).
+pub const HOME_LINE_HEIGHT: f32 = 1.45;
+/// The height of a card's plain button (`onPane`'s `height: 36`); its ends are round (`cornerRadius: 18`).
+pub const HOME_BUTTON_HEIGHT: f32 = 36.0;
+/// The room at either side of a plain button's words (`padding: [0, 16]`).
+pub const HOME_BUTTON_PAD: f32 = 16.0;
+/// The height of the head of "Running now" (`Head`'s `height: 44`).
+pub const HOME_RUNNING_HEAD: f32 = 44.0;
+/// The room before "Running now" and after "Cancel all" in the head (`padding: [0, 12, 0, 16]`).
+pub const HOME_RUNNING_HEAD_PAD: [f32; 2] = [16.0, 12.0];
+/// The height of "Cancel all" (`height: 28`); its ends are round (`cornerRadius: 14`).
+pub const HOME_CANCEL_HEIGHT: f32 = 28.0;
+/// The room at either side of the words of "Cancel all" (`padding: [0, 12]`).
+pub const HOME_CANCEL_PAD: f32 = 12.0;
+/// The height of a row of "Running now" (`height: 48`).
+pub const HOME_RUN_ROW: f32 = 48.0;
+/// The room at either end of a row of "Running now" (`padding: [0, 16]`).
+pub const HOME_RUN_PAD: f32 = 16.0;
+/// The gap between the parts of a row of "Running now" (`gap: 12`).
+pub const HOME_RUN_GAP: f32 = 12.0;
+/// The width of a row's title (`fixed(…, 320)`); a longer title is cut with an ellipsis.
+pub const HOME_RUN_TITLE: f32 = 320.0;
+/// The width of a running row's bar (`bar(240, …)`), [`PROGRESS_HEIGHT`] high.
+pub const HOME_RUN_BAR: f32 = 240.0;
+/// The least width a running row's bar keeps while it gives way to the words: narrower, it is not drawn (the plan's
+/// own).
+pub const HOME_RUN_BAR_LEAST: f32 = 48.0;
+/// The least room a running row keeps for its words before its title gives way (the plan's own).
+pub const HOME_RUN_WORDS_LEAST: f32 = 120.0;
+/// The most rows "Running now" shows on Home; what is more is said in one row, "and N more".
+pub const HOME_RUNNING_ROWS: usize = 6;
+
 /// The value of [`RULE_WIDTH`].
 #[expect(clippy::cast_precision_loss, reason = "RULE_HALF is a few commits, far below what an f32 holds exactly")]
 const fn rule_width() -> f32 {

@@ -12,6 +12,8 @@ use crate::theme::Mode;
 pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--demo [--show NAME]]";
 /// What `--bench` says when it is given without `--demo`, or with `--show` or `--screenshot`.
 const BENCH_ALONE: &str = "--bench is for the demo alone: add --demo, without --show or --screenshot";
+/// What `--bench` says when it is given with `--page`: its script plays on the Repositories page.
+const BENCH_PAGE: &str = "--bench plays its script on the Repositories page: leave out --page";
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,6 +72,9 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
     if launch.bench.is_some() && (!launch.demo || launch.show.is_some() || launch.screenshot.is_some()) {
         return Err(BENCH_ALONE.to_owned());
     }
+    if launch.bench.is_some() && launch.page.is_some() {
+        return Err(BENCH_PAGE.to_owned());
+    }
     if let Some(name) = &launch.show {
         if !launch.demo {
             return Err("--show is for the demo: add --demo".to_owned());
@@ -95,11 +100,11 @@ fn page_named(name: &str) -> Result<Page, String> {
 impl Launch {
     /// The page the window opens on: the one `--page` names, else Repositories. A demo's overlay (`--show`) other than
     /// the progress dialog belongs to the table, so it opens on Repositories whatever `--page` says; the progress
-    /// dialog opens over any page.
+    /// dialog opens over any page, and the drawing's run (`running`), which opens no overlay, shows on any page.
     #[must_use]
     pub fn page(&self) -> Page {
         match self.show.as_deref() {
-            Some(name) if self.demo && name != demo::PROGRESS => Page::Repositories,
+            Some(name) if self.demo && name != demo::PROGRESS && name != demo::RUNNING => Page::Repositories,
             _ => self.page.unwrap_or_default(),
         }
     }
@@ -174,7 +179,7 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "forks-fetching"]).unwrap().show.as_deref(), Some("forks-fetching"));
         assert_eq!(
             args(&["--demo", "--show", "drawer"]).unwrap_err(),
-            "--show knows progress, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, not drawer"
+            "--show knows progress, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not drawer"
         );
         assert_eq!(args(&["--demo", "--show"]).unwrap_err(), "--show needs the name of a dialog, menu or screen");
         assert_eq!(args(&["--demo"]).unwrap().show, None);
@@ -201,6 +206,8 @@ mod tests {
         assert!(USAGE.contains("[--page NAME]"));
         // A demo's progress dialog opens over the page given; every other overlay, and the forks, on Repositories.
         assert_eq!(args(&["--demo", "--page", "home", "--show", "progress"]).unwrap().page(), Page::Home);
+        assert_eq!(args(&["--demo", "--page", "home", "--show", "running"]).unwrap().page(), Page::Home);
+        assert_eq!(args(&["--demo", "--page", "queue", "--show", "running"]).unwrap().page(), Page::Queue);
         for show in ["menu", "remove", "forks", "forks-fetching"] {
             assert_eq!(args(&["--demo", "--page", "queue", "--show", show]).unwrap().page(), Page::Repositories, "{show}");
         }
@@ -217,6 +224,9 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "menu", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
         assert_eq!(args(&["--demo", "--screenshot", "a.png", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
         assert_eq!(args(&["--demo", "--bench"]).unwrap_err(), "--bench needs a file name");
+        // Its script plays on the Repositories page: another page is refused, with a sentence.
+        assert_eq!(args(&["--demo", "--bench", "log.txt", "--page", "home"]).unwrap_err(), BENCH_PAGE);
+        assert_eq!(args(&["--demo", "--page", "repositories", "--bench", "log.txt"]).unwrap_err(), BENCH_PAGE);
         // Hidden: the usage line does not name it.
         assert!(!USAGE.contains("--bench"));
     }

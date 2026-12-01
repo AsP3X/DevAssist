@@ -77,7 +77,7 @@ const NO_REPOSITORIES: &str = "No repositories yet";
 /// What to do without repositories: the top row's two buttons.
 const ADD_OR_IMPORT: &str = "Add repository finds them on GitHub. Import takes clones you already have.";
 /// The title of a panel whose settings file could not be read.
-const BROKEN: &str = "The settings file has a mistake";
+pub(crate) const BROKEN: &str = "The settings file has a mistake";
 /// What to do about a settings file with a mistake.
 const CORRECT_THE_FILE: &str = "Correct the file and start DevAssist again. Nothing was loaded, so nothing is overwritten.";
 /// What to do when the filter lets nothing through.

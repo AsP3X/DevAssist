@@ -606,9 +606,11 @@ fn on_workers<T: Copy + Sync, R: Send>(items: &[T], job: impl Fn(T) -> R + Sync)
 
 #[test]
 fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories_page() {
-    // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks.
-    assert_eq!(SHOTS.len(), 82);
-    assert!(SHOTS.iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
+    // another page.
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 82);
+    assert!(SHOTS[..82].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[82..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -739,6 +741,9 @@ enum Over {
     /// The menu of the highlighted fork (bob, who offers both lines), opened by a right click on its row on the forks
     /// screen, without a scrim, as this says.
     ForkMenu(ForkMenuShot),
+    /// Nothing, on a page other than Repositories: every text the page draws in the panel's place (on the bare backdrop
+    /// and on its frosted cards) and the status bar's are measured.
+    Page,
 }
 
 /// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
@@ -813,7 +818,7 @@ impl Over {
 
     /// Nothing is over the screen.
     fn is_screen(self) -> bool {
-        matches!(self, Over::Nothing | Over::MainHovered | Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) | Over::Forks(_))
+        matches!(self, Over::Nothing | Over::MainHovered | Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) | Over::Forks(_) | Over::Page)
     }
 }
 
@@ -860,7 +865,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 82] = [
+const SHOTS: [Shot; 85] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1348,6 +1353,20 @@ const SHOTS: [Shot; 82] = [
             let view = repos.forks.as_mut().unwrap();
             view.forks.clear();
             view.error = Some("the folder could not be read".to_owned());
+        },
+    },
+    // Home: its headline and the line under it on the bare backdrop, the two cards, and "Running now" with the drawing's
+    // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
+    // ("Cancelling…", off).
+    Shot { page: Page::Home, name: "home running", over: Over::Page, set_up: |repos| demo::show(repos, demo::RUNNING).unwrap() },
+    Shot { page: Page::Home, name: "home nothing running", over: Over::Page, set_up: |_| {} },
+    Shot {
+        page: Page::Home,
+        name: "home cancelling",
+        over: Over::Page,
+        set_up: |repos| {
+            demo::show(repos, demo::RUNNING).unwrap();
+            repos.job.as_mut().unwrap().cancelling = true;
         },
     },
 ];
@@ -1949,7 +1968,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             let (layout, plan, forks_plan, wants) = screen_plans(ui.painter(), size, &session, shot.page);
             draw_shell(ui, shot, &layout, &session, forks_plan.as_ref(), mode);
             let keys = !overlay::is_open(&ctx);
-            if !draw_page(ui, shot.page, &layout, &sheet, mode, keys) && !forks.show(ui, shot, &layout, forks_plan.as_ref(), &sheet, mode, keys) {
+            if !draw_page(ui, shot, layout, &session, &sheet, mode, keys) && !forks.show(ui, shot, &layout, forks_plan.as_ref(), &sheet, mode, keys) {
                 repos_screen::show(ui, &layout, plan.as_ref(), &mut session, Some(&sheet), mode, &mut screen, keys);
             }
             if let Over::Folder(_) = shot.over {
@@ -2054,13 +2073,14 @@ fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &
     shell::draw(ui, layout, &mut true, &mut page, shown);
 }
 
-/// Draws the screen of `page` in `layout` on `sheet` as the window does, taking no press, unless it is Repositories,
-/// whose screens the shot draws itself; whether it was drawn.
-fn draw_page(ui: &mut egui::Ui, page: Page, layout: &shell::Layout, sheet: &Sheet, mode: Mode, keys: bool) -> bool {
+/// Draws the screen of `shot`'s page in `layout` for `session` on `sheet` as the window does, taking no press, unless it
+/// is Repositories, whose screens the shot draws itself; whether it was drawn.
+fn draw_page(ui: &mut egui::Ui, shot: &Shot, layout: shell::Layout, session: &Session, sheet: &Sheet, mode: Mode, keys: bool) -> bool {
+    let (page, layout) = (shot.page, &layout);
     let asked = match page {
-        Page::Home => crate::home_screen::show(ui, layout, &crate::home_screen::plan(layout), Some(sheet), false, keys),
-        Page::Queue => crate::queue_screen::show(ui, layout, &crate::queue_screen::plan(layout), Some(sheet), false, keys),
-        Page::LastUpdate => crate::last_screen::show(ui, layout, &crate::last_screen::plan(layout), Some(sheet), false, keys),
+        Page::Home => crate::home_screen::show(ui, layout, &crate::home_screen::plan(layout, session), session, Some(sheet), mode, keys),
+        Page::Queue => crate::queue_screen::show(ui, layout, &crate::queue_screen::plan(layout, session), session, Some(sheet), mode, keys),
+        Page::LastUpdate => crate::last_screen::show(ui, layout, &crate::last_screen::plan(layout, session), session, Some(sheet), mode, keys),
         Page::Docker => {
             shell::placeholder(ui, layout.panel, Some(sheet), theme::palette(mode));
             Vec::new()
@@ -2631,8 +2651,10 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
     let region = |at: Pos2| {
         if let Some((id, _)) = frame.wants.iter().map(|want| (want.id, want.rect)).find(|(_, rect)| rect.contains(at)) {
             id
-        } else if frame.layout.panel.contains(at) {
+        } else if frame.layout.panel.contains(at) && shot.page == Page::Repositories {
             "table panel"
+        } else if frame.layout.panel.contains(at) {
+            "backdrop"
         } else {
             "wallpaper"
         }
@@ -2703,6 +2725,10 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
                         all,
                     });
                 }
+                // A page's frosted card, cut from the panel's sheet: named under what lies on it.
+                if shot.over == Over::Page && rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == SHEET_TEXTURE) {
+                    fills.push((rect.rect.intersect(clipped.clip_rect), "frosted".to_owned(), on_overlay));
+                }
                 if rect.brush.is_none() && rect.fill.a() > 0 {
                     // The light mode's track and selection are the same colour: a bar's height tells the track.
                     let track =
@@ -2745,6 +2771,7 @@ fn measured_text(
         Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) | Over::ForkMenu(_) => on_overlay,
         Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
         Over::Forks(_) => forks_measured(shot, layout, at),
+        Over::Page => layout.panel.contains(at) || layout.status.contains(at),
     }
 }
 
@@ -2772,10 +2799,19 @@ struct Take {
 
 /// What every shot drawn at `take`'s size measures in `take`: its name and its probes, in the shots' order.
 fn measure_take(take: Take) -> Vec<ShotProbes> {
+    measure_take_of(take, |_| true)
+}
+
+/// [`measure_take`] of the shots `only` keeps.
+fn measure_take_of(take: Take, only: fn(&Shot) -> bool) -> Vec<ShotProbes> {
     let tag = if take.size == WINDOW { String::new() } else { format!(" at {}x{}", take.size[0], take.size[1]) };
     let scene = Scene { size: take.size, pixels_per_point: 1.0, mode: take.mode, backdrop: take.backdrop.to_owned(), blur: true };
     let stage = Stage::new(scene, take.rendering);
-    SHOTS.iter().filter(|shot| sizes(shot.over).contains(&take.size)).map(|shot| (shot.name, measure_shot(shot, &stage, &tag))).collect()
+    SHOTS
+        .iter()
+        .filter(|shot| only(shot) && sizes(shot.over).contains(&take.size))
+        .map(|shot| (shot.name, measure_shot(shot, &stage, &tag)))
+        .collect()
 }
 
 /// The rows of the takes on one backdrop drawn as one rendering draws it, `light` and `dark` their two modes at the
@@ -2854,7 +2890,34 @@ fn measure_all_shots(renderings: &[Rendering]) -> Vec<ShotRow> {
             })
         })
         .collect();
-    let mut measured_takes: Vec<Taken> = takes.iter().copied().zip(on_workers(&takes, measure_take)).collect();
+    let measured_takes: Vec<Taken> = takes.iter().copied().zip(on_workers(&takes, measure_take)).collect();
+    rows_of_takes(renderings, measured_takes)
+}
+
+/// The rows of the shots `only` keeps on every backdrop in both modes, drawn as each of `renderings` draws them, at
+/// the sizes they are drawn at alone: [`measure_all_shots`] for a few shots.
+fn measure_shots_of(renderings: &[Rendering], only: fn(&Shot) -> bool) -> Vec<ShotRow> {
+    let mut drawn: Vec<[f32; 2]> = Vec::new();
+    for size in SHOTS.iter().filter(|shot| only(shot)).flat_map(|shot| sizes(shot.over).iter().copied()) {
+        if !drawn.contains(&size) {
+            drawn.push(size);
+        }
+    }
+    let takes: Vec<Take> = renderings
+        .iter()
+        .flat_map(|&rendering| {
+            let drawn = drawn.clone();
+            BACKDROPS.into_iter().flat_map(move |backdrop| {
+                drawn.clone().into_iter().flat_map(move |size| [Mode::Light, Mode::Dark].map(|mode| Take { backdrop, rendering, size, mode }))
+            })
+        })
+        .collect();
+    let measured_takes: Vec<Taken> = takes.iter().copied().zip(on_workers(&takes, |take| measure_take_of(take, only))).collect();
+    rows_of_takes(renderings, measured_takes)
+}
+
+/// The rows of `measured_takes`, backdrop by backdrop, as each of `renderings` drew them.
+fn rows_of_takes(renderings: &[Rendering], mut measured_takes: Vec<Taken>) -> Vec<ShotRow> {
     let mut rows = Vec::new();
     for &rendering in renderings {
         for backdrop in BACKDROPS {
@@ -2874,6 +2937,41 @@ fn share(values: &[f64], at: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     sorted[((sorted.len() - 1) as f64 * at).round() as usize]
+}
+
+/// Not one of the two whole sweeps: Home's shots alone ([`Page::Home`]), each place with its lowest contrast, the 5th
+/// percentile and the median, failing on a miss as the sweep does. For a task that changes Home: run by hand with
+/// `--ignored`.
+#[test]
+#[ignore = "Home's shots alone; the whole sweep measures them too"]
+fn the_home_shots_hold_their_contrast_on_all_six_backdrops() {
+    let mut renderings = vec![Rendering::Frosted];
+    if shader_runs() {
+        renderings.push(Rendering::Glass);
+    }
+    let rows = measure_shots_of(&renderings, |shot| shot.page == Page::Home);
+    assert!(!rows.is_empty(), "no shot of Home");
+    let table: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{}    5th percentile {:.2}, median {:.2}", row.row.text().trim_end(), share(&row.all, 0.05), share(&row.all, 0.5)))
+        .collect();
+    eprintln!(
+        "{}",
+        table.join(
+            "
+"
+        )
+    );
+    let failures: Vec<&String> = rows.iter().zip(&table).filter(|(row, _)| row.row.found.contrast < row.row.least).map(|(_, line)| line).collect();
+    assert!(
+        failures.is_empty(),
+        "text below its contrast:
+{}",
+        failures.iter().map(|line| line.as_str()).collect::<Vec<_>>().join(
+            "
+"
+        )
+    );
 }
 
 #[test]

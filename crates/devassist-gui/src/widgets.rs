@@ -914,6 +914,61 @@ pub fn button_off(ui: &Ui, rect: Rect, words: &str, palette: Palette) {
     );
 }
 
+/// How wide a screen's plain button with `words` is ([`plain`]): its words in the medium face and `pad` at either
+/// side.
+#[must_use]
+pub fn plain_width(painter: &Painter, words: &str, pad: f32) -> f32 {
+    2.0 * pad + width(painter, words, &font(TEXT, assets::medium_family()))
+}
+
+/// Draws a screen's plain button at `rect` as the design's `onPane` draws it on a frosted card: a fill (the
+/// selection's), never glass, round at its ends, with `words` centred in the medium face. `id` names it. Like every
+/// control of a screen it senses clicks but never takes the keyboard's focus (`Sense::CLICK`). Says whether it was
+/// clicked: the screen decides whether that acts (not under an overlay, not as the rest of a double click).
+pub fn plain(ui: &mut Ui, rect: Rect, words: &str, palette: Palette, id: Id) -> bool {
+    let response = ui.interact(rect, id, Sense::CLICK);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let radius = rect.height() / 2.0;
+    painter.rect_filled(rect, radius, palette.selection);
+    fill_unless_clear(&painter, rect, radius, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
+    // Held down, its words sink; its fill stays.
+    painter.text(rect.center() + press_sink(&response), Align2::CENTER_CENTER, words, font(TEXT, assets::medium_family()), palette.on_glass);
+    response.clicked()
+}
+
+/// Draws a screen's plain button with `words` at `rect` that cannot be pressed ([`plain`]'s look at
+/// [`BUTTON_OFF_OPACITY`]): it takes no press.
+pub fn plain_off(ui: &Ui, rect: Rect, words: &str, palette: Palette) {
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, rect.height() / 2.0, palette.selection.gamma_multiply(BUTTON_OFF_OPACITY));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        words,
+        font(TEXT, assets::medium_family()),
+        palette.on_glass.gamma_multiply(BUTTON_OFF_OPACITY),
+    );
+}
+
+/// Draws the turning loader centred on `center`, `size` points across, in `colour`: an arc that turns once every
+/// [`theme::SPINNER_TURN`] seconds of the frame's time. The caller asks for the next frame while it turns
+/// ([`theme::SPINNER_FRAME`]).
+#[expect(clippy::cast_possible_truncation, reason = "a share of one turn, between 0 and 1, fits an f32")]
+pub fn spinner(painter: &Painter, time: f64, center: Pos2, size: f32, colour: Color32) {
+    let turn = (time / theme::SPINNER_TURN).fract() as f32;
+    let radius = (size - theme::SPINNER_STROKE) / 2.0;
+    let start = turn * std::f32::consts::TAU;
+    let steps = f32::from(theme::SPINNER_STEPS);
+    let points: Vec<Pos2> = (0..=theme::SPINNER_STEPS)
+        .map(|step| {
+            let angle = start + theme::SPINNER_SWEEP * std::f32::consts::TAU * f32::from(step) / steps;
+            center + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(theme::SPINNER_STROKE, colour)));
+}
+
 /// A face at `size` points.
 #[must_use]
 pub fn font(size: f32, family: FontFamily) -> FontId {

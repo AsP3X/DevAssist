@@ -452,7 +452,7 @@ struct Rise {
 /// rest it is `share` exactly: a bar is full in the frame its run ends. `None` (not known) stays `None`. `id` names
 /// the bar by its place in the dialog (one kept fill each), `run` the run it is a bar of (`Repos::job_stamp`): a new
 /// run starts afresh.
-fn eased(ctx: &Context, (id, run): (Id, u64), share: Option<f64>, going: bool) -> Option<f64> {
+pub(crate) fn eased(ctx: &Context, (id, run): (Id, u64), share: Option<f64>, going: bool) -> Option<f64> {
     let share = share?;
     if !going {
         return Some(share);
@@ -480,7 +480,7 @@ fn eased(ctx: &Context, (id, run): (Id, u64), share: Option<f64>, going: bool) -
 
 /// Draws one of the dialog's bars from `at`, `width` long: its track and, when it is known, `share` of it filled, at
 /// least [`PROGRESS_LEAST`].
-fn draw_bar(painter: &Painter, at: Pos2, width: f32, share: Option<f64>, palette: Palette) {
+pub(crate) fn draw_bar(painter: &Painter, at: Pos2, width: f32, share: Option<f64>, palette: Palette) {
     painter.rect_filled(
         Rect::from_min_size(at, vec2(width, PROGRESS_HEIGHT)),
         PROGRESS_HEIGHT / 2.0,

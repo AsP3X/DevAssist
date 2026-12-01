@@ -105,7 +105,6 @@ impl Page {
 /// What a press or a key on a page's screen asks of the window, for the screens that share it (Home, the queue, the
 /// last update, and the pages whose screen is not built yet): the window does it ([`crate::app`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "Home's and the queue's buttons (the next steps) go to a page and cancel all"))]
 pub(crate) enum Command {
     /// Go to this page.
     Go(Page),
@@ -821,6 +820,86 @@ mod tests {
     fn click(at: Pos2, time: f64) -> Vec<(f64, Vec<Event>)> {
         let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         vec![(time, vec![Event::PointerMoved(at)]), (time + 0.02, vec![button(true)]), (time + 0.04, vec![button(false)])]
+    }
+
+    /// How many times [`run_asked`] asked to show the run in each of `frames` (its time, its events, and whether an
+    /// overlay is shown over the screen in it), with a run, at 1440 by 900; the screen has the keyboard while no overlay
+    /// is open, as the window gives it.
+    fn shown_runs(frames: Vec<(f64, Vec<Event>, bool)>) -> Vec<usize> {
+        let ctx = crate::widgets::tests::context();
+        let size = egui::vec2(1440.0, 900.0);
+        let status = layout(size, true, false).status;
+        let mut asked = Vec::new();
+        for (time, events, over) in frames {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(time), events, ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                overlay::settle(ui.ctx());
+                let keys = !overlay::is_open(ui.ctx());
+                asked.push(run_asked(ui, status, true, keys).len());
+                if over {
+                    overlay::show(ui.ctx(), |ui| {
+                        let window = ui.ctx().content_rect();
+                        overlay::shield(ui, window, Id::unique("test-shield"));
+                    });
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+        asked
+    }
+
+    /// `l` pressed (a repeat when `repeat`, with `modifiers` held), and its text.
+    fn l_typed(repeat: bool, modifiers: Modifiers) -> Vec<Event> {
+        vec![Event::Key { key: egui::Key::L, physical_key: None, pressed: true, repeat, modifiers }, Event::Text("l".to_owned())]
+    }
+
+    #[test]
+    fn l_and_the_status_bar_show_the_run_once_and_never_under_an_overlay_or_for_a_stale_click() {
+        let status = layout(egui::vec2(1440.0, 900.0), true, false).status.center();
+        let button = |pressed, time| {
+            (time, vec![Event::PointerButton { pos: status, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }], false)
+        };
+        // A held key acts once: its repeats do nothing.
+        let held = shown_runs(vec![
+            (0.0, Vec::new(), false),
+            (0.1, l_typed(false, Modifiers::NONE), false),
+            (0.2, l_typed(true, Modifiers::NONE), false),
+            (0.3, l_typed(true, Modifiers::NONE), false),
+        ]);
+        assert_eq!(held, [0, 1, 0, 0], "a held l");
+        // Typed with Ctrl, Alt or Cmd held, `l` is no key here.
+        for modifiers in [Modifiers::CTRL, Modifiers::ALT, Modifiers::COMMAND, Modifiers::MAC_CMD] {
+            assert_eq!(shown_runs(vec![(0.0, Vec::new(), false), (0.1, l_typed(false, modifiers), false)]), [0, 0], "l with {modifiers:?}");
+        }
+        // `l` and a click in the same frame: one.
+        let mut both = l_typed(false, Modifiers::NONE);
+        both.extend([Event::PointerMoved(status)]);
+        let frames = vec![(0.0, vec![Event::PointerMoved(status)], false), button(true, 0.1), (0.2, [both, button(false, 0.2).1].concat(), false)];
+        assert_eq!(shown_runs(frames), [0, 0, 1], "l and a click at once");
+        // Under an overlay: neither `l` nor a click on the status bar.
+        let under = vec![
+            (0.0, Vec::new(), true),
+            (0.1, l_typed(false, Modifiers::NONE), true),
+            (0.2, vec![Event::PointerMoved(status)], true),
+            (button(true, 0.3).0, button(true, 0.3).1, true),
+            (button(false, 0.4).0, button(false, 0.4).1, true),
+        ];
+        assert_eq!(shown_runs(under), [0, 0, 0, 0, 0], "under an overlay");
+        // A double click whose first click closed the overlay: its second click is no click on the status bar; a click
+        // of its own later is.
+        let mut frames =
+            vec![(0.0, Vec::new(), true), (0.05, vec![Event::PointerMoved(status)], true), (button(true, 0.1).0, button(true, 0.1).1, true)];
+        // The first click's release closes it: the overlay is not shown from that frame on.
+        frames.push(button(false, 0.12));
+        frames.push((0.14, Vec::new(), false));
+        frames.push(button(true, 0.2));
+        frames.push(button(false, 0.22));
+        frames.push((0.3, Vec::new(), false));
+        frames.push(button(true, 2.0));
+        frames.push(button(false, 2.02));
+        let asked = shown_runs(frames);
+        assert_eq!(asked[..8], [0, 0, 0, 0, 0, 0, 0, 0], "the rest of the double click that closed the overlay acted: {asked:?}");
+        assert_eq!(asked[9], 1, "a fresh click did nothing: {asked:?}");
     }
 
     #[test]

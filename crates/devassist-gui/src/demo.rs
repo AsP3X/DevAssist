@@ -188,8 +188,13 @@ fn story(entries: &[Entry]) -> Repos {
     repos.pulls = pulls;
     STATUS.clone_into(&mut repos.status);
     repos.hold_forks(FORKS_OF, forks());
+    // As the drawing has it: the clones were fetched a little while ago (Home says when).
+    repos.hold_fetched(FETCHED_AGO);
     repos
 }
+
+/// How long ago the demo's clones were fetched, as the drawing's Home says it ("Fetched 2 minutes ago.").
+const FETCHED_AGO: std::time::Duration = std::time::Duration::from_secs(150);
 
 /// The repository whose forks the demo holds: the drawing's api.
 pub(crate) const FORKS_OF: &str = "api";
@@ -333,7 +338,7 @@ pub(crate) fn updated(repos: &mut Repos, names: &[String]) {
 
 /// The overlays `--show` can open in a demo, by name, each with what sets it up in the demo's repositories.
 /// Another overlay is one more line here.
-pub const SHOWS: [(&str, Opener); 12] = [
+pub const SHOWS: [(&str, Opener); 13] = [
     (PROGRESS, show_progress),
     ("remove", show_remove),
     ("group", show_group),
@@ -346,7 +351,36 @@ pub const SHOWS: [(&str, Opener); 12] = [
     ("push", show_push),
     (FORKS_SCREEN, show_forks),
     (FORKS_FETCHING, show_forks_fetching),
+    (RUNNING, show_running),
 ];
+
+/// The name `--show` opens the drawing's Home by: a run of one under way, hidden, with one task waiting after it. No
+/// overlay: usable on any page (`--page`).
+pub const RUNNING: &str = "running";
+/// The repository the drawing's Home updates.
+const RUNNING_REPO: &str = "customer-portal-i18n";
+/// What git says of it so far, as a progress line: the drawing's "Receiving objects, 50%".
+const RUNNING_LINE: &str = "Receiving objects:  50% (133/266), 1.2 MiB | 2.4 MiB/s";
+/// Its steps: objects received, of the objects there are ("133 of 266").
+const RUNNING_STEPS: (u32, u32) = (133, 266);
+/// The repository whose update waits after it ("Update api").
+const RUNNING_WAITS: &str = "api";
+
+/// The drawing's Home: an update of customer-portal-i18n under way, 133 of 266 objects received, its dialog hidden,
+/// and the update of api waiting after it. Made with the core's held run (`hold_job`, `held_job_event`) and a held
+/// wish (`hold_waiting`), so nothing runs and it never ends.
+fn show_running(repos: &mut Repos) {
+    use devassist_core::repos::state::{HeldWish, update_job};
+    // Titled as the core titles an update of one; its percentage read as git says it, as the drawing shows it (the
+    // core's update weighs git's phases, which says 42% where git says 50%).
+    let title = update_job(vec![RUNNING_REPO.to_owned()], None).title;
+    repos.hold_job(Job::new(title, vec![RUNNING_REPO.to_owned()], 0));
+    repos.held_job_event(JobEvent::Start(0));
+    repos.held_job_event(JobEvent::Line(RUNNING_LINE.to_owned(), true));
+    repos.held_job_event(JobEvent::Steps(RUNNING_STEPS.0, RUNNING_STEPS.1));
+    repos.hold_waiting(HeldWish::Update { names: vec![RUNNING_WAITS.to_owned()], skipped: None });
+    repos.hide_job();
+}
 
 /// The name `--show` opens the drawing's run by, in the progress dialog: the one overlay that opens over any page
 /// (`--page`); the others belong to the Repositories page.
@@ -640,7 +674,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, not nothing"
+            "--show knows progress, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not nothing"
         );
     }
 
@@ -898,8 +932,8 @@ pub(crate) mod tests {
     enum Says<'a> {
         /// The demo's own line, or that the held core refused what was asked (`HELD`).
         HeldOrNothing,
-        /// That too, or that the held fetch of forks (`--show forks-fetching`) runs, as the core says a run it starts:
-        /// in that overlay alone.
+        /// That too, or that the held run on screen runs, as the core says a run it starts: the fetch of forks
+        /// (`--show forks-fetching`) in that overlay, and the drawing's run of Home (`--show running`).
         HeldOrFetching,
         /// That too, or this refusal of the core's in its own words: a press meant to be refused.
         OrRefused(&'a str),
@@ -1063,6 +1097,7 @@ pub(crate) mod tests {
         right_click_everything_on_the_forks(&mut win, before);
         run_and_close_the_fork_menu(&mut win, before);
         press_every_page_of_the_sidebar(&mut win, before);
+        press_every_control_of_home(&mut win, before);
         type_into_the_forks_filter(&mut win, before);
         walk_the_fetch_dialog_over_the_forks(&mut win, before);
         walk_the_ways_into_the_forks(&mut win, before);
@@ -1939,10 +1974,11 @@ pub(crate) mod tests {
     /// The overlays the walk opens, by name, each with what opens it on a fresh demo and what is done once it is open:
     /// every overlay `--show` opens, and the Add dialog with GitHub failed (Retry) and searched (a hidden tick).
     fn walked_overlays() -> Vec<(&'static str, Opener, Prepare)> {
-        // The forks are a screen, not an overlay: they are not walked as one.
+        // The forks are a screen, and the drawing's run of Home a run hidden: neither is walked as an overlay (Home's walk
+        // has the run).
         let mut overlays: Vec<(&'static str, Opener, Prepare)> = SHOWS
             .iter()
-            .filter(|(name, _)| *name != FORKS_SCREEN)
+            .filter(|(name, _)| *name != FORKS_SCREEN && *name != RUNNING)
             .map(|&(name, open)| (name, open, if name == ADD_FOLDER { into_the_folder_field as Prepare } else { as_opened }))
             .collect();
         overlays.push(("add failed", show_add_failed, as_opened));
@@ -3058,6 +3094,113 @@ pub(crate) mod tests {
         }
     }
 
+    /// The drawing's run (`--show running`) with nine more updates waiting behind it: Home's card ends in "and N more".
+    fn running_and_more(repos: &mut Repos) {
+        show_running(repos);
+        for entry in ENTRIES.iter().take(9) {
+            repos.hold_waiting(devassist_core::repos::state::HeldWish::Update { names: vec![local(entry).folder], skipped: None });
+        }
+    }
+
+    /// The middle of the words `words` the last frame of `win` painted.
+    fn words_at(win: &Win, words: &str) -> egui::Pos2 {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(win.size[0], win.size[1]));
+        win.texts_in(window).into_iter().rev().find(|(said, _)| said == words).map_or_else(|| panic!("no {words}"), |(_, rect)| rect.center())
+    }
+
+    /// Every control of Home pressed, each on a fresh demo on Home with the drawing's run under way and updates waiting
+    /// behind it (as `--show running`, nine more waiting): the cards' buttons go to their pages; "Cancel all", clicked
+    /// and double-clicked, is refused by the held core; a click on the running row, `l` and a click on the status bar
+    /// show the run's dialog; a waiting row does nothing; "and N more" goes to the queue. Then `l` and a click on the
+    /// status bar with that run on every page of the shared screens. Nothing runs, is written or reaches out.
+    fn press_every_control_of_home(win: &mut Win, before: [usize; 5]) {
+        use crate::shell::Page;
+        fn plan(win: &Win) -> crate::home_screen::Plan {
+            crate::home_screen::plan(&crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false), &win.session)
+        }
+        type Press = (&'static str, fn(&mut Win), Option<Page>, Expect, Option<Which>);
+        let fresh_home = |win: &mut Win| {
+            fresh_win(win, running_and_more);
+            win.pages.page = Page::Home;
+            win.frame(Vec::new());
+            win.frame(Vec::new());
+        };
+        let presses: [Press; 9] = [
+            (
+                "Open Repositories",
+                |win| win.click(words_at(win, crate::home_screen::OPEN_REPOSITORIES)),
+                Some(Page::Repositories),
+                Expect::Free,
+                None,
+            ),
+            ("Open Docker", |win| win.click(words_at(win, crate::home_screen::OPEN_DOCKER)), Some(Page::Docker), Expect::Free, None),
+            ("Cancel all", |win| win.click(words_at(win, crate::home_screen::CANCEL_ALL)), None, Expect::Held, None),
+            (
+                "Cancel all, double-clicked",
+                |win| {
+                    let at = words_at(win, crate::home_screen::CANCEL_ALL);
+                    win.click(at);
+                    win.click(at);
+                },
+                None,
+                Expect::Held,
+                None,
+            ),
+            ("the running row", |win| win.click(plan(win).rows[0].center()), None, Expect::Free, Some(Which::Progress)),
+            ("a waiting row", |win| win.click(plan(win).rows[1].center()), None, Expect::Free, None),
+            ("and N more", |win| win.click(plan(win).rows.last().unwrap().center()), Some(Page::Queue), Expect::Free, None),
+            ("l", |win| win.key(Key::L, Some("l")), None, Expect::Free, Some(Which::Progress)),
+            (
+                "a click on the status bar",
+                |win| {
+                    let status = crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false).status;
+                    win.click(status.center());
+                },
+                None,
+                Expect::Free,
+                Some(Which::Progress),
+            ),
+        ];
+        for (name, press, page, expect, dialog) in presses {
+            fresh_home(win);
+            let stamp = win.repos().status_stamp();
+            assert!(plan(win).more > 0, "Home's card does not end in \"and N more\"");
+            press(win);
+            win.frame(Vec::new());
+            let what = format!("{name} on Home");
+            held_in(win.repos(), &what, expect, before);
+            said_in(win.repos(), &what, Says::HeldOrFetching);
+            assert_eq!(win.pages.page, page.unwrap_or(Page::Home), "{what}: not on the page it should be");
+            assert_eq!(crate::dialogs::which(win.repos()), dialog, "{what}: the dialog");
+            if matches!(expect, Expect::Free) && dialog.is_none() {
+                assert_eq!(win.repos().status_stamp(), stamp, "{what}: the core said something");
+            }
+            if matches!(expect, Expect::Held) {
+                assert_eq!(win.repos().status_stamp(), stamp + 1, "{what}: refused other than once");
+            }
+        }
+        // `l` and a click on the status bar with the run under way, on every page of the shared screens.
+        for page in [Page::Home, Page::Docker, Page::Queue, Page::LastUpdate] {
+            for how in ["l", "a click on the status bar"] {
+                fresh_home(win);
+                win.pages.page = page;
+                win.frame(Vec::new());
+                if how == "l" {
+                    win.key(Key::L, Some("l"));
+                } else {
+                    let status = crate::shell::layout(egui::vec2(win.size[0], win.size[1]), true, false).status;
+                    win.click(status.center());
+                }
+                win.frame(Vec::new());
+                let what = format!("{how} on {} with a run", page.name());
+                held_in(win.repos(), &what, Expect::Free, before);
+                said_in(win.repos(), &what, Says::HeldOrFetching);
+                assert_eq!(crate::dialogs::which(win.repos()), Some(Which::Progress), "{what}: the run is not shown");
+                assert_eq!(win.pages.page, page, "{what}: the page changed");
+            }
+        }
+    }
+
     /// Opens the fork menu of `owner` by a right click on its row's middle, on `win` as it is.
     fn open_fork_menu_on(win: &mut Win, owner: &str, before: [usize; 5]) {
         let at = win.row(owner).center();
@@ -3947,5 +4090,35 @@ pub(crate) mod tests {
         assert!(!repos.waiting());
         assert_eq!(repos.groups(), ["home", "Tools", "Work"]);
         assert_eq!(repos.installed.iter().filter(|r| r.group.is_empty()).count(), 3);
+    }
+
+    #[test]
+    fn the_running_show_is_the_drawings_home() {
+        use devassist_core::repos::state::{RunState, Running};
+        let mut repos = repos();
+        show(&mut repos, RUNNING).unwrap();
+        assert_eq!(
+            repos.running(),
+            [
+                Running {
+                    title: "Updating customer-portal-i18n".to_owned(),
+                    state: RunState::Now {
+                        fraction: 0.5,
+                        words: "Receiving objects, 50%".to_owned(),
+                        count: "133 of 266".to_owned(),
+                        cancelling: false
+                    },
+                },
+                Running { title: "Update api".to_owned(), state: RunState::Waiting },
+            ]
+        );
+        assert_eq!(crate::dialogs::which(&repos), None, "the run's dialog is not hidden");
+        assert!(repos.job.as_ref().is_some_and(Job::running));
+        // The drawing's welcome and the Repositories card's state.
+        assert_eq!(repos.home_headline(), "2 of your 12 clones are behind");
+        assert_eq!(repos.fetched_words(std::time::Instant::now()), "Fetched 2 minutes ago.");
+        assert_eq!(repos.home_state(), ("12 clones, 2 behind".to_owned(), true));
+        // The queue's badge counts the one waiting.
+        assert_eq!(repos.waiting_count(), 1);
     }
 }

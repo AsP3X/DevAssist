@@ -20,7 +20,7 @@
 use devassist_core::repos::github::RemoteRepo;
 use devassist_core::repos::state::{Action, AddStatus, Repos};
 use egui::text::LayoutJob;
-use egui::{Align2, Color32, FontFamily, Id, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontFamily, Id, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::{Dialogs, Header, Parts, Plan, folder_suggestions, inset, main_id, rows, take_press};
 use crate::assets::{self, Icon};
@@ -29,7 +29,7 @@ use crate::theme::{
     ADD_FOLDER_GAP, ADD_INSTALLED_BOX_OPACITY, ADD_LEAST_ROWS, ADD_PICK, ADD_ROW, ADD_ROW_PAD, ADD_STATUS_GAP, ADD_STATUS_ROW, ADD_TEXT_GAP,
     ADD_WIDTH, BUTTON_HEIGHT, BUTTON_PAD, CHECKBOX, CHECKBOX_STROKE_OPACITY, DIALOG_FIELD_HEIGHT, DIALOG_FIELD_RADIUS, DIALOG_GAP, DIALOG_MARGIN,
     DIALOG_PAD, FIELD_EDGE_OPACITY, HAIRLINE, HEADER_LINE_HEIGHT, HOVER_OPACITY, LINE_OPACITY, Palette, RADIUS_SMALL, SPINNER, SPINNER_FRAME,
-    SPINNER_GAP, SPINNER_STEPS, SPINNER_STROKE, SPINNER_SWEEP, SPINNER_TURN, TEXT, TEXT_SMALL,
+    SPINNER_GAP, TEXT, TEXT_SMALL,
 };
 use crate::widgets::{self, FolderDid, Tick, font};
 
@@ -452,7 +452,7 @@ fn status_line(ui: &mut Ui, places: Places, status: &AddStatus, palette: Palette
     let rect = places.status;
     let mut left = rect.left();
     if status.busy {
-        spinner(ui, pos2(left + SPINNER / 2.0, rect.center().y), palette);
+        widgets::spinner(ui.painter(), ui.input(|input| input.time), pos2(left + SPINNER / 2.0, rect.center().y), SPINNER, palette.quiet);
         left += SPINNER + SPINNER_GAP;
         ui.ctx().request_repaint_after(SPINNER_FRAME);
     }
@@ -462,22 +462,6 @@ fn status_line(ui: &mut Ui, places: Places, status: &AddStatus, palette: Palette
     let colour = if status.error { palette.danger } else { palette.quiet };
     ui.painter().text(pos2(left, rect.center().y), Align2::LEFT_CENTER, words, regular, colour);
     places.retry.is_some_and(|retry| widgets::button(ui, retry, RETRY, Kind::Plain, palette, retry_id()))
-}
-
-/// Draws the spinner centred on `center`: an arc that turns once every [`SPINNER_TURN`] seconds of the frame's time.
-#[expect(clippy::cast_possible_truncation, reason = "a share of one turn, between 0 and 1, fits an f32")]
-fn spinner(ui: &Ui, center: Pos2, palette: Palette) {
-    let turn = (ui.input(|input| input.time) / SPINNER_TURN).fract() as f32;
-    let radius = (SPINNER - SPINNER_STROKE) / 2.0;
-    let start = turn * std::f32::consts::TAU;
-    let steps = f32::from(SPINNER_STEPS);
-    let points: Vec<Pos2> = (0..=SPINNER_STEPS)
-        .map(|step| {
-            let angle = start + SPINNER_SWEEP * std::f32::consts::TAU * f32::from(step) / steps;
-            center + radius * vec2(angle.cos(), angle.sin())
-        })
-        .collect();
-    ui.painter().add(Shape::line(points, Stroke::new(SPINNER_STROKE, palette.quiet)));
 }
 
 /// What a click in the found repositories' box did.
