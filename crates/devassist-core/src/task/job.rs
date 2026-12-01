@@ -243,6 +243,24 @@ impl Job {
         if !self.running() {
             return;
         }
+        let shown = self.shown();
+        self.hear(event);
+        self.settle_scroll(shown);
+    }
+
+    /// Keeps the scroll inside the shown task's output after something
+    /// changed it: from the newest line when the run turned by itself to
+    /// another task (`before` was shown), else held to the oldest line the
+    /// view can start at, so a box never shows empty rows under its lines.
+    fn settle_scroll(&mut self, before: usize) {
+        if self.picked.is_none() && self.shown() != before {
+            self.scroll = 0;
+        } else {
+            self.scroll_by(0);
+        }
+    }
+
+    fn hear(&mut self, event: JobEvent) {
         match event {
             JobEvent::Start(index) => {
                 if let Some(item) = self.items.get_mut(index) {
@@ -302,6 +320,7 @@ impl Job {
         if !self.running() {
             return;
         }
+        let shown = self.shown();
         for item in &mut self.items {
             match item.state {
                 ItemState::Running => match &result {
@@ -317,6 +336,8 @@ impl Job {
         self.cancelled = cancelled;
         self.ended = Some(Instant::now());
         self.result = Some(result);
+        // The run may show another task now: its first failure.
+        self.settle_scroll(shown);
     }
 
     /// The item that is running.
@@ -605,6 +626,73 @@ mod tests {
         job.pick(1);
         assert_eq!(job.scroll, 0);
         assert_eq!(clock(Duration::from_secs(65)), "1m 05s");
+    }
+
+    /// How many lines of the shown task's output a box of `job.view` rows
+    /// shows at `job.scroll`.
+    fn lines_shown(job: &Job) -> usize {
+        let lines = job.items[job.shown()].output.len();
+        lines.saturating_sub(job.scroll).min(job.view)
+    }
+
+    #[test]
+    fn a_view_scrolled_back_while_its_task_prints_past_the_kept_lines_never_empties() {
+        let mut job = job(&["api"]);
+        job.on(JobEvent::Start(0));
+        for index in 0..OUTPUT_LIMIT {
+            job.on(JobEvent::Line(format!("line {index}"), false));
+        }
+        job.view = 24;
+        // Read back to near the oldest kept line.
+        job.scroll_by(470);
+        assert_eq!(job.scroll, 470);
+        // The task goes on printing: the view keeps its lines until the
+        // oldest kept line, then stays full on the oldest lines there are.
+        for index in 0..60 {
+            job.on(JobEvent::Line(format!("more {index}"), false));
+            assert_eq!(lines_shown(&job), 24, "after {} more lines", index + 1);
+            assert!(job.scroll <= OUTPUT_LIMIT - 24, "{}", job.scroll);
+        }
+        assert_eq!(job.scroll, OUTPUT_LIMIT - 24);
+    }
+
+    #[test]
+    fn a_run_that_ends_on_another_task_shows_that_tasks_output_from_its_newest_line() {
+        let mut job = job(&["api", "web"]);
+        job.on(JobEvent::Start(0));
+        for index in 0..3 {
+            job.on(JobEvent::Line(format!("api {index}"), false));
+        }
+        job.on(JobEvent::Failed(0, "fatal: no".into()));
+        job.on(JobEvent::Start(1));
+        for index in 0..200 {
+            job.on(JobEvent::Line(format!("web {index}"), false));
+        }
+        job.view = 24;
+        job.scroll_by(100);
+        assert_eq!((job.shown(), job.scroll), (1, 100));
+        // The run ends: the first failure, api, is shown, from its newest
+        // line, not scrolled past its three.
+        job.finish(Err("1 failed: api".into()), false);
+        assert_eq!(job.shown(), 0);
+        assert_eq!(job.scroll, 0);
+        assert_eq!(lines_shown(&job), 3);
+    }
+
+    #[test]
+    fn a_picked_task_keeps_its_scroll_when_the_run_ends() {
+        let mut job = job(&["api", "web"]);
+        job.on(JobEvent::Start(0));
+        job.on(JobEvent::Failed(0, "fatal: no".into()));
+        job.on(JobEvent::Start(1));
+        for index in 0..200 {
+            job.on(JobEvent::Line(format!("web {index}"), false));
+        }
+        job.view = 24;
+        job.pick_index(1);
+        job.scroll_by(50);
+        job.finish(Err("1 failed: api".into()), false);
+        assert_eq!((job.shown(), job.scroll), (1, 50));
     }
 
     #[test]
