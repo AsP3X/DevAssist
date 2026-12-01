@@ -104,8 +104,8 @@ What changed in each version of DevAssist. The format follows
 - The progress dialog says how many tasks are queued after its run ("· 3
   queued"), and a run that failed or was cancelled with tasks waiting has
   **Close and start the next**. A task that waits shows an empty track.
-- The Queue's row in the sidebar counts the rows of the queue's list: what
-  runs, with or without a dialog, and what waits.
+- The Queue's row in the sidebar counts the running task (or the work without
+  a dialog) and each task that waits, not the run's own task rows.
 - `l` and a click on the status bar bring a hidden run back on every page of
   the window. With no run, `l` says "Nothing has been updated or cloned yet."
   on every page, as it did on Repositories.

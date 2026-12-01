@@ -1505,6 +1505,7 @@ pub(crate) mod tests {
             }
             assert!(!window.repaint, "{} at rest asks for frames", show.unwrap_or("the table"));
         }
+        // (The shows that stand on any page are drawn on each: `the_shows_that_stand_on_any_page_ask_for_no_frame_…`.)
         // Every page the sidebar chooses, one after another, each once its swap is over.
         let (mut window, _) = at_rest(true, true);
         for page in [Page::Home, Page::Docker, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Home] {
@@ -1605,6 +1606,24 @@ pub(crate) mod tests {
         }
         assert!(window.ink(last_screen::SHOW_PROGRESS).is_none() && window.ink("api").is_some(), "not the ended run");
         assert!(!window.repaint && window.delay > std::time::Duration::from_secs(1), "the ended run's page asks for frames: {:?}", window.delay);
+    }
+
+    #[test]
+    fn the_shows_that_stand_on_any_page_ask_for_no_frame_at_rest_there() {
+        // The shows that stand on any page (`Launch::page`): the progress dialog over each of the five pages, and the
+        // runs without an overlay on each.
+        for name in [demo::PROGRESS, demo::PROGRESS_HIDDEN, demo::RUNNING] {
+            for page in Page::ALL {
+                let mut repos = demo::repos();
+                demo::show(&mut repos, name).unwrap();
+                let mut window = Running::new(true, true, Session::demo(repos));
+                window.pages.page = page;
+                for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+                    window.frame(after, Vec::new());
+                }
+                assert!(!window.repaint, "{name} on {page:?} at rest asks for frames");
+            }
+        }
     }
 
     /// The row of `page` in the sidebar of `window`.
@@ -2660,12 +2679,56 @@ pub(crate) mod tests {
         // Behind the scrim the page's taller box is full: the oldest lines it can show from, none empty.
         let page: Vec<String> = window.inks.iter().filter(|(said, ..)| said.starts_with("api line ")).map(|(said, ..)| said.clone()).collect();
         assert!(page.len() >= view, "the page behind the dialog shows {} of {view} lines", page.len());
-        // The dialog closes: in that frame the page tells the core its view and asks for the next frame, which shows it.
+        // The dialog closes: the core takes the page's view.
         window.session.repos_mut().unwrap().hide_job();
         window.frame(0.01, Vec::new());
-        assert!(window.repaint, "the page told the core its view and asked for no frame");
         window.frame(0.01, Vec::new());
         assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().view, view);
+    }
+
+    #[test]
+    fn the_page_asks_for_the_frame_after_it_told_the_core_its_view_and_for_no_other() {
+        // An ended run at rest on the Last update page, no dialog: nothing asks for a frame but the page itself.
+        let mut window = last(demo::last_ended_well, Session::demo);
+        for after in [0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        let view = window.session.repos().unwrap().job.as_ref().unwrap().view;
+        assert!(!window.repaint && window.delay == std::time::Duration::MAX, "the ended run's page is not at rest: {:?}", window.delay);
+        // The core holds another view (as a dialog leaves it): the page tells it its own and asks for the next frame.
+        window.session.repos_mut().unwrap().set_job_view(theme::OUTPUT_ROWS);
+        window.frame(0.01, Vec::new());
+        assert!(window.repaint, "the page told the core its view and asked for no frame");
+        assert_eq!(window.session.repos().unwrap().job.as_ref().unwrap().view, view);
+        // (egui runs one frame more after a frame that asked for the next.)
+        for _ in 0..2 {
+            window.frame(0.01, Vec::new());
+        }
+        assert!(!window.repaint, "the page asks again once the core has its view");
+    }
+
+    #[test]
+    fn a_runs_dialog_over_the_last_update_page_lets_the_window_rest() {
+        // Ended (failed, so the dialog stays) and shown over the page: no frame at all.
+        let mut window = last(ended_with_a_failure, Session::demo);
+        window.session.repos_mut().unwrap().show_job();
+        for after in [0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress));
+        assert!(
+            !window.repaint && window.delay == std::time::Duration::MAX,
+            "the ended run's dialog over the page asks for frames: {:?}",
+            window.delay
+        );
+        // Running: no frame sooner than the loader's.
+        let mut window = last(|repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), Session::demo);
+        window.session.repos_mut().unwrap().show_job();
+        for after in [0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), Some(dialogs::Which::Progress));
+        assert!(!window.repaint, "the running run's dialog over the page asks for a frame at once");
     }
 
     #[test]

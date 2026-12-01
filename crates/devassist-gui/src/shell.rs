@@ -304,8 +304,8 @@ pub fn page_rows(sidebar: Rect) -> Vec<(Page, Rect)> {
         .collect()
 }
 
-/// The count a page's row shows at its end: on the queue's row, the rows the queue's list has (`listed`: what runs,
-/// with or without a job, and what waits), when there are any.
+/// The count a page's row shows at its end: on the queue's row, `listed` (`Repos::running_len`: the running task or
+/// the work without a job, and each task that waits; not a run's own task rows), when there are any.
 #[must_use]
 pub fn badge(page: Page, listed: usize) -> Option<String> {
     (page == Page::Queue && listed > 0).then(|| listed.to_string())

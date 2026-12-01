@@ -695,7 +695,8 @@ such rows: its own row says the same). A click on the run, or on one of its
 tasks, opens the progress dialog on that task. `↑` `↓` scroll a row, `PgUp`
 `PgDn` a page, `Home` `End` to the top or the end; the wheel scrolls too. With
 nothing it says "Nothing is running or waiting.". The Queue's row in the
-sidebar shows how many rows the list has: what runs and what waits.
+sidebar counts the running task (or the work without a dialog) and each task
+that waits; it does not count a run's own task rows.
 
 **Last update** shows the run that goes on, or the last one that ended: its
 title, how it stands or how it ended, and its time; its tasks (a click, or

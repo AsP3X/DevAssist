@@ -214,10 +214,14 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         ui.ctx().data_mut(|data| data.insert_temp(kept_id(), kept));
     }
     // The core is told how many lines the output shows first, so a scroll stops at the first line; the frame after shows
-    // the output as the core then holds it, so it is asked for (no input brings it).
+    // the output as the core then holds it, so it is asked for (no input brings it). Only with the keys: under an open
+    // dialog, which holds its own view and drops the page's commands, the frame would be asked for again every frame
+    // (the drawing's own clamp keeps the page's box full there).
     if view != job.view {
         asked.insert(0, Command::OutputView(view));
-        ui.ctx().request_repaint();
+        if keys {
+            ui.ctx().request_repaint();
+        }
     }
     if let Some(index) = picked {
         asked.push(Command::PickTask(index));

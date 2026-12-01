@@ -58,7 +58,7 @@ frosted instead.
 | `--no-sidebar` | Opens with the sidebar hidden |
 | `--no-motion` | Nothing in the window moves: every change is drawn at its end at once (see "Motion" below) |
 | `--demo` | Shows twelve made-up repositories instead of yours. It reads no folder (a folder typed into a dialog is checked by its text alone), no settings file (so it opens in the default look, unless `--light`, `--dark` or `--backdrop` say otherwise) and asks no network, so it suits screenshots. All work is held, and with `--demo` alone an update and a fetch of forks are played (see below). |
-| `--page NAME` | Opens the window on this page instead of Repositories: `home`, `repositories`, `docker`, `queue` or `last-update`, with or without `--demo`. An unknown name is refused with the list of names; `--page` with `--bench` is refused (the frame log's script starts on Repositories) |
+| `--page NAME` | Opens the window on this page instead of Repositories: `home`, `repositories`, `docker`, `queue` or `last-update`, with or without `--demo`. An unknown name is refused with the list of names; `--page` with `--bench` is refused (the frame log's script starts on Repositories), as is `--no-sidebar` with `--bench` (the script clicks the sidebar's rows) |
 | `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `progress-hidden` (the same run with its dialog hidden, for the Last update page), `running` (Home as the design draws it: one update under way, one waiting), `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused). `progress`, `progress-hidden` and `running` show on the page `--page` names; every other name opens on Repositories whatever `--page` says |
 
 At start the window reads `theme`, `backdrop` and `blur` from the settings
@@ -293,7 +293,7 @@ then plays a fixed script of made-up input: the pointer over rows, the row's
 menu by a right click, the Remove dialog, the forks and back, the wheel, a
 filter typed and cleared, a played update until it ends, and then Home, the
 Queue page and back to Repositories by their rows in the sidebar, so the page
-swaps are measured too (with `--no-sidebar` those clicks land on nothing). It
+swaps are measured too (so `--bench` with `--no-sidebar` is refused). It
 writes a
 summary (median, 95th percentile and worst of each frame's update, of
 eframe's own measure of the whole frame, and of the time between frames;

@@ -14,6 +14,8 @@ pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.
 const BENCH_ALONE: &str = "--bench is for the demo alone: add --demo, without --show or --screenshot";
 /// What `--bench` says when it is given with `--page`: its script plays on the Repositories page.
 const BENCH_PAGE: &str = "--bench plays its script on the Repositories page: leave out --page";
+/// What `--bench` says when it is given with `--no-sidebar`: its script goes to pages by their rows in the sidebar.
+const BENCH_SIDEBAR: &str = "--bench clicks the pages in the sidebar: leave out --no-sidebar";
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,6 +76,9 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
     }
     if launch.bench.is_some() && launch.page.is_some() {
         return Err(BENCH_PAGE.to_owned());
+    }
+    if launch.bench.is_some() && launch.sidebar_hidden {
+        return Err(BENCH_SIDEBAR.to_owned());
     }
     if let Some(name) = &launch.show {
         if !launch.demo {
@@ -226,6 +231,10 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "menu", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
         assert_eq!(args(&["--demo", "--screenshot", "a.png", "--bench", "log.txt"]).unwrap_err(), BENCH_ALONE);
         assert_eq!(args(&["--demo", "--bench"]).unwrap_err(), "--bench needs a file name");
+        // Its script clicks the sidebar's rows: the sidebar must be shown.
+        assert_eq!(args(&["--demo", "--no-sidebar", "--bench", "log.txt"]).unwrap_err(), BENCH_SIDEBAR);
+        assert_eq!(args(&["--demo", "--bench", "log.txt", "--no-sidebar"]).unwrap_err(), BENCH_SIDEBAR);
+        assert!(args(&["--demo", "--no-sidebar"]).is_ok());
         // Its script plays on the Repositories page: another page is refused, with a sentence.
         assert_eq!(args(&["--demo", "--bench", "log.txt", "--page", "home"]).unwrap_err(), BENCH_PAGE);
         assert_eq!(args(&["--demo", "--page", "repositories", "--bench", "log.txt"]).unwrap_err(), BENCH_PAGE);
