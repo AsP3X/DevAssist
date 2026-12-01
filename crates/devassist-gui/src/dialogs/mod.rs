@@ -57,7 +57,9 @@ use devassist_core::repos::state::{Mode as CoreMode, Purpose, Repos};
 use egui::text::LayoutJob;
 use egui::{Color32, Context, Event, FontFamily, Galley, Id, Key, LayerId, Painter, Pos2, Rect, Ui, pos2};
 
-pub(crate) use self::progress::{ListIds, dialog_columns, draw_bar, eased, header_line, output, output_height, task_row, tasks};
+#[cfg(test)]
+pub(crate) use self::progress::dialog_columns;
+pub(crate) use self::progress::{Column, ListIds, TaskColumns, draw_bar, eased, header_line, output, output_height, task_row, tasks};
 pub use self::remove::remove_title;
 use crate::assets;
 use crate::baker::{Drawn, Want};

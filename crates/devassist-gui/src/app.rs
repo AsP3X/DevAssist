@@ -1545,6 +1545,16 @@ pub(crate) mod tests {
             window.frame(after, Vec::new());
         }
         assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the ended run still asks for frames: {:?}", window.delay);
+        // The Queue page with only tasks that wait, no run: nothing turns, nothing asks.
+        let mut repos = demo::repos();
+        demo::hold_waiting_updates(&mut repos, 3);
+        let mut window = Running::new(true, true, Session::demo(repos));
+        window.pages.page = Page::Queue;
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(window.ink(devassist_core::repos::state::WAITS).is_some(), "nothing waits on the Queue page");
+        assert!(!window.repaint && window.delay > std::time::Duration::from_secs(1), "the waiting list asks for frames: {:?}", window.delay);
         // The Last update page with the drawing's run under way: only its clock asks, once a second, never at once.
         let mut repos = demo::repos();
         demo::show(&mut repos, demo::PROGRESS_HIDDEN).unwrap();
@@ -1826,20 +1836,25 @@ pub(crate) mod tests {
         for pair in lines.windows(2) {
             assert!(pair[0].0.y < pair[1].0.y, "{lines:?}");
         }
-        // The items start under the run's title; each says its state in the core's words, a failed one in the danger
-        // colour, one that waits in the quiet colour.
+        // The items stand in the run's columns: their names under the run's title, in by the icon's width; their states
+        // under the run's words, each in the core's words, a failed one in the danger colour, one that waits in the
+        // quiet colour.
         for (name, _) in &lines[1..5] {
-            assert_eq!(name.x, lines[0].0.x, "an item does not start under the run's title");
-        }
-        let palette = theme::palette(Mode::Light);
-        for (item, colour) in job.items.iter().zip([palette.on_glass, palette.danger, palette.on_glass, palette.quiet]) {
-            assert_eq!(said(&item.short_state()).1, colour, "{}: {}", item.name, item.short_state());
+            assert_eq!(name.x, lines[0].0.x + theme::QUEUE_ITEM_INSET, "an item does not start under the run's title, in by the icon");
         }
         // The run's row as Home draws it: its words and its count; the waiting rows say so.
         let Some(devassist_core::repos::state::RunState::Now { words, count, .. }) = repos.running_at(0..1).pop().map(|row| row.state) else {
             panic!("no run")
         };
         assert!(window.ink(&words).is_some() && window.ink(&count).is_some(), "{:?}", window.inks);
+        // (The run's words are its running task's name: the first text that says them is the run's row's.)
+        let run_words = window.inks.iter().find(|(said, ..)| *said == words).map(|(_, at, _)| *at).unwrap();
+        let palette = theme::palette(Mode::Light);
+        for (item, colour) in job.items.iter().zip([palette.on_glass, palette.danger, palette.on_glass, palette.quiet]) {
+            let (at, ink) = said(&item.short_state());
+            assert_eq!(ink, colour, "{}: {}", item.name, item.short_state());
+            assert_eq!(at.x, run_words.x, "{}: its state is not under the run's words", item.name);
+        }
         let waits = window.inks.iter().filter(|(said, ..)| said == devassist_core::repos::state::WAITS).count();
         assert_eq!(waits, 2);
         // The whole page is one frosted sheet: one pane, the panel.
@@ -2012,6 +2027,95 @@ pub(crate) mod tests {
         window.frame(0.01, Vec::new());
         assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "the press showed the next run");
         assert_eq!(window.session.repos().unwrap().status_stamp(), stamp, "the press asked the core");
+    }
+
+    #[test]
+    fn a_click_on_an_item_of_a_scrolled_list_shows_the_item_under_the_pointer() {
+        let set_up = |repos: &mut Repos| {
+            demo::queue_run(repos);
+            demo::hold_waiting_updates(repos, 200);
+        };
+        // Two rows down: the run's row and the first item are gone above the list, the second item stands half under
+        // the head.
+        let scrolled = || {
+            let mut window = queue(set_up, Session::demo);
+            for _ in 0..2 {
+                window.frame(0.01, tapped(egui::Key::ArrowDown));
+            }
+            window.frame(0.01, Vec::new());
+            assert_eq!(queue_screen::scroll(&window.ctx), 2.0 * theme::QUEUE_KEY_STEP);
+            window
+        };
+        let scroll = 2.0 * theme::QUEUE_KEY_STEP;
+        let plan = queue_plan(&scrolled());
+        let second = plan.line(2, scroll);
+        assert!(second.top() < plan.body.top() && second.bottom() > plan.body.top(), "{second:?} under {:?}", plan.head);
+        // The part of the second item in view, the third and the fourth item: each opens the dialog on itself.
+        for (at, item) in [
+            (pos2(second.center().x, f32::midpoint(plan.body.top(), second.bottom())), 1),
+            (plan.line(3, scroll).center(), 2),
+            (plan.line(4, scroll).center(), 3),
+        ] {
+            let mut window = scrolled();
+            window.click(at, 0.01);
+            window.frame(0.01, Vec::new());
+            let repos = window.session.repos().unwrap();
+            assert_eq!(dialogs::which(repos), Some(dialogs::Which::Progress), "item {item} showed no run");
+            assert_eq!(repos.job.as_ref().unwrap().shown(), item, "the dialog is not on item {item}");
+        }
+        // The head over the hidden part of the second item takes the click: nothing is shown. (Further in than egui's
+        // reach for the nearest control, 5 points, which would give the press to the item's part in view.)
+        let mut window = scrolled();
+        window.click(pos2(plan.head.center().x - 200.0, plan.head.bottom() - 10.0), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None, "a click on the head showed an item under it");
+    }
+
+    #[test]
+    fn a_new_runs_list_starts_at_its_top() {
+        let mut window = queue(
+            |repos| {
+                demo::queue_run(repos);
+                demo::hold_waiting_updates(repos, 200);
+            },
+            Session::demo,
+        );
+        window.frame(0.01, tapped(egui::Key::End));
+        window.frame(0.01, Vec::new());
+        assert!(queue_screen::scroll(&window.ctx) > 0.0);
+        // Left and come back to while the same run goes on: where it was.
+        window.pages.page = Page::Home;
+        window.frame(0.01, Vec::new());
+        window.pages.page = Page::Queue;
+        window.frame(0.01, Vec::new());
+        let end = queue_screen::scroll(&window.ctx);
+        assert!(end > 0.0, "the same run's list did not keep its place");
+        // Another run starts: its list from the top, its row in view.
+        let repos = window.session.repos_mut().unwrap();
+        repos.end_held_job(Ok("Updated 4 repositories.".to_owned()));
+        repos.hide_job();
+        repos.hold_job(devassist_core::repos::state::update_job(demo::QUEUE_RUN.map(str::to_owned).to_vec(), None));
+        repos.hide_job();
+        window.frame(0.01, Vec::new());
+        assert_eq!(queue_screen::scroll(&window.ctx), 0.0, "the new run's list opened scrolled");
+        let title = window.session.repos().unwrap().job.as_ref().unwrap().title.clone();
+        assert!(window.ink(&title).is_some(), "the new run's row is not in view");
+    }
+
+    #[test]
+    fn a_run_of_one_shows_no_item_row_on_the_queue_page() {
+        let window = queue(|repos| demo::show(repos, demo::RUNNING).unwrap(), Session::demo);
+        let job = window.session.repos().unwrap().job.as_ref().unwrap();
+        assert_eq!(job.items.len(), 1);
+        assert!(window.ink(&job.title).is_some(), "the run's row is not drawn");
+        assert!(window.ink(&job.items[0].name).is_none(), "the run of one lists its item");
+        assert!(window.ink(&job.items[0].short_state()).is_none(), "the run of one lists its item's state");
+        assert_eq!(queue_plan(&window).outline.count(), 2, "the run and the one that waits");
+        // A click on the line under the run's row is the waiting row's: nothing.
+        let mut window = window;
+        window.click(queue_plan(&window).line(1, 0.0).center(), 0.01);
+        window.frame(0.01, Vec::new());
+        assert_eq!(dialogs::which(window.session.repos().unwrap()), None);
     }
 
     /// A window on the Last update page over the demo set up by `set_up`, at rest, motion off.

@@ -16,11 +16,9 @@
 
 use std::ops::Range;
 
-use devassist_core::repos::state::{Repos, RunState, Running, WAITS};
-use egui::{Align2, Color32, Context, FontFamily, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-
 use crate::assets::{self, Icon};
 use crate::baker::Sheet;
+use crate::dialogs::{Column, TaskColumns};
 use crate::overlay;
 use crate::session::Session;
 use crate::shell::{self, Command, Layout};
@@ -31,6 +29,8 @@ use crate::theme::{
     QUEUE_KEY_STEP, SPINNER_FRAME, TASK_HEIGHT, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
+use devassist_core::repos::state::{Repos, RunState, Running, WAITS};
+use egui::{Align2, Color32, Context, FontFamily, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 /// What the Queue page says when nothing runs and nothing waits: the window's own words (Home says the core's
 /// `NOTHING_RUNS`).
@@ -87,19 +87,21 @@ pub struct Outline {
     pub waiting: usize,
 }
 
-/// `count` as a length.
+/// `count` as a length: exact up to 16,777,216, far past any list's length.
+#[expect(clippy::cast_precision_loss, reason = "a count of lines, exact in f32 far beyond any queue")]
 fn float(count: usize) -> f32 {
-    u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
+    count as f32
 }
 
 impl Outline {
     /// The outline of `repos`'s list, as the core counts it (`running_len`, `waiting_count`), without building a row.
+    /// A run of one item lists none: its row says what its item would.
     #[must_use]
     pub fn of(repos: &Repos) -> Outline {
         let waiting = repos.waiting_count();
         let run = repos.running_len() > waiting;
         let items = if run { repos.job.as_ref().map_or(0, |job| job.items.len()) } else { 0 };
-        Outline { run, items, waiting }
+        Outline { run, items: if items > 1 { items } else { 0 }, waiting }
     }
 
     /// How many lines there are.
@@ -223,15 +225,22 @@ pub fn places(panel: Rect, outline: Outline) -> Plan {
     Plan { panel, head, body: Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max), outline }
 }
 
-/// The name the list's scroll is kept under between frames.
+/// The name the list's scroll is kept under between frames, with the run it was the list of (`Repos::job_stamp`).
 fn scroll_id() -> Id {
     Id::unique("queue-scroll")
 }
 
 /// How far the Queue page's list is moved up, as it was last drawn.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn scroll(ctx: &Context) -> f32 {
-    ctx.data(|data| data.get_temp(scroll_id())).unwrap_or(0.0)
+    ctx.data(|data| data.get_temp::<(u64, f32)>(scroll_id())).map_or(0.0, |(_, scroll)| scroll)
+}
+
+/// How far the list of the run `run` is moved up, as it was last drawn: from the top when the list last drawn was
+/// another run's.
+fn scroll_of(ctx: &Context, run: u64) -> f32 {
+    ctx.data(|data| data.get_temp::<(u64, f32)>(scroll_id())).filter(|(of, _)| *of == run).map_or(0.0, |(_, scroll)| scroll)
 }
 
 /// Draws the Queue page in `layout` from `plan` (from [`plan`] this frame) for `session` in `mode`, on `sheet`, the
@@ -250,9 +259,10 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     let palette = theme::palette(mode);
     shell::frosted_panel(ui, plan.panel, sheet);
 
-    // The scroll: the wheel over the list, then the keys, held to the list.
+    // The scroll: the wheel over the list, then the keys, held to the list. A new run's list starts at its top.
     let ctx = ui.ctx().clone();
-    let mut scroll = scroll(&ctx);
+    let run = repos.map_or(0, Repos::job_stamp);
+    let mut scroll = scroll_of(&ctx, run);
     if ui.rect_contains_pointer(plan.body) {
         scroll -= ui.input(|input| input.smooth_scroll_delta().y);
     }
@@ -260,8 +270,8 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         scroll = scroll_keys(ui, scroll, plan.body.height(), plan.outline.total());
     }
     let scroll = table::held(scroll, plan.outline.total(), plan.body.height());
-    if ctx.data(|data| data.get_temp::<f32>(scroll_id())) != Some(scroll) {
-        ctx.data_mut(|data| data.insert_temp(scroll_id(), scroll));
+    if ctx.data(|data| data.get_temp::<(u64, f32)>(scroll_id())) != Some((run, scroll)) {
+        ctx.data_mut(|data| data.insert_temp(scroll_id(), (run, scroll)));
     }
 
     // The head stays put.
@@ -314,13 +324,32 @@ pub(crate) fn draw_list(ui: &mut Ui, plan: &Plan, scroll: f32, lines: Range<usiz
     let run = repos.job_stamp();
     let entries = entries_in(outline, lines.clone());
     let rows = repos.running_at(entries.clone());
-    let items = repos.job.as_ref().filter(|_| outline.run).map_or(&[][..], |job| &job.items[..]);
-    let line = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));
+    let items = repos.job.as_ref().filter(|_| outline.items > 0).map_or(&[][..], |job| &job.items[..]);
+    // An item stands in its run's row's columns: they follow from the width of the run's count.
+    let count = if lines.clone().any(|index| matches!(outline.kind(index), Kind::Item(_))) {
+        // The run's row is the first of those made when it is in view; else it alone is asked of the core.
+        let fetched;
+        let run_row = if entries.start == 0 && !entries.is_empty() {
+            rows.first()
+        } else {
+            fetched = repos.running_at(0..1);
+            fetched.first()
+        };
+        match run_row.map(|row| &row.state) {
+            Some(RunState::Now { count, .. }) => widgets::width(&painter, count, &font(TEXT, FontFamily::Proportional)),
+            _ => 0.0,
+        }
+    } else {
+        0.0
+    };
+    // The lines between rows, cut to the panel's round corners as the table's are.
+    let line = palette.on_glass.gamma_multiply(LINE_OPACITY);
     let last = outline.count().saturating_sub(1);
     for index in lines.clone() {
         let row = plan.line(index, scroll);
         if index != last {
-            painter.hline(row.x_range(), row.bottom() - HAIRLINE / 2.0, line);
+            let under = Rect::from_min_max(pos2(row.left(), row.bottom() - HAIRLINE), row.max).intersect(room);
+            table::fill_inside(&painter, under, plan.panel, line);
         }
     }
     for index in lines {
@@ -348,8 +377,7 @@ pub(crate) fn draw_list(ui: &mut Ui, plan: &Plan, scroll: f32, lines: Range<usiz
                 if press_on(ui, Id::unique(("queue-item", run, at))) {
                     asked.push(Command::ShowTask(at));
                 }
-                let inset = Rect::from_min_max(pos2(row.left() + QUEUE_ITEM_INSET, row.top()), row.max);
-                crate::dialogs::task_row(ui, &painter, crate::dialogs::dialog_columns(inset), (item, run, at), "queue-task-bar", palette);
+                crate::dialogs::task_row(ui, &painter, item_columns(row, count), (item, run, at), "queue-task-bar", palette);
             }
         }
     }
@@ -398,6 +426,21 @@ pub fn row_places(row: Rect, count: f32) -> RowPlaces {
     let bar_rect = bar.map(|width| Rect::from_min_size(pos2(bar_left, y - theme::PROGRESS_HEIGHT / 2.0), vec2(width, theme::PROGRESS_HEIGHT)));
     let words_left = bar_rect.map_or(bar_left, |bar| bar.right() + HOME_RUN_GAP);
     RowPlaces { icon, title: title_rect, bar: bar_rect, words: band(words_left, end), count: band(count_left, right), after: band(bar_left, right) }
+}
+
+/// Where the parts of an item's row `row` lie under the run's row, whose count is `count` points wide: in the run row's
+/// columns ([`row_places`]). Its name where the run's title is, in by [`QUEUE_ITEM_INSET`] (the icon's width) and as
+/// much narrower; its bar under the run's bar, as long (none where the run's has no room); its state under the run's
+/// words.
+#[must_use]
+pub(crate) fn item_columns(row: Rect, count: f32) -> TaskColumns {
+    let places = row_places(row, count);
+    TaskColumns {
+        y: row.center().y,
+        name: Column { left: places.title.left() + QUEUE_ITEM_INSET, width: (places.title.width() - QUEUE_ITEM_INSET).max(0.0) },
+        bar: places.bar.map(|bar| Column { left: bar.left(), width: bar.width() }),
+        state: Column { left: places.words.left(), width: places.words.width() },
+    }
 }
 
 /// Draws the head of a list of what runs and waits at `head` with `painter`: [`RUNNING_NOW`], and, while something
@@ -499,8 +542,99 @@ mod tests {
         assert_eq!((plan.head.top(), plan.head.height(), plan.body.top(), plan.body.bottom()), (60.0, HOME_RUNNING_HEAD, 104.0, 860.0));
         assert_eq!(plan.line(1, 0.0), Rect::from_min_size(pos2(280.0, 104.0 + HOME_RUN_ROW), vec2(1148.0, TASK_HEIGHT)));
         assert_eq!(plan.line(1, 30.0).top(), 104.0 + HOME_RUN_ROW - 30.0);
-        // An item's name starts under the run's title, as the dialog draws it from its row's edge.
-        assert_eq!(QUEUE_ITEM_INSET + theme::TASK_PAD, row_places(plan.line(0, 0.0), 0.0).title.left() - panel.left());
+    }
+
+    #[test]
+    fn an_items_row_stands_in_the_run_rows_columns() {
+        let panel = Rect::from_min_size(pos2(280.0, 60.0), vec2(1148.0, 800.0));
+        // In the design's window and in narrow ones (where the bar and then the title give way), with counts of every
+        // width.
+        for width in [1148.0, 700.0, 520.0, 400.0] {
+            let plan = places(Rect::from_min_size(panel.min, vec2(width, 800.0)), Outline { run: true, items: 3, waiting: 1 });
+            for count in [0.0, 42.0, 70.0] {
+                let run = row_places(plan.line(0, 0.0), count);
+                for index in 1..=3 {
+                    let item = plan.line(index, 0.0);
+                    let columns = item_columns(item, count);
+                    let at = format!("{width} wide, count {count}, item {index}");
+                    // Its name where the run's title is, in by the icon's width and as much narrower.
+                    assert_eq!(columns.name.left, run.title.left() + ICON, "{at}");
+                    assert_eq!(columns.name.width, (run.title.width() - ICON).max(0.0), "{at}");
+                    // Its bar under the run's bar, as long; none where the run's has none.
+                    assert_eq!(columns.bar.map(|bar| (bar.left, bar.width)), run.bar.map(|bar| (bar.left(), bar.width())), "{at}");
+                    // Its state under the run's words.
+                    assert_eq!((columns.state.left, columns.state.width), (run.words.left(), run.words.width()), "{at}");
+                    assert_eq!(columns.y, item.center().y, "{at}");
+                }
+            }
+        }
+        // The dialog keeps its own narrow columns.
+        let row = Rect::from_min_size(pos2(40.0, 60.0), vec2(theme::PROGRESS_WIDTH, TASK_HEIGHT));
+        let dialog = crate::dialogs::dialog_columns(row);
+        assert_eq!((dialog.name.left, dialog.name.width), (40.0 + theme::TASK_PAD, theme::TASK_NAME));
+        assert_eq!(dialog.bar.map(|bar| bar.width), Some(theme::TASK_BAR));
+    }
+
+    #[test]
+    fn a_run_of_one_lists_no_item_and_a_run_of_several_lists_them_all() {
+        let mut one = crate::demo::repos();
+        crate::demo::show(&mut one, crate::demo::RUNNING).unwrap();
+        assert_eq!(Outline::of(&one), Outline { run: true, items: 0, waiting: 1 }, "the run of one lists its item");
+        let mut four = crate::demo::repos();
+        crate::demo::queue_run(&mut four);
+        assert_eq!(Outline::of(&four), Outline { run: true, items: 4, waiting: 2 });
+        // A run of one: the run's row, then what waits.
+        let outline = Outline::of(&one);
+        assert_eq!((0..outline.count()).map(|index| outline.kind(index)).collect::<Vec<_>>(), [Kind::Run, Kind::Waiting(1)]);
+    }
+
+    /// Whether `at` lies inside the panel `panel` with its corners round at [`theme::RADIUS_PANEL`], give or take a
+    /// hundredth of a point.
+    fn inside_round(panel: Rect, at: Pos2) -> bool {
+        let radius = theme::RADIUS_PANEL;
+        let near = 0.01;
+        if !panel.expand(near).contains(at) {
+            return false;
+        }
+        let x = at.x.clamp(panel.left() + radius, panel.right() - radius);
+        let y = at.y.clamp(panel.top() + radius, panel.bottom() - radius);
+        at.distance(pos2(x, y)) <= radius + near
+    }
+
+    #[test]
+    fn the_lines_between_rows_are_cut_to_the_panels_round_corners() {
+        let mut repos = crate::demo::repos();
+        crate::demo::queue_run(&mut repos);
+        crate::demo::hold_waiting_updates(&mut repos, 200);
+        let panel = crate::shell::layout(vec2(1440.0, 900.0), true, false).panel;
+        let plan = places(panel, Outline::of(&repos));
+        let room = plan.body.height();
+        // Scrolled so that the line under a row lies in the panel's bottom corners, 4 points above its bottom edge.
+        let total = plan.outline.total();
+        let index = (0..plan.outline.count()).find(|index| plan.outline.top(index + 1) > room + 200.0).unwrap();
+        let scroll = plan.outline.top(index + 1) - room + 4.0;
+        assert!(scroll < total - room, "{scroll} of {}", total - room);
+        let ctx = crate::widgets::tests::context();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
+        let output = ctx.run_ui(input, |ui| {
+            draw_list(ui, &plan, scroll, plan.outline.in_view(scroll, room), &repos, theme::palette(Mode::Light), true);
+        });
+        let line = theme::palette(Mode::Light).on_glass.gamma_multiply(LINE_OPACITY);
+        let mut corner_lines = 0;
+        for clipped in &output.shapes {
+            let points: Vec<Pos2> = match &clipped.shape {
+                egui::Shape::LineSegment { points, .. } => points.to_vec(),
+                egui::Shape::Path(path) if path.fill == line => path.points.clone(),
+                _ => continue,
+            };
+            let points: Vec<Pos2> = points.into_iter().filter(|at| clipped.clip_rect.expand(0.01).contains(*at)).collect();
+            corner_lines += usize::from(points.iter().any(|at| at.y > panel.bottom() - theme::RADIUS_PANEL));
+            for at in points {
+                assert!(inside_round(panel, at), "a line between rows leaves the panel at {at:?} ({panel:?})");
+            }
+        }
+        output.drop_without_applying_deltas();
+        assert!(corner_lines > 0, "no line was drawn in the panel's corners");
     }
 
     #[test]
@@ -582,8 +716,11 @@ mod tests {
         let (room, total) = (plan.body.height(), plan.outline.total());
         for scroll in [0.0, 30.0, HOME_RUN_ROW + 2.5 * TASK_HEIGHT, total / 2.0 + 7.0, total - room] {
             let view = plan.outline.in_view(scroll, room);
-            // A window's worth of lines, and as many rows of the core's at most.
-            assert!(view.len() <= 18 && entries_in(plan.outline, view.clone()).len() <= view.len(), "scrolled {scroll}: {view:?}");
+            // A window's worth of lines, and exactly the rows of the core's those lines show: one for the run's line and
+            // each waiting line in view, none for an item.
+            assert!(view.len() <= 18, "scrolled {scroll}: {view:?}");
+            let shown = view.clone().filter(|index| plan.outline.kind(*index).entry().is_some()).count();
+            assert_eq!(entries_in(plan.outline, view.clone()).len(), shown, "scrolled {scroll}: {view:?}");
             let part = painted(&plan, &repos, scroll, || view.clone());
             assert!(part.len() > 10, "scrolled {scroll}: too little painted: {part:?}");
             assert_eq!(part, painted(&plan, &repos, scroll, || 0..plan.outline.count()), "scrolled {scroll}");

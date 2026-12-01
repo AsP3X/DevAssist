@@ -44,7 +44,7 @@ pub const OPEN_REPOSITORIES: &str = "Open Repositories";
 /// The Docker card's button.
 pub const OPEN_DOCKER: &str = "Open Docker";
 // The head of the card of what runs and waits, its rows and their places are the Queue page's: one look for both.
-pub use crate::queue_screen::{CANCEL_ALL, CANCELLING, RUNNING_NOW, RowPlaces, row_places};
+use crate::queue_screen::row_places;
 
 /// The last row of "Running now" when more wait than it shows: how many more.
 #[must_use]

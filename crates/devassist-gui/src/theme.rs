@@ -601,10 +601,10 @@ pub const HOME_RUN_WORDS_LEAST: f32 = 120.0;
 /// "and N more".
 pub const HOME_RUNNING_ROWS: usize = 6;
 
-/// How far the Queue page's items of the run stand in from the panel's left edge, as the dialog's task rows draw
-/// them from their own left edge ([`TASK_PAD`] in): their names start under the run's title, past its icon (the
-/// plan's own: "inset by the icon's width"; the Queue page has no drawing).
-pub const QUEUE_ITEM_INSET: f32 = HOME_RUN_PAD + ICON + HOME_RUN_GAP - TASK_PAD;
+/// How far the name of an item of the run on the Queue page stands in from the run's title above it: the icon's width
+/// (the plan's own: "inset by the icon's width"; the Queue page has no drawing). Its bar and its state stand under the
+/// run's bar and words.
+pub const QUEUE_ITEM_INSET: f32 = ICON;
 /// How far Up and Down move the Queue page's list: one row of what runs and waits (the plan's own).
 pub const QUEUE_KEY_STEP: f32 = HOME_RUN_ROW;
 
