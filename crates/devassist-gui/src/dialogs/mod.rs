@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn the_progress_dialog_stays_on_the_page_it_opened_over_and_others_bring_repositories() {
         let mut session = Session::demo(crate::demo::repos());
-        assert_eq!(page_for(session.repos(), Page::Docker), Page::Docker);
+        assert_eq!(page_for(session.repos(), Page::Queue), Page::Queue);
         session.repos_mut().unwrap().job = Some(run(&["api"], 1));
         session.repos_mut().unwrap().show_job();
         assert_eq!(which(session.repos().unwrap()), Some(Which::Progress));
@@ -635,7 +635,7 @@ mod tests {
             assert_eq!(page_for(session.repos(), page), page, "the progress dialog pulled {page:?} to another page");
         }
         session.repos_mut().unwrap().hide_job();
-        assert_eq!(page_for(session.repos(), Page::Docker), Page::Docker);
+        assert_eq!(page_for(session.repos(), Page::Queue), Page::Queue);
         // Every other dialog, and the menus, belong to the table: they bring the Repositories page.
         for name in ["remove", "group", "menu", "add", "import", "push"] {
             let mut repos = crate::demo::repos();
@@ -645,7 +645,7 @@ mod tests {
                 assert_eq!(page_for(Some(&repos), page), Page::Repositories, "{name} over {page:?}");
             }
         }
-        assert_eq!(page_for(None, Page::Docker), Page::Docker);
+        assert_eq!(page_for(None, Page::Queue), Page::Queue);
     }
 
     /// On three live checkouts, each one behind: a run of api is started and hidden, one of notes is queued behind

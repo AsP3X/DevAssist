@@ -2,7 +2,7 @@
 //! buttons, a screen's toolbar row, one frosted panel and the status bar. [`layout`] is the one place that gives
 //! every rectangle; the glass panes are pictures the [`crate::baker`] makes from [`wants`] (to which a screen adds
 //! its own before the bake); the panel is drawn from the baker's frosted sheet ([`crate::frost`]) by the screen
-//! on it, or by [`placeholder`]; [`draw`] puts the text, icons and buttons of the frame over them all.
+//! on it; [`draw`] puts the text, icons and buttons of the frame over them all.
 
 use devassist_core::update::VERSION;
 use egui::{
@@ -33,8 +33,6 @@ const BACK_BUTTON: &str = "back";
 /// The status bar.
 const STATUS: &str = "status";
 
-/// The sentence the panel of a screen that is not built yet shows.
-const PANEL_TEXT: &str = "The screens come next.";
 /// What the status bar says when no screen has anything to say.
 fn idle_status() -> String {
     format!("DevAssist {VERSION}")
@@ -48,8 +46,6 @@ pub enum Page {
     /// The repositories.
     #[default]
     Repositories,
-    /// Docker.
-    Docker,
     /// The tasks that wait.
     Queue,
     /// What the last update did.
@@ -58,7 +54,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 5] = [Page::Home, Page::Repositories, Page::Docker, Page::Queue, Page::LastUpdate];
+    pub const ALL: [Page; 4] = [Page::Home, Page::Repositories, Page::Queue, Page::LastUpdate];
 
     /// The page's name, in the sidebar and in the title.
     #[must_use]
@@ -66,7 +62,6 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::Repositories => "Repositories",
-            Page::Docker => "Docker",
             Page::Queue => "Queue",
             Page::LastUpdate => "Last update",
         }
@@ -78,7 +73,6 @@ impl Page {
         match self {
             Page::Home => "home",
             Page::Repositories => "repositories",
-            Page::Docker => "docker",
             Page::Queue => "queue",
             Page::LastUpdate => "last-update",
         }
@@ -95,15 +89,14 @@ impl Page {
         match self {
             Page::Home => Icon::House,
             Page::Repositories => Icon::FolderGit2,
-            Page::Docker => Icon::Container,
             Page::Queue => Icon::ListOrdered,
             Page::LastUpdate => Icon::ScrollText,
         }
     }
 }
 
-/// What a press or a key on a page's screen asks of the window, for the screens that share it (Home, the queue, the
-/// last update, and the pages whose screen is not built yet): the window does it ([`crate::app`]).
+/// What a press or a key on a page's screen asks of the window, for the screens that share it (Home, the queue and the
+/// last update): the window does it ([`crate::app`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     /// Go to this page.
@@ -477,12 +470,6 @@ pub fn frosted_panel(ui: &Ui, panel: Rect, sheet: Option<&Sheet>) {
     }
 }
 
-/// Paints the frosted panel at `panel` from `sheet` with the sentence of a screen that is not built yet.
-pub fn placeholder(ui: &Ui, panel: Rect, sheet: Option<&Sheet>, palette: Palette) {
-    frosted_panel(ui, panel, sheet);
-    ui.painter().with_clip_rect(panel).text(panel.center(), Align2::CENTER_CENTER, PANEL_TEXT, font(TEXT, FontFamily::Proportional), palette.quiet);
-}
-
 /// The room each of the status bar's notes keeps for its words when the bar has `room` points inside its padding,
 /// its message is `text` wide and kept whole, and the notes' words are `words` wide: all of them while they fit;
 /// else they give way from the last, the folder's path at `path` cut to what is left as long as that is at least
@@ -638,13 +625,12 @@ enum Row {
 }
 
 /// The rows from the sidebar's top, below the workspace.
-const TOP_ROWS: [Row; 10] = [
+const TOP_ROWS: [Row; 9] = [
     Row::Gap,
     Row::Nav(Page::Home),
     Row::Gap,
     Row::Label("Tools"),
     Row::Nav(Page::Repositories),
-    Row::Nav(Page::Docker),
     Row::Gap,
     Row::Label("Running"),
     Row::Nav(Page::Queue),
@@ -1022,10 +1008,10 @@ mod tests {
     #[test]
     fn nothing_else_of_the_shell_is_reached_under_a_dialog() {
         let l = layout(egui::vec2(1440.0, 900.0), true, false);
-        let docker = page_rows(l.sidebar).into_iter().find(|(page, _)| *page == Page::Docker).map(|(_, rect)| rect.center()).unwrap();
-        let frames = [vec![(0.0, Vec::new())], click(l.toggle.center(), 0.1), click(docker, 1.0)].concat();
+        let queue = page_rows(l.sidebar).into_iter().find(|(page, _)| *page == Page::Queue).map(|(_, rect)| rect.center()).unwrap();
+        let frames = [vec![(0.0, Vec::new())], click(l.toggle.center(), 0.1), click(queue, 1.0)].concat();
         let (_, shown, page) = asked(false, frames.clone());
-        assert_eq!((shown, page), (false, Page::Docker), "without a dialog the clicks reach them");
+        assert_eq!((shown, page), (false, Page::Queue), "without a dialog the clicks reach them");
         let (commands, shown, page) = asked(true, frames);
         assert_eq!((shown, page), (true, Page::Repositories), "under a dialog they do not");
         assert!(commands.iter().all(|command| !matches!(command, ViewportCommand::Maximized(_) | ViewportCommand::StartDrag)), "{commands:?}");
@@ -1160,10 +1146,12 @@ mod tests {
     #[test]
     fn each_page_has_its_row_and_its_name() {
         let names: Vec<&str> = Page::ALL.iter().map(|page| page.name()).collect();
-        assert_eq!(names, ["Home", "Repositories", "Docker", "Queue", "Last update"]);
+        assert_eq!(names, ["Home", "Repositories", "Queue", "Last update"]);
         let sidebar = layout(egui::vec2(1440.0, 900.0), true, false).sidebar;
         let rows = page_rows(sidebar);
-        assert_eq!(rows.len(), Page::ALL.len());
+        // The sidebar lists exactly these pages, in this order, from the top.
+        assert_eq!(rows.iter().map(|(page, _)| *page).collect::<Vec<_>>(), Page::ALL);
+        assert!(rows.windows(2).all(|pair| pair[0].1.bottom() <= pair[1].1.top()), "{rows:?}");
         for (page, rect) in &rows {
             assert!(sidebar.contains_rect(*rect), "{page:?}");
         }

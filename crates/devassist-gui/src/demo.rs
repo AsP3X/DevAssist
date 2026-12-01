@@ -1615,7 +1615,7 @@ pub(crate) mod tests {
         assert_eq!(win.repos().status_stamp(), stamp, "{what}: a line ran");
     }
 
-    /// The sidebar hidden, then shown: a third into its rows' arrival, a click on Docker's row goes to that page.
+    /// The sidebar hidden, then shown: a third into its rows' arrival, a click on the queue's row goes to that page.
     fn press_while_the_sidebar_arrives(win: &mut Win, before: [usize; 5]) {
         use crate::shell::Page;
         fresh_win(win, unchanged);
@@ -1633,17 +1633,17 @@ pub(crate) mod tests {
             win.pages.sidebar_shown,
             win.repaint_delay
         );
-        let arriving = win.ink(Page::Docker.name()).expect("the sidebar's Docker is not drawn");
-        let docker = crate::shell::page_rows(win.pages_layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
+        let arriving = win.ink(Page::Queue.name()).expect("the sidebar's Queue is not drawn");
+        let queue = crate::shell::page_rows(win.pages_layout().sidebar).into_iter().find(|(page, _)| *page == Page::Queue).unwrap().1;
         win.step = 0.01;
-        win.click(docker.center());
+        win.click(queue.center());
         win.frame(Vec::new());
-        let what = "a click on Docker while the sidebar's rows arrive";
+        let what = "a click on Queue while the sidebar's rows arrive";
         held_in(win.repos(), what, Expect::Free, before);
         said_in(win.repos(), what, Says::HeldOrNothing);
-        assert_eq!(win.pages.page, Page::Docker, "{what}: not on Docker");
+        assert_eq!(win.pages.page, Page::Queue, "{what}: not on the queue");
         win_after(win, 1.0, Vec::new());
-        let whole = win.ink(Page::Docker.name()).expect("the sidebar's Docker is not drawn");
+        let whole = win.ink(Page::Queue.name()).expect("the sidebar's Queue is not drawn");
         assert!(arriving.a() < whole.a(), "{what}: it did not land in the arrival: {arriving:?}, then {whole:?}");
     }
 
@@ -3200,7 +3200,7 @@ pub(crate) mod tests {
     }
 
     /// Every control of Home pressed, each on a fresh demo on Home with the drawing's run under way and updates waiting
-    /// behind it (as `--show running`, nine more waiting): the cards' buttons go to their pages; "Cancel all", clicked
+    /// behind it (as `--show running`, nine more waiting): the card's button goes to its page; "Cancel all", clicked
     /// and double-clicked, is refused by the held core; a click on the running row, `l` and a click on the status bar
     /// show the run's dialog; a waiting row does nothing; "and N more" goes to the queue. Then `l` and a click on the
     /// status bar with that run on every page of the shared screens. Nothing runs, is written or reaches out.
@@ -3216,7 +3216,7 @@ pub(crate) mod tests {
             win.frame(Vec::new());
             win.frame(Vec::new());
         };
-        let presses: [Press; 9] = [
+        let presses: [Press; 8] = [
             (
                 "Open Repositories",
                 |win| win.click(words_at(win, crate::home_screen::OPEN_REPOSITORIES)),
@@ -3224,7 +3224,6 @@ pub(crate) mod tests {
                 Expect::Free,
                 None,
             ),
-            ("Open Docker", |win| win.click(words_at(win, crate::home_screen::OPEN_DOCKER)), Some(Page::Docker), Expect::Free, None),
             ("Cancel all", |win| win.click(words_at(win, crate::queue_screen::CANCEL_ALL)), None, Expect::Held, None),
             (
                 "Cancel all, double-clicked",
@@ -3271,7 +3270,7 @@ pub(crate) mod tests {
             }
         }
         // `l` and a click on the status bar with the run under way, on every page of the shared screens.
-        for page in [Page::Home, Page::Docker, Page::Queue, Page::LastUpdate] {
+        for page in [Page::Home, Page::Queue, Page::LastUpdate] {
             for how in ["l", "a click on the status bar"] {
                 fresh_home(win);
                 win.pages.page = page;

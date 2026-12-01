@@ -93,7 +93,6 @@ macro_rules! icons {
 icons! {
     House => 0xe0f5, "house",
     FolderGit2 => 0xe40a, "folder-git-2",
-    Container => 0xe4d5, "container",
     ListOrdered => 0xe1d1, "list-ordered",
     ScrollText => 0xe45f, "scroll-text",
     Search => 0xe151, "search",
@@ -246,11 +245,11 @@ mod tests {
         assert_eq!(codes.len(), Icon::ALL.len(), "two icons share a code point");
         assert_eq!(names.len(), Icon::ALL.len(), "two icons share a name");
         assert!(!codes.contains(&char::REPLACEMENT_CHARACTER), "an icon has no valid code point");
-        // The README lists 16 icons beyond the 14 the sidebar and bar already had, the group dialog's, and the
+        // The README lists 16 icons beyond the 13 the sidebar and bar already had, the group dialog's, and the
         // row menu's five, the folder field's, the top row's two, the Move dialog's arrow and drive, and the Push dialog's
         // link, the Migrate line's truck and its side menu's two, the forks screen's back button and gone state, and
         // the fetch dialog's pause, and the row menu's three fork lines.
-        assert_eq!(Icon::ALL.len(), 51);
+        assert_eq!(Icon::ALL.len(), 50);
         assert_eq!((Icon::GitFork.name(), Icon::CopyPlus.name(), Icon::RefreshCw.name()), ("git-fork", "copy-plus", "refresh-cw"));
         assert_eq!(Icon::Pause.name(), "pause");
         assert_eq!((Icon::Truck.name(), Icon::FolderOutput.name(), Icon::CloudUpload.name()), ("truck", "folder-output", "cloud-upload"));

@@ -638,11 +638,11 @@ the dialog goes.
 
 ### The pages
 
-The sidebar lists the window's pages: **Home**, **Repositories**, **Docker**,
-**Queue** and **Last update**. The window opens on Repositories (`--page NAME`
-opens it on another, see [BUILDING.md](BUILDING.md)). Docker still says that
-its screens come next. There is no Settings or Help page yet, and no "Go to a
-tool"; settings are still done in the terminal app.
+The sidebar lists the window's pages: **Home**, **Repositories**, **Queue**
+and **Last update**. The window opens on Repositories (`--page NAME` opens it
+on another, see [BUILDING.md](BUILDING.md)). Docker is, for now, only in the
+terminal app. There is no Settings or Help page yet, and no "Go to a tool";
+settings are still done in the terminal app.
 
 `l`, and a click on the status bar, bring a hidden run's progress dialog back
 on every page. With no run, `l` says "Nothing has been updated or cloned yet."
@@ -659,17 +659,15 @@ on the status bar, on every page.
 - "No clones yet".
 
 The line under it says when the clones were last fetched: "Fetched just
-now.", "Fetched 5 minutes ago.", "Fetched 3 hours ago." or "Not fetched yet.",
-followed by "Docker has not been asked yet.". It counts the fetch at start and
-a refresh that reached at least one remote; an update does not move it, even
-an "Update all". With no clones it says only the Docker sentence. Under it are
-two cards: Repositories, with how many clones there are and how many are
-behind ("12 clones, 2 behind", in the warning colour), and "Open
-Repositories"; and Docker, which asks Docker nothing yet, and "Open Docker".
-With a settings file that has a mistake, Home shows the mistake, and both
-buttons still go to their pages.
+now.", "Fetched 5 minutes ago.", "Fetched 3 hours ago." or "Not fetched yet.".
+It counts the fetch at start and a refresh that reached at least one remote;
+an update does not move it, even an "Update all". With no clones the line is
+empty. Under it is the Repositories card, across the page, with how many
+clones there are and how many are behind ("12 clones, 2 behind", in the
+warning colour), and "Open Repositories". With a settings file that has a
+mistake, Home shows the mistake, and the button still goes to Repositories.
 
-Under the cards, **Running now** lists what runs and what waits:
+Under the card, **Running now** lists what runs and what waits:
 
 - the run that runs now, with its loader, its title, its bar and what it does:
   for an update of one repository, what Git does and how far ("Receiving

@@ -194,20 +194,14 @@ mod tests {
     #[test]
     fn page_names_are_read_and_an_unknown_one_is_refused_with_the_list() {
         let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned()));
-        for (name, page) in [
-            ("home", Page::Home),
-            ("repositories", Page::Repositories),
-            ("docker", Page::Docker),
-            ("queue", Page::Queue),
-            ("last-update", Page::LastUpdate),
-        ] {
+        for (name, page) in [("home", Page::Home), ("repositories", Page::Repositories), ("queue", Page::Queue), ("last-update", Page::LastUpdate)] {
             assert_eq!(args(&["--page", name]).unwrap().page, Some(page), "{name}");
             assert_eq!(args(&["--page", name]).unwrap().page(), page, "{name}: without --demo");
             assert_eq!(args(&["--demo", "--page", name]).unwrap().page(), page, "{name}: with --demo");
         }
         assert_eq!(args(&[]).unwrap().page(), Page::Repositories, "the window opens on Repositories");
-        assert_eq!(args(&["--page", "settings"]).unwrap_err(), "--page knows home, repositories, docker, queue, last-update, not settings");
-        assert_eq!(args(&["--page", "Home"]).unwrap_err(), "--page knows home, repositories, docker, queue, last-update, not Home");
+        assert_eq!(args(&["--page", "settings"]).unwrap_err(), "--page knows home, repositories, queue, last-update, not settings");
+        assert_eq!(args(&["--page", "Home"]).unwrap_err(), "--page knows home, repositories, queue, last-update, not Home");
         assert_eq!(args(&["--page"]).unwrap_err(), "--page needs the name of a page");
         assert!(USAGE.contains("[--page NAME]"));
         // A demo's progress dialog opens over the page given; every other overlay, and the forks, on Repositories.

@@ -359,7 +359,7 @@ impl Planned {
 impl Pages {
     /// What the chosen page draws in a window of `size`, measured with `painter`'s faces: the forks of a repository
     /// while the core has them open and the page is Repositories, else the Repositories screen there; Home, the queue
-    /// or the last update on theirs; nothing of its own on Docker, whose screen is not built yet.
+    /// or the last update on theirs.
     pub(crate) fn plan(&self, painter: &egui::Painter, size: egui::Vec2, session: &Session) -> Planned {
         let page = self.page;
         let on_repositories = page == Page::Repositories;
@@ -490,8 +490,8 @@ impl Pages {
             } else if let Some(plan) = &planned.last {
                 last_screen::show(ui, layout, plan, session, sheet, mode, keys)
             } else {
-                shell::placeholder(ui, layout.panel, sheet, theme::palette(mode));
-                shell::run_asked(ui, layout.status, session.repos().is_some_and(|repos| repos.job.is_some()), keys)
+                // Every page but Repositories has its plan: this is never reached.
+                Vec::new()
             };
             apply(asked, session, &mut self.page);
         }
@@ -541,7 +541,6 @@ enum On {
     Home,
     Forks(String),
     Table,
-    Docker,
     Queue,
     LastUpdate,
 }
@@ -552,7 +551,6 @@ impl On {
         match page {
             Page::Home => On::Home,
             Page::Repositories => On::Table,
-            Page::Docker => On::Docker,
             Page::Queue => On::Queue,
             Page::LastUpdate => On::LastUpdate,
         }
@@ -563,7 +561,6 @@ impl On {
         match self {
             On::Home => Page::Home,
             On::Forks(_) | On::Table => Page::Repositories,
-            On::Docker => Page::Docker,
             On::Queue => Page::Queue,
             On::LastUpdate => Page::LastUpdate,
         }
@@ -708,7 +705,7 @@ pub(crate) mod tests {
     }
 
     /// Which screens one frame of the window's pages drew: the forks table's head ("Fork"), the Repositories table's
-    /// head ("Repository"), the placeholder of a page not built yet.
+    /// head ("Repository"), the queue's head ("Running now").
     fn screens_drawn(ctx: &egui::Context, pages: &mut Pages, session: &mut Session, events: Vec<egui::Event>) -> [bool; 3] {
         let size = egui::vec2(1440.0, 900.0);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), events, ..Default::default() };
@@ -727,7 +724,7 @@ pub(crate) mod tests {
             })
             .collect();
         output.drop_without_applying_deltas();
-        ["Fork", "Repository", "The screens come next."].map(|words| said.iter().any(|said| said == words))
+        ["Fork", "Repository", queue_screen::RUNNING_NOW].map(|words| said.iter().any(|said| said == words))
     }
 
     /// A click at `at`, over three frames.
@@ -741,7 +738,7 @@ pub(crate) mod tests {
     fn one_screen_a_frame_as_the_forks_open_close_and_the_page_changes() {
         const FORKS: [bool; 3] = [true, false, false];
         const TABLE: [bool; 3] = [false, true, false];
-        const PLACEHOLDER: [bool; 3] = [false, false, true];
+        const QUEUE: [bool; 3] = [false, false, true];
         let ctx = crate::widgets::tests::context();
         let mut repos = demo::repos();
         demo::show(&mut repos, "forks").unwrap();
@@ -755,14 +752,14 @@ pub(crate) mod tests {
         }
         assert!(session.repos().unwrap().forks.is_none(), "back closed nothing");
         assert_eq!(screens_drawn(&ctx, &mut pages, &mut session, Vec::new()), TABLE);
-        // Open again, then away to Docker and back: the forks, the placeholder, the forks.
+        // Open again, then away to the queue and back: the forks, the queue, the forks.
         demo::show(session.repos_mut().unwrap(), "forks").unwrap();
         assert_eq!(screens_drawn(&ctx, &mut pages, &mut session, Vec::new()), FORKS);
         let row = |page: Page| shell::page_rows(layout.sidebar).into_iter().find(|(at, _)| *at == page).unwrap().1.center();
-        for events in clicked(row(Page::Docker)) {
+        for events in clicked(row(Page::Queue)) {
             screens_drawn(&ctx, &mut pages, &mut session, events);
         }
-        assert_eq!(screens_drawn(&ctx, &mut pages, &mut session, Vec::new()), PLACEHOLDER);
+        assert_eq!(screens_drawn(&ctx, &mut pages, &mut session, Vec::new()), QUEUE);
         for events in clicked(row(Page::Repositories)) {
             screens_drawn(&ctx, &mut pages, &mut session, events);
         }
@@ -1003,13 +1000,13 @@ pub(crate) mod tests {
     #[test]
     fn the_sidebars_rows_come_from_the_left_as_it_shows_and_nothing_else_moves_or_bakes_more() {
         // A sidebar row, the top row's main button, the table's head and a repository's name: only the row comes.
-        let words = ["Docker", "Add repository", "Repository", "api"];
+        let words = ["Queue", "Add repository", "Repository", "api"];
         let show = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
         let (mut still, before) = at_rest(false, false);
         let seen_still = after_change(&mut still, show, &arrival_frames(), &words);
         let still_bakes = crate::baker::bakes() - before;
         let (mut moving, before) = at_rest(true, false);
-        assert!(moving.ink("Docker").is_none());
+        assert!(moving.ink("Queue").is_none());
         let seen_moving = after_change(&mut moving, show, &arrival_frames(), &words);
         assert_eq!(crate::baker::bakes() - before, still_bakes, "motion baked more glass");
         assert!(still.pages.sidebar_shown && moving.pages.sidebar_shown);
@@ -1017,7 +1014,7 @@ pub(crate) mod tests {
         // Hidden again, its rows go at once.
         moving.click(moving.layout().toggle.center(), 0.01);
         moving.frame(0.01, Vec::new());
-        assert!(moving.ink("Docker").is_none(), "the rows stayed as the sidebar went");
+        assert!(moving.ink("Queue").is_none(), "the rows stayed as the sidebar went");
     }
 
     #[test]
@@ -1025,11 +1022,11 @@ pub(crate) mod tests {
         let (mut window, _) = at_rest(true, false);
         window.click(window.layout().toggle.center(), 0.01);
         window.frame(0.01, Vec::new());
-        let (_, colour) = window.ink("Docker").unwrap();
+        let (_, colour) = window.ink("Queue").unwrap();
         assert!(colour.a() < 64, "the rows have only begun to come: {colour:?}");
-        let docker = shell::page_rows(window.layout().sidebar).into_iter().find(|(page, _)| *page == Page::Docker).unwrap().1;
-        window.click(docker.center(), 0.01);
-        assert_eq!(window.pages.page, Page::Docker, "the click on Docker's place missed it");
+        let queue = shell::page_rows(window.layout().sidebar).into_iter().find(|(page, _)| *page == Page::Queue).unwrap().1;
+        window.click(queue.center(), 0.01);
+        assert_eq!(window.pages.page, Page::Queue, "the click on the queue's place missed it");
     }
 
     /// What one frame of a [`Running`] window showed in a swap: each word's place and colour, how the swap's ghost was
@@ -1114,13 +1111,13 @@ pub(crate) mod tests {
     fn a_page_slides_out_as_the_next_slides_in_and_back_the_other_way_and_no_glass_moves_or_bakes_more() {
         // The forks table's head, the Repositories table's head, a row of the sidebar, which never moves, and each page's
         // main button in the top row, outside the toolbar and the panel, which swaps with its page.
-        let words = ["Fork", "Repository", "Docker", "Fetch the forks", "Add repository"];
+        let words = ["Fork", "Repository", "Queue", "Fetch the forks", "Add repository"];
         let open = |window: &mut Running| demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
         let back = |window: &mut Running| window.click(window.layout().toggle.center(), 0.01);
         let mut seen = Vec::new();
         for motion in [false, true] {
             let (mut window, before) = at_rest(motion, true);
-            let sidebar = window.ink("Docker");
+            let sidebar = window.ink("Queue");
             let forks = swap_frames(&mut window, open, &words);
             let table = swap_frames(&mut window, back, &words);
             assert!(window.session.repos().unwrap().forks.is_none());
@@ -1257,7 +1254,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nothing_comes_in_the_first_frame_nor_as_the_window_is_resized() {
-        let words = ["Docker", "Repository", "api"];
+        let words = ["Queue", "Repository", "api"];
         let looks = |window: &Running| words.map(|words| window.ink(words));
         let mut still = Running::new(false, true, Session::demo(demo::repos()));
         let mut moving = Running::new(true, true, Session::demo(demo::repos()));
@@ -1508,7 +1505,7 @@ pub(crate) mod tests {
         // (The shows that stand on any page are drawn on each: `the_shows_that_stand_on_any_page_ask_for_no_frame_…`.)
         // Every page the sidebar chooses, one after another, each once its swap is over.
         let (mut window, _) = at_rest(true, true);
-        for page in [Page::Home, Page::Docker, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Home] {
+        for page in [Page::Home, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Home] {
             window.click(page_row(&window, page).center(), 0.01);
             for after in [0.01, 0.5, 0.5, 0.5] {
                 window.frame(after, Vec::new());
@@ -1666,7 +1663,7 @@ pub(crate) mod tests {
         let mut page = Page::Home;
         apply(vec![shell::Command::Go(Page::Queue)], &mut session, &mut page);
         assert_eq!(page, Page::Queue);
-        apply(vec![shell::Command::ShowRun, shell::Command::Go(Page::Docker)], &mut session, &mut page);
+        apply(vec![shell::Command::ShowRun, shell::Command::Go(Page::LastUpdate)], &mut session, &mut page);
         assert_eq!(dialogs::which(session.repos().unwrap()), Some(dialogs::Which::Progress));
         assert_eq!(page, Page::Queue, "what came after the dialog opened was done");
         // Cancel all: the core asks its run to stop and drops what waits, as Cancel in the progress dialog does.
@@ -1680,8 +1677,8 @@ pub(crate) mod tests {
         // Settings that could not be read: nothing is loaded, yet a page is still gone to; the rest asks nothing.
         let mut broken = Session::Broken("line 1: theme is light, dark or system".to_owned());
         let mut page = Page::Home;
-        apply(vec![shell::Command::CancelAll, shell::Command::ShowRun, shell::Command::Go(Page::Docker)], &mut broken, &mut page);
-        assert_eq!(page, Page::Docker, "a broken session went to no page");
+        apply(vec![shell::Command::CancelAll, shell::Command::ShowRun, shell::Command::Go(Page::Queue)], &mut broken, &mut page);
+        assert_eq!(page, Page::Queue, "a broken session went to no page");
         apply(vec![shell::Command::Go(Page::Repositories)], &mut broken, &mut page);
         assert_eq!(page, Page::Repositories);
     }
@@ -1729,34 +1726,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn open_repositories_and_open_docker_go_to_their_pages() {
-        for (button, page) in [(home_screen::OPEN_REPOSITORIES, Page::Repositories), (home_screen::OPEN_DOCKER, Page::Docker)] {
-            for broken in [false, true] {
-                let mut window = if broken {
-                    let mut window = Running::new(false, true, Session::Broken("line 1: theme is light, dark or system".to_owned()));
-                    window.pages.page = Page::Home;
-                    window.frame(0.0, Vec::new());
-                    window.frame(0.1, Vec::new());
-                    window
-                } else {
-                    home(|_| {}, Session::demo)
-                };
-                let at = on_words(&window, button);
-                window.click(at, 0.01);
-                window.frame(0.01, Vec::new());
-                assert_eq!(window.pages.page, page, "{button}, broken {broken}");
-            }
+    fn open_repositories_goes_to_its_page() {
+        for broken in [false, true] {
+            let mut window = if broken {
+                let mut window = Running::new(false, true, Session::Broken("line 1: theme is light, dark or system".to_owned()));
+                window.pages.page = Page::Home;
+                window.frame(0.0, Vec::new());
+                window.frame(0.1, Vec::new());
+                window
+            } else {
+                home(|_| {}, Session::demo)
+            };
+            let at = on_words(&window, home_screen::OPEN_REPOSITORIES);
+            window.click(at, 0.01);
+            window.frame(0.01, Vec::new());
+            assert_eq!(window.pages.page, Page::Repositories, "broken {broken}");
         }
     }
 
     #[test]
     fn home_says_the_cores_words_with_no_clones_and_with_settings_that_failed() {
         let said = |window: &Running| -> Vec<String> { window.inks.iter().map(|(words, ..)| words.clone()).collect() };
-        // The drawing's twelve: the core's headline, the time of its fetch and the window's own Docker sentence.
+        // The drawing's twelve: the core's headline and the time of its fetch, alone on the line under it.
         let window = home(|_| {}, Session::demo);
         let repos = window.session.repos().unwrap();
         assert!(window.ink(&repos.home_headline()).is_some(), "no headline: {:?}", said(&window));
-        assert!(window.ink(&format!("{} {}", repos.fetched_words(Instant::now()), home_screen::DOCKER_NOT_ASKED)).is_some(), "{:?}", said(&window));
+        let (at, _) = window.ink(&repos.fetched_words(Instant::now())).unwrap_or_else(|| panic!("{:?}", said(&window)));
+        assert!(home_screen::plan(&window.layout(), &window.session).line.contains(at), "the time of the fetch is not on the line: {at:?}");
         assert!(window.ink(&repos.home_state().0).is_some() && window.ink(devassist_core::repos::state::NOTHING_RUNS).is_some());
         // No clones at all: the core's words, and no "0 of your 0".
         let mut empty = Repos::offline(devassist_core::repos::state::testing::test_settings());
@@ -1769,10 +1765,11 @@ pub(crate) mod tests {
         let texts = said(&window);
         assert!(texts.iter().filter(|words| *words == "No clones yet").count() >= 2, "the headline and the card's state: {texts:?}");
         assert!(!texts.iter().any(|words| words.contains("0 of your") || words.contains("0 clones")), "{texts:?}");
-        // Nothing to fetch: no time of a fetch is said, only Docker's sentence.
+        // Nothing to fetch: no time of a fetch is said, and the line under the headline says nothing.
         assert!(!texts.iter().any(|words| words.contains("fetched") || words.contains("Fetched")), "{texts:?}");
-        assert!(window.ink(home_screen::DOCKER_NOT_ASKED).is_some(), "{texts:?}");
-        // Settings that failed to load: the window's words for it and the reason, the cards' buttons still there.
+        let home = home_screen::plan(&window.layout(), &window.session);
+        assert!(window.inks.iter().all(|(words, at, _)| words.is_empty() || !home.line.contains(*at)), "{texts:?}");
+        // Settings that failed to load: the window's words for it and the reason, the card's button still there.
         let reason = "line 1: theme is light, dark or system";
         let mut window = Running::new(false, true, Session::Broken(reason.to_owned()));
         window.pages.page = Page::Home;
@@ -1780,7 +1777,7 @@ pub(crate) mod tests {
         window.frame(0.1, Vec::new());
         let texts = said(&window);
         assert!(window.ink(crate::repos_screen::BROKEN).is_some() && window.ink(reason).is_some(), "{texts:?}");
-        assert!(window.ink(home_screen::OPEN_REPOSITORIES).is_some() && window.ink(home_screen::OPEN_DOCKER).is_some(), "{texts:?}");
+        assert!(window.ink(home_screen::OPEN_REPOSITORIES).is_some(), "{texts:?}");
         assert!(!texts.iter().any(|words| words.contains("clones are") || words.contains("Fetched") || words.contains("0 clones")), "{texts:?}");
     }
 
@@ -1861,8 +1858,8 @@ pub(crate) mod tests {
             window.session.repos().unwrap().status
         );
         assert_eq!((window.pages.page, window.session.repos().unwrap().waiting_count()), (Page::Home, 1));
-        // A click through the scrim on Home's "Open Docker" and on its "Cancel all": the page does neither.
-        for words in [home_screen::OPEN_DOCKER, queue_screen::CANCEL_ALL] {
+        // A click through the scrim on Home's "Open Repositories" and on its "Cancel all": the page does neither.
+        for words in [home_screen::OPEN_REPOSITORIES, queue_screen::CANCEL_ALL] {
             window.session.repos_mut().unwrap().show_job();
             window.frame(0.1, Vec::new());
             let at = on_words(&window, words);
@@ -2784,15 +2781,15 @@ pub(crate) mod tests {
     #[test]
     fn with_motion_off_a_page_change_draws_the_new_page_at_once() {
         let (mut window, _) = at_rest(false, true);
-        for page in [Page::Docker, Page::Home, Page::Queue, Page::LastUpdate, Page::Repositories, Page::Docker] {
+        for page in [Page::Queue, Page::Home, Page::LastUpdate, Page::Repositories, Page::Queue] {
             window.click(page_row(&window, page).center(), 0.01);
             window.frame(0.01, Vec::new());
-            let first = (window.ink("Repository"), window.ink("The screens come next."));
+            let first = (window.ink("Repository"), window.ink(queue_screen::NOTHING_QUEUED));
             assert_eq!(window.pages.page, page);
             assert!(window.pages.swap.ghost().is_none(), "{page:?}: a ghost of the page before");
-            assert_eq!((first.0.is_some(), first.1.is_some()), (page == Page::Repositories, page == Page::Docker), "{page:?}: what is drawn");
+            assert_eq!((first.0.is_some(), first.1.is_some()), (page == Page::Repositories, page == Page::Queue), "{page:?}: what is drawn");
             window.frame(0.5, Vec::new());
-            assert_eq!((window.ink("Repository"), window.ink("The screens come next.")), first, "{page:?}: not at once where it rests");
+            assert_eq!((window.ink("Repository"), window.ink(queue_screen::NOTHING_QUEUED)), first, "{page:?}: not at once where it rests");
             window.frame(0.5, Vec::new());
             assert!(!window.repaint, "{page:?}: frames asked for at rest");
         }
@@ -2801,25 +2798,25 @@ pub(crate) mod tests {
     #[test]
     fn a_page_lower_in_the_sidebar_comes_from_below_and_a_higher_one_from_above() {
         let forks = || On::Forks("api".to_owned());
-        assert_eq!(way(&On::Table, &On::Docker), Some(Way::Down));
-        assert_eq!(way(&On::Docker, &On::Table), Some(Way::Up));
+        assert_eq!(way(&On::Table, &On::Queue), Some(Way::Down));
+        assert_eq!(way(&On::Queue, &On::Table), Some(Way::Up));
         assert_eq!(way(&On::Home, &On::Queue), Some(Way::Down));
         assert_eq!(way(&On::LastUpdate, &On::Home), Some(Way::Up));
         assert_eq!(way(&On::Queue, &On::LastUpdate), Some(Way::Down));
         assert_eq!(way(&forks(), &On::Home), Some(Way::Up), "the forks are on the Repositories page");
-        assert_eq!(way(&On::Docker, &forks()), Some(Way::Up));
+        assert_eq!(way(&On::Queue, &forks()), Some(Way::Up));
         assert_eq!(way(&On::Table, &forks()), Some(Way::Deeper));
         assert_eq!(way(&forks(), &On::Table), Some(Way::Back));
         assert_eq!(way(&On::Home, &On::Home), None);
         assert_eq!(way(&forks(), &On::Forks("web".to_owned())), None);
-        // Seen: the table's head and the placeholder's sentence, and a row of the sidebar, which never moves.
-        let words = ["The screens come next.", "Repository", "Home"];
+        // Seen: the table's head and the empty queue's sentence, and a row of the sidebar, which never moves.
+        let words = [queue_screen::NOTHING_QUEUED, "Repository", "Home"];
         let go = |page: Page| move |window: &mut Running| window.click(page_row(window, page).center(), 0.01);
         let mut seen = Vec::new();
         for motion in [false, true] {
             let (mut window, before) = at_rest(motion, true);
             let sidebar = window.ink("Home");
-            let down = swap_frames(&mut window, go(Page::Docker), &words);
+            let down = swap_frames(&mut window, go(Page::Queue), &words);
             let up = swap_frames(&mut window, go(Page::Repositories), &words);
             for (frame, look) in down.1.iter().chain(&down.2).chain(&up.1).chain(&up.2).enumerate() {
                 assert_eq!(look.0[2], sidebar, "frame {frame}: the sidebar's row moved");

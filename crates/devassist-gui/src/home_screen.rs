@@ -1,11 +1,11 @@
 //! The Home page: how the clones stand and what runs. Its headline and the line under it stand on the bare backdrop;
-//! under them two tool cards (Repositories and Docker) and "Running now", each a frosted piece cut from the panel's
+//! under them the Repositories card across the panel and "Running now", each a frosted piece cut from the panel's
 //! sheet ([`crate::frost`]): there is no whole-panel sheet behind them.
 //!
 //! As the other screens: a [`Plan`] made before the bake ([`plan`]), then [`show`], which draws it and gives back what
 //! its keys and presses asked ([`Command`]), for the window to do. What it says is the core's (`Repos::home_words`,
-//! `running_at`), but for what the window has no core for yet: Docker (step 5). The head of the card of what runs and
-//! waits, its rows and their places are the Queue page's ([`queue_screen`]): one look for both.
+//! `running_at`). The head of the card of what runs and waits, its rows and their places are the Queue page's
+//! ([`queue_screen`]): one look for both.
 
 use std::time::Instant;
 
@@ -23,25 +23,15 @@ use crate::session::Session;
 use crate::shell::{self, Command, Layout, Page};
 use crate::theme::{
     self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP, HOME_CARD_HEIGHT, HOME_CARD_ICON, HOME_CARD_ICON_GAP,
-    HOME_CARD_MIN, HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW, HOME_LINE_HEIGHT, HOME_LINE_ROW,
-    HOME_RUN_ROW, HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, LINE_OPACITY, Mode, Palette, RADIUS_PANEL,
-    TEXT,
+    HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW, HOME_LINE_HEIGHT, HOME_LINE_ROW, HOME_RUN_ROW,
+    HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, LINE_OPACITY, Mode, Palette, RADIUS_PANEL, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
 
-/// What the line under the headline says of Docker, after the time of the last fetch: the window asks Docker
-/// nothing yet (step 5).
-pub const DOCKER_NOT_ASKED: &str = "Docker has not been asked yet.";
 /// What the Repositories card says it is.
 const REPOSITORIES_ABOUT: &str = "The overview of your local clones: which have something new, on every branch, wherever they are on disk.";
-/// What the Docker card says it is.
-const DOCKER_ABOUT: &str = "Containers, Compose projects, images and volumes, with live logs.";
-/// The Docker card's state.
-const DOCKER_STATE: &str = "Not asked yet. DevAssist asks Docker nothing before you open it.";
 /// The Repositories card's button.
 pub const OPEN_REPOSITORIES: &str = "Open Repositories";
-/// The Docker card's button.
-pub const OPEN_DOCKER: &str = "Open Docker";
 
 /// The last row of "Running now" when more wait than it shows: how many more.
 #[must_use]
@@ -58,8 +48,8 @@ pub struct Plan {
     pub headline: Rect,
     /// The line under it.
     pub line: Rect,
-    /// The Repositories card and the Docker card: beside each other, or the second under the first in a narrow panel.
-    pub cards: [Rect; 2],
+    /// The Repositories card, across the panel.
+    pub card: Rect,
     /// The card of what runs and waits.
     pub running: Rect,
     /// Its head: "Running now" and "Cancel all".
@@ -96,9 +86,8 @@ pub fn plan(layout: &Layout, session: &Session) -> Plan {
     places(layout.panel, session.repos().map_or(0, devassist_core::repos::state::Repos::running_len))
 }
 
-/// Where Home's parts lie in `panel` with `entries` rows of what runs and waits: the welcome at the top; the two
-/// cards in a row, each as wide as the other, while each keeps [`HOME_CARD_MIN`], else the one under the other; under
-/// them "Running now", as high as its lines: at most [`HOME_RUNNING_ROWS`] rows, then "and N more" for the rest, and
+/// Where Home's parts lie in `panel` with `entries` rows of what runs and waits: the welcome at the top; the
+/// Repositories card across the panel; under it "Running now", as high as its lines: at most [`HOME_RUNNING_ROWS`] rows, then "and N more" for the rest, and
 /// no more lines than the panel has room for (at least one row; where only one fits, no "and N more").
 #[must_use]
 pub fn places(panel: Rect, entries: usize) -> Plan {
@@ -106,18 +95,8 @@ pub fn places(panel: Rect, entries: usize) -> Plan {
     let headline =
         Rect::from_min_max(pos2(panel.left() + left, panel.top() + top), pos2(panel.right() - right, panel.top() + top + HOME_HEADLINE_ROW));
     let line = Rect::from_min_size(pos2(headline.left(), headline.bottom() + HOME_WELCOME_GAP), vec2(headline.width(), HOME_LINE_ROW));
-    let cards_top = line.bottom() + bottom + HOME_COLUMN_GAP;
-    let half = (panel.width() - HOME_GAP) / 2.0;
-    let cards = if half >= HOME_CARD_MIN {
-        [
-            Rect::from_min_size(pos2(panel.left(), cards_top), vec2(half, HOME_CARD_HEIGHT)),
-            Rect::from_min_max(pos2(panel.right() - half, cards_top), pos2(panel.right(), cards_top + HOME_CARD_HEIGHT)),
-        ]
-    } else {
-        let first = Rect::from_min_size(pos2(panel.left(), cards_top), vec2(panel.width(), HOME_CARD_HEIGHT));
-        [first, first.translate(vec2(0.0, HOME_CARD_HEIGHT + HOME_GAP))]
-    };
-    let running_top = cards[1].bottom() + HOME_GAP;
+    let card = Rect::from_min_size(pos2(panel.left(), line.bottom() + bottom + HOME_COLUMN_GAP), vec2(panel.width(), HOME_CARD_HEIGHT));
+    let running_top = card.bottom() + HOME_GAP;
     // The lines the panel has room for under the head, at least one.
     let room = ((panel.bottom() - running_top - HOME_RUNNING_HEAD) / HOME_RUN_ROW).floor().max(1.0);
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a count of lines, at least one and at most a few hundred")]
@@ -141,7 +120,7 @@ pub fn places(panel: Rect, entries: usize) -> Plan {
         panel,
         headline,
         line,
-        cards,
+        card,
         running: Rect::from_min_max(head.min, pos2(head.right(), bottom)),
         head,
         entries,
@@ -215,8 +194,8 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     let window = Rect::from_min_size(Pos2::ZERO, ui.ctx().content_rect().size());
     let painter = ui.painter().with_clip_rect(plan.panel.intersect(ui.clip_rect()));
     if let Some(sheet) = sheet {
-        for piece in plan.cards.iter().chain(std::iter::once(&plan.running)) {
-            frost::paint(&painter, window, *piece, RADIUS_PANEL, sheet);
+        for piece in [plan.card, plan.running] {
+            frost::paint(&painter, window, piece, RADIUS_PANEL, sheet);
         }
     }
 
@@ -226,12 +205,12 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     if let Some(change) = repos.and_then(|repos| repos.fetched_words_change(now)) {
         ui.ctx().request_repaint_after(change);
     }
-    // With no clones there is nothing to fetch: the time of a fetch is not said.
+    // With no clones there is nothing to fetch: the time of a fetch is not said, and the line says nothing.
     let clones = repos.is_some_and(|repos| !repos.installed.is_empty());
     let (headline, line) = match (session, &words) {
         (Session::Broken(message), _) => (repos_screen::BROKEN.to_owned(), message.clone()),
-        (_, Some(words)) if clones => (words.headline.clone(), format!("{} {DOCKER_NOT_ASKED}", words.fetched)),
-        (_, Some(words)) => (words.headline.clone(), DOCKER_NOT_ASKED.to_owned()),
+        (_, Some(words)) if clones => (words.headline.clone(), words.fetched.clone()),
+        (_, Some(words)) => (words.headline.clone(), String::new()),
         (_, None) => (String::new(), String::new()),
     };
     let big = font(HOME_HEADLINE, assets::medium_family());
@@ -247,29 +226,24 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         palette.on_glass,
     );
 
-    // The two tool cards.
-    let repositories_state = match &words {
-        Some(words) if words.behind => (words.state.as_str(), palette.warning, medium.clone()),
+    // The tool card: Repositories.
+    let (state, ink, face) = match &words {
+        Some(words) if words.behind => (words.state.as_str(), palette.warning, medium),
         Some(words) => (words.state.as_str(), palette.quiet, regular.clone()),
         None => ("", palette.quiet, regular.clone()),
     };
-    let cards = [
-        (Icon::FolderGit2, Page::Repositories.name(), REPOSITORIES_ABOUT, repositories_state, OPEN_REPOSITORIES, Page::Repositories),
-        (Icon::Container, Page::Docker.name(), DOCKER_ABOUT, (DOCKER_STATE, palette.quiet, regular.clone()), OPEN_DOCKER, Page::Docker),
-    ];
-    for (card, (icon, name, about, (state, ink, face), button, page)) in plan.cards.iter().zip(cards) {
-        let places = card_places(*card, widgets::plain_width(&painter, button, HOME_BUTTON_PAD));
-        draw_icon(&painter, places.icon, icon, HOME_CARD_ICON, palette.on_glass);
-        painter.text(places.name, Align2::LEFT_CENTER, name, font(HOME_CARD_NAME, assets::medium_family()), palette.on_glass);
-        let words = about_text(&painter, about, &regular, places.about.width(), palette.on_glass);
-        painter.with_clip_rect(places.about.intersect(painter.clip_rect())).galley(places.about.min, words, palette.on_glass);
-        // The state in the face's own line height, as the design sets it (only the about text is 1.45).
-        let state_words = painter.layout(state.to_owned(), face, ink, places.state.width());
-        let state_top = (places.state.center().y - state_words.size().y / 2.0).min(places.state.bottom() - state_words.size().y);
-        painter.galley(pos2(places.state.left(), state_top), state_words, ink);
-        if widgets::plain(ui, places.button, button, palette, Id::unique(("home-open", page.key()))) && presses {
-            asked.push(Command::Go(page));
-        }
+    let page = Page::Repositories;
+    let places = card_places(plan.card, widgets::plain_width(&painter, OPEN_REPOSITORIES, HOME_BUTTON_PAD));
+    draw_icon(&painter, places.icon, Icon::FolderGit2, HOME_CARD_ICON, palette.on_glass);
+    painter.text(places.name, Align2::LEFT_CENTER, page.name(), font(HOME_CARD_NAME, assets::medium_family()), palette.on_glass);
+    let about = about_text(&painter, REPOSITORIES_ABOUT, &regular, places.about.width(), palette.on_glass);
+    painter.with_clip_rect(places.about.intersect(painter.clip_rect())).galley(places.about.min, about, palette.on_glass);
+    // The state in the face's own line height, as the design sets it (only the about text is 1.45).
+    let state_words = painter.layout(state.to_owned(), face, ink, places.state.width());
+    let state_top = (places.state.center().y - state_words.size().y / 2.0).min(places.state.bottom() - state_words.size().y);
+    painter.galley(pos2(places.state.left(), state_top), state_words, ink);
+    if widgets::plain(ui, places.button, OPEN_REPOSITORIES, palette, Id::unique(("home-open", page.key()))) && presses {
+        asked.push(Command::Go(page));
     }
 
     // What runs and waits: only the rows shown are made.
@@ -354,23 +328,21 @@ mod tests {
     }
 
     #[test]
-    fn home_places_the_headline_two_cards_and_the_running_card() {
+    fn home_places_the_headline_one_card_and_the_running_card() {
         let layout = shell::layout(vec2(1440.0, 900.0), true, false);
         let plan = places(layout.panel, 2);
         // The panel starts below the top row; the welcome is padded 24 from its top and 12 from its left.
         assert_eq!(plan.headline.min, pos2(292.0, 84.0));
         assert_eq!(plan.headline.height(), HOME_HEADLINE_ROW);
         assert_eq!(plan.line.top(), plan.headline.bottom() + HOME_WELCOME_GAP);
-        // Two cards of the drawing's height side by side, 12 apart, across the panel; 24 under the welcome's line (its
-        // padding of 12 and the column's gap of 12).
-        let [repositories, docker] = plan.cards;
-        assert_eq!(repositories.top(), plan.line.bottom() + 24.0);
-        assert_eq!((repositories.left(), docker.right()), (layout.panel.left(), layout.panel.right()));
-        assert_eq!((repositories.height(), docker.height()), (HOME_CARD_HEIGHT, HOME_CARD_HEIGHT));
-        assert_eq!(repositories.width(), docker.width());
-        assert_eq!(docker.left() - repositories.right(), HOME_GAP);
-        // "Running now" under them: a head of 44 and a row of 48 for the run and one for what waits.
-        assert_eq!(plan.running.top(), repositories.bottom() + HOME_GAP);
+        // One card of the drawing's height across the whole panel; 24 under the welcome's line (its padding of 12 and
+        // the column's gap of 12).
+        let card = plan.card;
+        assert_eq!(card.top(), plan.line.bottom() + 24.0);
+        assert_eq!((card.left(), card.right()), (layout.panel.left(), layout.panel.right()));
+        assert_eq!(card.height(), HOME_CARD_HEIGHT);
+        // "Running now" under it: a head of 44 and a row of 48 for the run and one for what waits.
+        assert_eq!(plan.running.top(), card.bottom() + HOME_GAP);
         assert_eq!(plan.head.height(), HOME_RUNNING_HEAD);
         assert_eq!((plan.rows.len(), plan.more_row), (2, None));
         assert_eq!(plan.running.height(), HOME_RUNNING_HEAD + 2.0 * HOME_RUN_ROW);
@@ -386,29 +358,24 @@ mod tests {
     }
 
     #[test]
-    fn in_a_narrow_window_the_cards_stack_and_nothing_overlaps() {
-        // The smallest window the app allows: still side by side, nothing over another, all in the panel's width.
-        for (size, sidebar, stacked) in [([960.0, 600.0], true, false), ([960.0, 600.0], false, false), ([560.0, 900.0], false, true)] {
+    fn in_a_narrow_window_the_card_spans_the_panel_and_nothing_overlaps() {
+        // The smallest window the app allows, and narrower: the card across the panel, nothing over another.
+        for (size, sidebar) in [([960.0, 600.0], true), ([960.0, 600.0], false), ([560.0, 900.0], false)] {
             let layout = shell::layout(vec2(size[0], size[1]), sidebar, false);
             let plan = places(layout.panel, 3);
-            let [a, b] = plan.cards;
-            assert_eq!((a.left() - b.left()).abs() < 1e-3, stacked, "{size:?}: stacked");
-            assert!(apart(&[plan.headline, plan.line, a, b, plan.running]), "{size:?}: {plan:?}");
-            for rect in [plan.headline, plan.line, a, b, plan.running] {
+            let card = plan.card;
+            assert_eq!((card.left(), card.right()), (layout.panel.left(), layout.panel.right()), "{size:?}");
+            assert!(apart(&[plan.headline, plan.line, card, plan.running]), "{size:?}: {plan:?}");
+            for rect in [plan.headline, plan.line, card, plan.running] {
                 assert!(rect.left() >= layout.panel.left() && rect.right() <= layout.panel.right(), "{size:?}: {rect:?} leaves the panel");
             }
-            if !stacked {
-                assert!(a.width() >= HOME_CARD_MIN, "{size:?}");
-            }
-            // Inside each card: the about text, the state and the button apart, all in the card.
-            for card in [a, b] {
-                for button in [110.0, 160.0] {
-                    let inside = card_places(card, button);
-                    assert!(apart(&[inside.about, inside.state, inside.button]), "{size:?}: {inside:?}");
-                    assert!(inside.about.bottom() + HOME_CARD_FOOT_GAP <= inside.button.top() + 1e-3, "{size:?}: {inside:?}");
-                    for rect in [inside.about, inside.state, inside.button] {
-                        assert!(card.contains_rect(rect), "{size:?}: {rect:?} leaves {card:?}");
-                    }
+            // Inside the card: the about text, the state and the button apart, all in the card.
+            for button in [110.0, 160.0] {
+                let inside = card_places(card, button);
+                assert!(apart(&[inside.about, inside.state, inside.button]), "{size:?}: {inside:?}");
+                assert!(inside.about.bottom() + HOME_CARD_FOOT_GAP <= inside.button.top() + 1e-3, "{size:?}: {inside:?}");
+                for rect in [inside.about, inside.state, inside.button] {
+                    assert!(card.contains_rect(rect), "{size:?}: {rect:?} leaves {card:?}");
                 }
             }
         }

@@ -1356,7 +1356,7 @@ const SHOTS: [Shot; 98] = [
             view.error = Some("the folder could not be read".to_owned());
         },
     },
-    // Home: its headline and the line under it on the bare backdrop, the two cards, and "Running now" with the drawing's
+    // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
     Shot { page: Page::Home, name: "home running", over: Over::Page, set_up: |repos| demo::show(repos, demo::RUNNING).unwrap() },
@@ -2176,10 +2176,6 @@ fn draw_page(ui: &mut egui::Ui, shot: &Shot, layout: shell::Layout, session: &Se
         Page::LastUpdate => {
             let plan = crate::last_screen::plan(ui.painter(), layout, session);
             crate::last_screen::show(ui, layout, &plan, session, Some(sheet), mode, keys)
-        }
-        Page::Docker => {
-            shell::placeholder(ui, layout.panel, Some(sheet), theme::palette(mode));
-            Vec::new()
         }
         Page::Repositories => return false,
     };

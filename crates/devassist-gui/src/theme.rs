@@ -546,18 +546,15 @@ pub const HOME_HEADLINE: f32 = 24.0;
 pub const HOME_HEADLINE_ROW: f32 = 32.0;
 /// The height of the line under the headline, a [`TEXT`] line of [`HOME_LINE_HEIGHT`] (the plan's own).
 pub const HOME_LINE_ROW: f32 = 20.0;
-/// The height of the two tool cards (`Tools`' `height: 216`).
+/// The height of the tool card (`Tools`' `height: 216`).
 pub const HOME_CARD_HEIGHT: f32 = 216.0;
-/// The gap between the two cards (`Tools`' `gap: 12`), and between the cards and "Running now" (`Main`'s `gap: 12`).
+/// The gap between the tool card and "Running now" (`Main`'s `gap: 12`).
 pub const HOME_GAP: f32 = 12.0;
-/// The gap of the main column between the welcome (after its bottom padding) and the cards (`Main`'s `gap: 12`).
+/// The gap of the main column between the welcome (after its bottom padding) and the card (`Main`'s `gap: 12`).
 pub const HOME_COLUMN_GAP: f32 = 12.0;
 /// The least room between a card's about text and its foot: the card's gap on either side of the room that grows
 /// between them (`gap: 16` around `growDown`).
 pub const HOME_CARD_FOOT_GAP: f32 = 32.0;
-/// The least width of a card beside the other: narrower, the cards stack (the plan's own: three lines of the
-/// Repositories card's words and its button keep their room).
-pub const HOME_CARD_MIN: f32 = 280.0;
 /// The room inside a card (`padding: 24`).
 pub const HOME_CARD_PAD: f32 = 24.0;
 /// The gap between a card's head, its words and its foot (`gap: 16`).

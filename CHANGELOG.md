@@ -80,7 +80,7 @@ What changed in each version of DevAssist. The format follows
   reached. With `--show` or `--screenshot` nothing plays.
 - **The window has a Home page.** It says how your clones stand ("2 of your 12
   clones are behind"), when they were last fetched, and what is running and
-  waiting, with cards that open Repositories and Docker.
+  waiting, with a card that opens Repositories.
 - **The window has a Queue page.** It lists what runs, with the running run's
   tasks under it, and what waits; a click on the run or a task opens its
   progress dialog there. **Cancel all**, on Home and on the Queue page, stops
@@ -94,7 +94,7 @@ What changed in each version of DevAssist. The format follows
   goes on, or the last that ended), its tasks and the output of the one you
   pick. It is kept in memory only.
 - `devassist-gui --page NAME` opens the window on a page (`home`,
-  `repositories`, `docker`, `queue`, `last-update`); `--demo --show` also
+  `repositories`, `queue`, `last-update`); `--demo --show` also
   opens `running` and `progress-hidden`.
 
 ### Changed
