@@ -274,6 +274,25 @@ pub enum HeldWish {
     CloneForks(String),
 }
 
+impl HeldWish {
+    /// The words of the live task it stands for (`Queued::label`), as a
+    /// held session's queued notice says them: "update api", "update
+    /// all", "fetch the forks of api".
+    fn label(&self) -> String {
+        match self {
+            HeldWish::Update {
+                names,
+                skipped: None,
+            } => Queued::Update(names.clone()).label(),
+            HeldWish::Update { .. } => Queued::UpdateAll.label(),
+            HeldWish::ForksOf(name) | HeldWish::CloneForks(name) => {
+                Queued::Forks(vec![name.clone()]).label()
+            }
+            HeldWish::AllForks(names) => Queued::Forks(names.clone()).label(),
+        }
+    }
+}
+
 /// What the folder dialog is asking for.
 #[derive(Clone)]
 pub enum Purpose {
@@ -917,6 +936,9 @@ pub struct Repos {
     lookup_due: Option<(String, Instant)>,
     lookup_running: Option<String>,
     pub job_close_at: Option<Instant>,
+    /// When the last fetch of every repository ended well. None until
+    /// one has; a held session is given it (`hold_fetched`).
+    fetched_at: Option<Instant>,
     worker: Worker<Msg>,
     /// The settings as this program last read or wrote them. A save writes
     /// only what changed since, so what another DevAssist changed in the
@@ -1189,6 +1211,7 @@ impl Repos {
             lookups: HashMap::new(),
             lookup_due: None,
             lookup_running: None,
+            fetched_at: None,
             worker: Worker::default(),
             last_saved: None,
         };
@@ -1219,6 +1242,128 @@ impl Repos {
             || self.lookup_running.is_some()
             || self.job_close_at.is_some()
             || !self.queue.is_empty()
+    }
+
+    /// How many clones have something to bring in, on any branch.
+    fn behind_count(&self) -> usize {
+        self.installed
+            .iter()
+            .filter(|repo| repo.sync_counts().1 > 0)
+            .count()
+    }
+
+    /// How many clones there are and how many have something to bring in,
+    /// as the terminal's welcome screen says it: "1 clone", "12 clones",
+    /// "12 clones · 2 behind".
+    pub fn tool_summary(&self) -> String {
+        let mut summary = clones_words(self.installed.len());
+        let behind = self.behind_count();
+        if behind > 0 {
+            summary.push_str(&format!(" · {behind} behind"));
+        }
+        summary
+    }
+
+    /// The first check of the clones runs: nothing was fetched yet, and
+    /// a read or a fetch of the rows is under way.
+    fn first_check_runs(&self) -> bool {
+        self.fetched_at.is_none() && (self.fetching || self.status_pending > 0)
+    }
+
+    /// Home's headline: "2 of your 12 clones are behind", "1 of your 12
+    /// clones is behind", "Your 12 clones are up to date", "Your clone is
+    /// up to date", "Your clone is behind", "No clones yet", and
+    /// "Checking your clones…" while the first check runs.
+    pub fn home_headline(&self) -> String {
+        let clones = self.installed.len();
+        if clones == 0 {
+            return "No clones yet".to_string();
+        }
+        if self.first_check_runs() {
+            return "Checking your clones…".to_string();
+        }
+        match (clones, self.behind_count()) {
+            (1, 0) => "Your clone is up to date".to_string(),
+            (1, _) => "Your clone is behind".to_string(),
+            (_, 0) => format!("Your {clones} clones are up to date"),
+            (_, 1) => format!("1 of your {clones} clones is behind"),
+            (_, behind) => format!("{behind} of your {clones} clones are behind"),
+        }
+    }
+
+    /// The state on Home's Repositories card, and whether anything is
+    /// behind (it is then said in the warning colour): "12 clones, 2
+    /// behind", else "12 clones", "1 clone" or "No clones yet".
+    pub fn home_state(&self) -> (String, bool) {
+        let clones = self.installed.len();
+        if clones == 0 {
+            return ("No clones yet".to_string(), false);
+        }
+        match self.behind_count() {
+            0 => (clones_words(clones), false),
+            behind => (format!("{}, {behind} behind", clones_words(clones)), true),
+        }
+    }
+
+    /// When the last fetch of every clone ended well, as of `now`:
+    /// "Fetched just now." under a minute, "Fetched 2 minutes ago.",
+    /// "Fetched 3 hours ago.", or "Not fetched yet." before one has.
+    pub fn fetched_words(&self, now: Instant) -> String {
+        let Some(at) = self.fetched_at else {
+            return "Not fetched yet.".to_string();
+        };
+        let minutes = now.saturating_duration_since(at).as_secs() / 60;
+        match (minutes, minutes / 60) {
+            (0, _) => "Fetched just now.".to_string(),
+            (1, _) => "Fetched 1 minute ago.".to_string(),
+            (minutes, 0) => format!("Fetched {minutes} minutes ago."),
+            (_, 1) => "Fetched 1 hour ago.".to_string(),
+            (_, hours) => format!("Fetched {hours} hours ago."),
+        }
+    }
+
+    /// Gives a held session a fetch that ended `ago`, as a story tells it
+    /// (`fetched_words`). A live session gets nothing here.
+    pub fn hold_fetched(&mut self, ago: Duration) {
+        if !self.work_held {
+            return;
+        }
+        let now = Instant::now();
+        self.fetched_at = Some(now.checked_sub(ago).unwrap_or(now));
+    }
+
+    /// What runs and what waits, as Home and the Queue list it: first the
+    /// run that runs now, when one does, then every waiting task in the
+    /// order it starts, a held session's waiting wishes too, each titled
+    /// by its label with its first letter in upper case ("Update api").
+    pub fn running(&self) -> Vec<Running> {
+        let mut rows = Vec::with_capacity(1 + self.waiting_count());
+        if let Some(job) = self.job.as_ref().filter(|job| job.running()) {
+            rows.push(Running {
+                title: job.title.clone(),
+                state: RunState::Now {
+                    fraction: job.fraction().unwrap_or(0.0) as f32,
+                    words: job.summary().words,
+                    count: format!("{} of {}", job.settled(), job.items.len()),
+                    cancelling: job.cancelling,
+                },
+            });
+        }
+        let waiting = self
+            .queue
+            .iter()
+            .map(Queued::label)
+            .chain(self.held_queue.iter().map(HeldWish::label));
+        rows.extend(waiting.map(|label| Running {
+            title: first_upper(&label),
+            state: RunState::Waiting,
+        }));
+        rows
+    }
+
+    /// How many rows of `running` wait, without building them.
+    pub fn waiting_count(&self) -> usize {
+        self.queue.len() + self.held_queue.len()
     }
 
     /// The installed repositories the filter lets through, sorted.
@@ -5248,13 +5393,18 @@ impl Repos {
                         self.fetch_in_place();
                         return;
                     }
-                    self.fetching = false;
+                    let fetched = std::mem::take(&mut self.fetching);
                     if process::was_cancelled() {
                         process::clear_cancel();
                         if !self.busy {
                             self.notice("Cancelled.".to_string(), false);
                         }
-                    } else if !self.busy
+                        return;
+                    }
+                    if fetched {
+                        self.fetched_at = Some(Instant::now());
+                    }
+                    if !self.busy
                         && (self.status.starts_with("Reading")
                             || self.status.starts_with("Checking"))
                     {
@@ -5611,6 +5761,57 @@ pub fn queued_words(label: &str, waiting: usize) -> String {
 
 /// What the status line says when a run ends cancelled.
 pub const CANCELLED: &str = "Cancelled.";
+
+/// What a waiting task says in the list of what runs and waits
+/// (`Repos::running`).
+pub const WAITS: &str = "Waits for the task above";
+
+/// What the list of what runs and waits says when it is empty.
+pub const NOTHING_RUNS: &str = "Nothing is running.";
+
+/// One row of what runs and waits (`Repos::running`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    /// The run's title, "Updating customer-portal-i18n", or what a
+    /// waiting task will do, "Update api".
+    pub title: String,
+    pub state: RunState,
+}
+
+/// Whether a row of `Repos::running` runs now or waits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunState {
+    /// The run that runs now: how far it is, from 0 to 1 (0 while a run
+    /// of one says no percentage), what it does (`Summary::words`), how
+    /// many of its tasks have ended, "1 of 3", and whether a cancel was
+    /// asked.
+    Now {
+        fraction: f32,
+        words: String,
+        count: String,
+        cancelling: bool,
+    },
+    /// A task that starts after the ones above it.
+    Waiting,
+}
+
+/// `text` with its first letter in upper case: "update api" becomes
+/// "Update api".
+fn first_upper(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A number of clones: "1 clone", "12 clones".
+fn clones_words(count: usize) -> String {
+    match count {
+        1 => "1 clone".to_string(),
+        _ => format!("{count} clones"),
+    }
+}
 
 /// The progress dialog's run for an update of `names` (in this order):
 /// one repository asked for itself (`skipped` None) is titled by its
@@ -11654,5 +11855,281 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `count` clones, the first `behind` of them behind.
+    fn clones(count: usize, behind: usize) -> Repos {
+        let mut app = Repos::empty(test_settings());
+        for index in 0..count {
+            let mut repo = installed("acme", &format!("repo{index}"));
+            if index < behind {
+                repo.behind = Some(2);
+                repo.total_behind = 3;
+            }
+            app.installed.push(repo);
+        }
+        app
+    }
+
+    #[test]
+    fn the_tool_summary_counts_clones_and_those_behind() {
+        assert_eq!(clones(1, 0).tool_summary(), "1 clone");
+        assert_eq!(clones(12, 0).tool_summary(), "12 clones");
+        assert_eq!(clones(12, 2).tool_summary(), "12 clones · 2 behind");
+        assert_eq!(clones(1, 1).tool_summary(), "1 clone · 1 behind");
+        assert_eq!(clones(0, 0).tool_summary(), "0 clones");
+        // Behind on another branch than the one checked out counts too.
+        let mut app = clones(3, 0);
+        app.installed[2].total_behind = 1;
+        assert_eq!(app.tool_summary(), "3 clones · 1 behind");
+    }
+
+    #[test]
+    fn the_headline_names_how_many_are_behind_and_has_words_for_one_none_and_nothing() {
+        assert_eq!(
+            clones(12, 2).home_headline(),
+            "2 of your 12 clones are behind"
+        );
+        assert_eq!(
+            clones(12, 1).home_headline(),
+            "1 of your 12 clones is behind"
+        );
+        assert_eq!(
+            clones(12, 0).home_headline(),
+            "Your 12 clones are up to date"
+        );
+        assert_eq!(clones(1, 0).home_headline(), "Your clone is up to date");
+        assert_eq!(clones(1, 1).home_headline(), "Your clone is behind");
+        assert_eq!(clones(0, 0).home_headline(), "No clones yet");
+        assert_eq!(
+            clones(12, 2).home_state(),
+            ("12 clones, 2 behind".to_string(), true)
+        );
+        assert_eq!(clones(12, 0).home_state(), ("12 clones".to_string(), false));
+        assert_eq!(clones(1, 0).home_state(), ("1 clone".to_string(), false));
+        assert_eq!(
+            clones(0, 0).home_state(),
+            ("No clones yet".to_string(), false)
+        );
+        // While the first check runs: the rows are not known yet.
+        let mut app = clones(12, 2);
+        app.fetching = true;
+        assert_eq!(app.home_headline(), "Checking your clones…");
+        app.fetching = false;
+        app.status_pending = 3;
+        assert_eq!(app.home_headline(), "Checking your clones…");
+        // A later check leaves the counts on show.
+        app.fetched_at = Some(Instant::now());
+        app.fetching = true;
+        assert_eq!(app.home_headline(), "2 of your 12 clones are behind");
+        // With no clones there is nothing to check.
+        let mut none = clones(0, 0);
+        none.fetching = true;
+        assert_eq!(none.home_headline(), "No clones yet");
+    }
+
+    #[test]
+    fn fetched_words_count_minutes_and_hours_and_say_when_nothing_was_fetched() {
+        let mut app = grouped_app();
+        let now = Instant::now();
+        assert_eq!(app.fetched_words(now), "Not fetched yet.");
+        let at = now;
+        app.fetched_at = Some(at);
+        let after = |secs: u64| at + Duration::from_secs(secs);
+        assert_eq!(app.fetched_words(after(0)), "Fetched just now.");
+        assert_eq!(app.fetched_words(after(59)), "Fetched just now.");
+        assert_eq!(app.fetched_words(after(60)), "Fetched 1 minute ago.");
+        assert_eq!(app.fetched_words(after(125)), "Fetched 2 minutes ago.");
+        assert_eq!(app.fetched_words(after(3599)), "Fetched 59 minutes ago.");
+        assert_eq!(app.fetched_words(after(3600)), "Fetched 1 hour ago.");
+        assert_eq!(
+            app.fetched_words(after(3 * 3600 + 59 * 60)),
+            "Fetched 3 hours ago."
+        );
+        // A clock that reads earlier than the fetch says just now.
+        app.fetched_at = Some(after(10));
+        assert_eq!(app.fetched_words(at), "Fetched just now.");
+
+        // A fetch that ends sets it; a local read does not.
+        let mut app = grouped_app();
+        let check = || gitops::RepoCheck {
+            info: Err("not read".into()),
+            warning: None,
+            fetched: false,
+            pulls: None,
+        };
+        app.status_pending = 1;
+        app.on_msg(Msg::Status {
+            generation: app.generation,
+            folder: "api".into(),
+            check: check(),
+        });
+        assert_eq!(app.fetched_words(Instant::now()), "Not fetched yet.");
+        app.fetching = true;
+        app.status_pending = 1;
+        app.on_msg(Msg::Status {
+            generation: app.generation,
+            folder: "api".into(),
+            check: check(),
+        });
+        assert!(!app.fetching);
+        assert_eq!(app.fetched_words(Instant::now()), "Fetched just now.");
+
+        // A held core is told; a live one is not.
+        let mut held = played_app();
+        held.hold_fetched(Duration::from_secs(120));
+        assert_eq!(held.fetched_words(Instant::now()), "Fetched 2 minutes ago.");
+        let mut live = grouped_app();
+        live.hold_fetched(Duration::from_secs(120));
+        assert_eq!(live.fetched_words(Instant::now()), "Not fetched yet.");
+    }
+
+    /// The titles of `running()` and whether each waits.
+    fn rows(app: &Repos) -> Vec<(String, bool)> {
+        app.running()
+            .into_iter()
+            .map(|row| (row.title, row.state == RunState::Waiting))
+            .collect()
+    }
+
+    #[test]
+    fn running_lists_the_run_first_then_what_waits_in_order() {
+        let mut app = grouped_app();
+        assert!(app.running().is_empty());
+        let mut job = Job::new(
+            "Updating 3 repositories",
+            vec!["api".into(), "docs".into(), "web".into()],
+            0,
+        );
+        job.on(JobEvent::Start(0));
+        job.on(JobEvent::Done(0, "updated".into()));
+        job.on(JobEvent::Start(1));
+        start_run(&mut app, job);
+        app.queue.push_back(Queued::Update(vec!["notes".into()]));
+        app.queue.push_back(Queued::Refresh);
+        let running = app.running();
+        assert_eq!(
+            running[0],
+            Running {
+                title: "Updating 3 repositories".into(),
+                state: RunState::Now {
+                    fraction: 1.0 / 3.0,
+                    words: "docs".into(),
+                    count: "1 of 3".into(),
+                    cancelling: false,
+                },
+            }
+        );
+        assert_eq!(
+            rows(&app),
+            vec![
+                ("Updating 3 repositories".to_string(), false),
+                ("Update notes".to_string(), true),
+                ("Refresh".to_string(), true),
+            ]
+        );
+        // A run that ended is not running: only what waits is listed.
+        if let Some(job) = app.job.as_mut() {
+            job.finish(Ok("Updated 3.".into()), false);
+        }
+        assert_eq!(
+            rows(&app),
+            vec![
+                ("Update notes".to_string(), true),
+                ("Refresh".to_string(), true)
+            ]
+        );
+        // A run of one that says no percentage has an empty bar.
+        let mut app = grouped_app();
+        let mut job = Job::new("Updating api", vec!["api".into()], 0);
+        job.on(JobEvent::Start(0));
+        start_run(&mut app, job);
+        let RunState::Now {
+            fraction, count, ..
+        } = &app.running()[0].state
+        else {
+            panic!("the run runs");
+        };
+        assert_eq!((*fraction, count.as_str()), (0.0, "0 of 1"));
+    }
+
+    #[test]
+    fn a_held_core_lists_its_waiting_wishes_too() {
+        let mut app = played_app();
+        app.held_player(true);
+        app.update_chosen();
+        let Some(HeldWish::Update { names, .. }) = app.take_held_wish() else {
+            panic!("the first wish is handed over");
+        };
+        app.hold_job(Job::new("Updating api", names, 0));
+        app.selected = Some("docs".into());
+        app.update_chosen();
+        assert_eq!(
+            app.status,
+            "Queued: update docs. It starts when the current task is done."
+        );
+        app.update_all_forks();
+        app.update_all();
+        assert_eq!(
+            rows(&app),
+            vec![
+                ("Updating api".to_string(), false),
+                ("Update docs".to_string(), true),
+                ("Fetch the forks of api".to_string(), true),
+                ("Update all".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn waiting_count_is_the_number_of_waiting_rows() {
+        let waiting = |app: &Repos| {
+            app.running()
+                .iter()
+                .filter(|row| row.state == RunState::Waiting)
+                .count()
+        };
+        let mut app = grouped_app();
+        assert_eq!(app.waiting_count(), 0);
+        app.queue.push_back(Queued::Refresh);
+        app.queue.push_back(Queued::UpdateAll);
+        assert_eq!((app.waiting_count(), waiting(&app)), (2, 2));
+        let mut held = played_app();
+        held.held_player(true);
+        held.update_chosen();
+        let Some(HeldWish::Update { names, .. }) = held.take_held_wish() else {
+            panic!("the first wish is handed over");
+        };
+        held.hold_job(Job::new("Updating api", names, 0));
+        held.update_all_forks();
+        assert_eq!((held.waiting_count(), waiting(&held)), (1, 1));
+        assert_eq!(held.running().len(), 2);
+    }
+
+    #[test]
+    fn a_cancelling_run_says_so() {
+        let mut app = played_app();
+        app.held_player(true);
+        app.update_chosen();
+        let Some(HeldWish::Update { names, .. }) = app.take_held_wish() else {
+            panic!("the first wish is handed over");
+        };
+        let mut job = Job::new("Updating api", names, 0);
+        job.on(JobEvent::Start(0));
+        app.hold_job(job);
+        app.update_all_forks();
+        app.cancel_work();
+        let running = app.running();
+        assert_eq!(running.len(), 1, "what waited is dropped");
+        let RunState::Now {
+            words, cancelling, ..
+        } = &running[0].state
+        else {
+            panic!("the run still runs");
+        };
+        assert!(*cancelling);
+        assert_eq!(words, "■ Cancelling…");
+        assert_eq!(WAITS, "Waits for the task above");
+        assert_eq!(NOTHING_RUNS, "Nothing is running.");
     }
 }
