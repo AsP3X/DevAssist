@@ -573,10 +573,8 @@ pub fn run(
     drop(shell);
     if leave == Some(Leave::Restart) {
         // An update was installed: hand the terminal to the new version.
-        let exe = std::env::current_exe()?;
-        let status = std::process::Command::new(exe)
-            .args(std::env::args_os().skip(1))
-            .status()?;
+        let (exe, args) = update::restart_command()?;
+        let status = std::process::Command::new(exe).args(args).status()?;
         std::process::exit(status.code().unwrap_or(0));
     }
     result

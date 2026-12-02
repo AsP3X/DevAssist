@@ -1,5 +1,8 @@
 //! Looking for a newer version of the program, installing it, and the
-//! dialog that shows both.
+//! dialog that shows both. What is known and what it says are the core's
+//! (`update::Updater`); the keys and the drawing are the terminal's.
+
+use std::ops::{Deref, DerefMut};
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -9,38 +12,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::Act;
-use super::update::{self, Release};
-use crate::atoms::task::worker::Worker;
+use super::update::{self, Action, Program};
+#[cfg(test)]
+use super::update::{Msg, Release};
 use crate::atoms::ui::dialog::{self, centered};
 use crate::atoms::ui::hits::Hits;
 use crate::atoms::ui::progress;
 use crate::atoms::ui::text::fit;
 
-/// What is known about a newer version.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UpdateState {
-    /// Nobody has looked yet.
-    Unknown,
-    Checking,
-    /// The running version is the latest.
-    Current,
-    Available(Release),
-    Installing {
-        release: Release,
-        done: u64,
-        total: u64,
-    },
-    /// This version was put in place. It runs after a restart.
-    Installed(String),
-    Failed(String),
-}
-
-enum Msg {
-    /// The answer to "is there a newer version?".
-    Found(Result<Option<Release>, String>),
-    Progress(u64, u64),
-    Done(Result<(), String>),
-}
+pub use super::update::UpdateState;
 
 /// What a key did in the version dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,49 +31,30 @@ pub enum Outcome {
     Restart,
 }
 
+/// The core's updater for the terminal app, with the dialog's keys and
+/// drawing.
 pub struct Updater {
-    pub state: UpdateState,
-    /// A failed look at startup stays quiet; one the user asked for says why.
-    quiet: bool,
-    /// Finds the GitHub token to ask with, if there is one.
-    token: fn() -> Option<String>,
-    worker: Worker<Msg>,
+    core: update::Updater,
+}
+
+impl Deref for Updater {
+    type Target = update::Updater;
+
+    fn deref(&self) -> &update::Updater {
+        &self.core
+    }
+}
+
+impl DerefMut for Updater {
+    fn deref_mut(&mut self) -> &mut update::Updater {
+        &mut self.core
+    }
 }
 
 impl Updater {
     pub fn new(token: fn() -> Option<String>) -> Self {
         Self {
-            state: UpdateState::Unknown,
-            quiet: false,
-            token,
-            worker: Worker::default(),
-        }
-    }
-
-    /// Asks GitHub for a newer version, on a thread of its own.
-    pub fn look(&mut self, quiet: bool) {
-        if matches!(
-            self.state,
-            UpdateState::Checking | UpdateState::Installing { .. } | UpdateState::Installed(_)
-        ) {
-            return;
-        }
-        self.state = UpdateState::Checking;
-        self.quiet = quiet;
-        let token = self.token;
-        self.worker.spawn(move |tx| {
-            let _ = tx.send(Msg::Found(update::check(token().as_deref())));
-        });
-    }
-
-    /// The dialog was opened: look, unless an update is already known or
-    /// being installed.
-    pub fn opened(&mut self) {
-        if matches!(
-            self.state,
-            UpdateState::Unknown | UpdateState::Current | UpdateState::Failed(_)
-        ) {
-            self.look(false);
+            core: update::Updater::new(Program::Terminal, token),
         }
     }
 
@@ -108,100 +69,20 @@ impl Updater {
     /// Enter, or the first button: install what is available, restart
     /// into what was installed, or look again.
     pub fn enter(&mut self) -> Outcome {
-        match self.state.clone() {
-            UpdateState::Available(release) => self.install(release),
+        match self.core.state() {
+            UpdateState::Available(_) => self.core.install(),
             UpdateState::Installed(_) => return Outcome::Restart,
             UpdateState::Current | UpdateState::Failed(_) | UpdateState::Unknown => {
-                self.look(false);
+                self.core.look(false);
             }
             UpdateState::Checking | UpdateState::Installing { .. } => {}
         }
         Outcome::Stay
     }
 
-    fn install(&mut self, release: Release) {
-        let total = release
-            .download
-            .as_ref()
-            .map_or(0, |download| download.size);
-        self.state = UpdateState::Installing {
-            release: release.clone(),
-            done: 0,
-            total,
-        };
-        let token = self.token;
-        self.worker.spawn(move |tx| {
-            let result = update::install(&release, token().as_deref(), |done, total| {
-                let _ = tx.send(Msg::Progress(done, total));
-            });
-            let _ = tx.send(Msg::Done(result));
-        });
-    }
-
-    /// Takes in what the threads reported. True when something changed.
-    pub fn drain(&mut self) -> bool {
-        let messages = self.worker.drain();
-        let arrived = !messages.is_empty();
-        for message in messages {
-            self.on_msg(message);
-        }
-        arrived
-    }
-
-    fn on_msg(&mut self, message: Msg) {
-        match message {
-            Msg::Found(result) => {
-                self.state = match result {
-                    Ok(Some(release)) => UpdateState::Available(release),
-                    Ok(None) => UpdateState::Current,
-                    // Nobody asked: a failed look at startup is not news.
-                    Err(_) if self.quiet => UpdateState::Unknown,
-                    Err(err) => UpdateState::Failed(err),
-                };
-            }
-            Msg::Progress(done, total) => {
-                if let UpdateState::Installing {
-                    done: shown,
-                    total: of,
-                    ..
-                } = &mut self.state
-                {
-                    *shown = done;
-                    *of = total;
-                }
-            }
-            Msg::Done(result) => {
-                let version = match &self.state {
-                    UpdateState::Installing { release, .. } => release.version.clone(),
-                    _ => String::new(),
-                };
-                self.state = match result {
-                    Ok(()) => UpdateState::Installed(version),
-                    Err(err) => UpdateState::Failed(err),
-                };
-            }
-        }
-    }
-
-    /// True while a look or a download is under way.
-    pub fn waiting(&self) -> bool {
-        matches!(
-            self.state,
-            UpdateState::Checking | UpdateState::Installing { .. }
-        )
-    }
-
     /// What the top line says about a newer version, if there is news.
     pub fn notice(&self) -> Option<String> {
-        match &self.state {
-            UpdateState::Available(release) => {
-                Some(format!("version {} is out, press v", release.version))
-            }
-            UpdateState::Installed(version) => {
-                Some(format!("version {version} runs after a restart, press v"))
-            }
-            _ => None,
-        }
+        self.core.notice().map(|news| format!("{news}, press v"))
     }
 
     pub fn draw(
@@ -217,7 +98,8 @@ impl Updater {
             72.min(screen.width.saturating_sub(2)),
             16.min(screen.height.saturating_sub(2)),
         );
-        let accent = match &self.state {
+        let state = self.core.state();
+        let accent = match state {
             UpdateState::Failed(_) => Color::Red,
             UpdateState::Available(_) | UpdateState::Installed(_) => Color::Green,
             _ => Color::Cyan,
@@ -237,49 +119,43 @@ impl Updater {
         let width = text.width as usize;
         let dim = Style::default().fg(Color::DarkGray);
         let bold = Style::default().fg(accent).add_modifier(Modifier::BOLD);
-        let megabytes = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
+        // The terminal offers Install whatever the release carries; when
+        // there is nothing to download, installing says so in the core's
+        // words.
+        let words = state.words(true);
+        let headline = match words.mark {
+            Some(mark) => format!("{} {}", mark.symbol(), words.headline),
+            None => words.headline.clone(),
+        };
+        let first = words.lines.first().cloned().unwrap_or_default();
+        let spinner = || {
+            Span::styled(
+                format!("{} ", progress::spinner(tick)),
+                Style::default().fg(Color::Cyan),
+            )
+        };
         let mut lines: Vec<Line> = vec![Line::from("")];
-        let buttons: Vec<(&str, Act)> = match &self.state {
+        match state {
             UpdateState::Unknown | UpdateState::Checking => {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} ", progress::spinner(tick)),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::raw("Looking for a newer version…"),
-                ]));
-                vec![("Close", Act::Close)]
+                lines.push(Line::from(vec![spinner(), Span::raw(headline)]));
             }
             UpdateState::Current => {
-                lines.push(Line::from(Span::styled(
-                    "✓ This is the latest version.",
-                    bold,
-                )));
+                lines.push(Line::from(Span::styled(headline, bold)));
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled("enter looks again", dim)));
-                vec![("Look again", Act::Confirm), ("Close", Act::Close)]
             }
-            UpdateState::Available(release) => {
-                lines.push(Line::from(Span::styled(
-                    format!("Version {} is available.", release.version),
-                    bold,
-                )));
+            UpdateState::Available(_) => {
+                lines.push(Line::from(Span::styled(headline, bold)));
                 lines.push(Line::from(""));
                 // What is new, as far as there is room for it.
                 let room = (text.height as usize).saturating_sub(lines.len() + 3);
-                let notes: Vec<&str> = release
-                    .notes
-                    .lines()
-                    .map(str::trim_end)
-                    .filter(|line| !line.trim().is_empty())
-                    .collect();
-                for line in notes.iter().take(room) {
+                for line in words.lines.iter().take(room) {
                     lines.push(Line::from(Span::styled(
                         fit(line, width),
                         Style::default().fg(Color::Gray),
                     )));
                 }
-                if notes.len() > room {
+                if words.lines.len() > room {
                     lines.push(Line::from(Span::styled("…", dim)));
                 }
                 lines.push(Line::from(""));
@@ -287,57 +163,45 @@ impl Updater {
                     fit("enter downloads it and replaces this program.", width),
                     dim,
                 )));
-                vec![("Install", Act::Confirm), ("Later", Act::Close)]
             }
-            UpdateState::Installing {
-                release,
-                done,
-                total,
-            } => {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} ", progress::spinner(tick)),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::raw(format!("Downloading version {}…", release.version)),
-                ]));
+            UpdateState::Installing { .. } => {
+                lines.push(Line::from(vec![spinner(), Span::raw(headline)]));
                 lines.push(Line::from(""));
-                let fraction = (*total > 0).then(|| *done as f64 / *total as f64);
                 lines.push(Line::from(progress::bar(
                     width,
-                    fraction,
+                    state.fraction(),
                     Color::Cyan,
                     tick,
                 )));
-                lines.push(Line::from(Span::styled(
-                    format!("{} of {}", megabytes(*done), megabytes(*total)),
-                    dim,
-                )));
-                vec![("Hide", Act::Close)]
+                lines.push(Line::from(Span::styled(first, dim)));
             }
-            UpdateState::Installed(version) => {
-                lines.push(Line::from(Span::styled(
-                    format!("✓ Version {version} is installed."),
-                    bold,
-                )));
+            UpdateState::Installed(_) => {
+                lines.push(Line::from(Span::styled(headline, bold)));
                 lines.push(Line::from(""));
-                lines.push(Line::from(
-                    "It runs the next time DevAssist starts. enter restarts now.",
-                ));
-                vec![("Restart now", Act::Confirm), ("Later", Act::Close)]
+                lines.push(Line::from(format!("{first} enter restarts now.")));
             }
-            UpdateState::Failed(err) => {
-                lines.push(Line::from(Span::styled("✗ That did not work.", bold)));
+            UpdateState::Failed(_) => {
+                lines.push(Line::from(Span::styled(headline, bold)));
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    err.clone(),
+                    first,
                     Style::default().fg(Color::Red),
                 )));
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled("enter tries again", dim)));
-                vec![("Try again", Act::Confirm), ("Close", Act::Close)]
             }
-        };
+        }
+        let buttons: Vec<(&str, Act)> = words
+            .buttons
+            .iter()
+            .map(|button| {
+                let act = match button.does {
+                    Action::Close => Act::Close,
+                    _ => Act::Confirm,
+                };
+                (button.label, act)
+            })
+            .collect();
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), text);
         let row = Rect {
             x: inner.x,
@@ -371,6 +235,7 @@ mod tests {
                 size: 4_194_304,
             }),
             sums: None,
+            assets: Vec::new(),
         }
     }
 
