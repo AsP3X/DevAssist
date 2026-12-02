@@ -1235,7 +1235,7 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
                 let name = value.to_ascii_lowercase();
                 if !known_backdrop(&name) {
                     return Err(format!(
-                        "line {line_no}: backdrop is lake, midday, golden, dusk, night or forest"
+                        "line {line_no}: backdrop is lake, midday, golden, dusk, night, forest or time"
                     ));
                 }
                 parsed.look.get_or_insert_with(Look::default).backdrop = name;
@@ -1803,7 +1803,7 @@ mod tests {
         );
         assert_eq!(
             parse_config("backdrop = moon\n").unwrap_err(),
-            "line 1: backdrop is lake, midday, golden, dusk, night or forest"
+            "line 1: backdrop is lake, midday, golden, dusk, night, forest or time"
         );
     }
 

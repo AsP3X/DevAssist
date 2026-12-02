@@ -788,6 +788,21 @@ pub enum RemoteState {
     Failed(String),
 }
 
+/// The settings a setter may change, as they were before it changed one:
+/// put back when the write fails (`Repos::write_setting`).
+struct SettingsBefore {
+    look: config::Look,
+    update_check: bool,
+    protocol: gitops::Protocol,
+    pull_requests: bool,
+    watch_interval: u32,
+    owners: Vec<String>,
+    owners_explicit: bool,
+    pinned: Vec<github::RepoSpec>,
+    title: String,
+    custom_title: Option<String>,
+}
+
 pub struct Repos {
     /// Every checkout the overview manages, wherever it is on disk.
     pub checkouts: Vec<PathBuf>,
@@ -954,6 +969,10 @@ pub struct Repos {
     last_saved: Option<config::Saved>,
     /// One more each time a setting changes here (`settings_stamp`).
     settings_stamp: u64,
+    /// How often GitHub's list was asked to be read again, held or not:
+    /// for the tests that a failed write asks nothing.
+    #[cfg(test)]
+    catalog_asks: usize,
 }
 
 impl Repos {
@@ -1226,6 +1245,8 @@ impl Repos {
             worker: Worker::default(),
             last_saved: None,
             settings_stamp: 0,
+            #[cfg(test)]
+            catalog_asks: 0,
         };
         if !unsaved {
             app.last_saved = Some(app.saved());
@@ -3968,19 +3989,63 @@ impl Repos {
         &self.shell.palette_key
     }
 
+    /// The settings a setter may change, as they are now: put back when
+    /// its write fails.
+    fn settings_before(&self) -> SettingsBefore {
+        SettingsBefore {
+            look: self.look.clone(),
+            update_check: self.update_check,
+            protocol: self.protocol,
+            pull_requests: self.pull_requests,
+            watch_interval: self.watch_interval,
+            owners: self.owners.clone(),
+            owners_explicit: self.owners_explicit,
+            pinned: self.pinned.clone(),
+            title: self.title.clone(),
+            custom_title: self.custom_title.clone(),
+        }
+    }
+
     /// Writes one setting a setter changed here, through the same merge
     /// as every save, so what another DevAssist wrote meanwhile stays.
-    /// Held, it writes nothing: the change stays in memory. A file that
-    /// cannot be read now is left as it is and its mistake returned.
-    fn write_setting(&mut self) -> Result<(), String> {
-        self.settings_stamp += 1;
-        if self.work_held {
-            return Ok(());
+    /// Held, it writes nothing: the change stays in memory. When the
+    /// write fails (a file that cannot be read now is left as it is), the
+    /// settings are put back as `before` has them and the mistake is
+    /// returned. The stamp rises only when the change stays.
+    fn write_setting(&mut self, before: SettingsBefore) -> Result<(), String> {
+        if !self.work_held {
+            let path = self.config_path.clone();
+            let saved = self.saved();
+            let written =
+                config::check_file(&path).and_then(|()| self.write_settings(&path, saved));
+            if let Err(err) = written {
+                let SettingsBefore {
+                    look,
+                    update_check,
+                    protocol,
+                    pull_requests,
+                    watch_interval,
+                    owners,
+                    owners_explicit,
+                    pinned,
+                    title,
+                    custom_title,
+                } = before;
+                self.look = look;
+                self.update_check = update_check;
+                self.protocol = protocol;
+                self.pull_requests = pull_requests;
+                self.watch_interval = watch_interval;
+                self.owners = owners;
+                self.owners_explicit = owners_explicit;
+                self.pinned = pinned;
+                self.title = title;
+                self.custom_title = custom_title;
+                return Err(err);
+            }
         }
-        let path = self.config_path.clone();
-        config::check_file(&path)?;
-        let saved = self.saved();
-        self.write_settings(&path, saved)
+        self.settings_stamp += 1;
+        Ok(())
     }
 
     /// Sets the theme, and saves it.
@@ -3988,8 +4053,9 @@ impl Repos {
         if self.look.theme == theme {
             return Ok(());
         }
+        let before = self.settings_before();
         self.look.theme = theme;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// Sets the backdrop by name (one of `config::BACKDROPS`, or
@@ -3999,8 +4065,9 @@ impl Repos {
         if self.look.backdrop == name {
             return Ok(());
         }
+        let before = self.settings_before();
         self.look.backdrop = name;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// Turns the blur behind the panes on or off, and saves it.
@@ -4008,8 +4075,9 @@ impl Repos {
         if self.look.blur == blur {
             return Ok(());
         }
+        let before = self.settings_before();
         self.look.blur = blur;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// Whether a newer version is looked for at start, saved. It counts
@@ -4018,8 +4086,9 @@ impl Repos {
         if self.update_check == on {
             return Ok(());
         }
+        let before = self.settings_before();
         self.update_check = on;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// How clones are fetched, saved.
@@ -4027,8 +4096,9 @@ impl Repos {
         if self.protocol == protocol {
             return Ok(());
         }
+        let before = self.settings_before();
         self.protocol = protocol;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// Whether every fetch also saves the commits of all pull requests,
@@ -4037,29 +4107,37 @@ impl Repos {
         if self.pull_requests == on {
             return Ok(());
         }
+        let before = self.settings_before();
         self.pull_requests = on;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     /// The minutes between automatic pulls, as typed (empty is the
-    /// default), saved. A new interval counts from now. A mistake changes
-    /// nothing and is returned in the settings dialog's words.
+    /// default), saved. Once written, the new interval counts from now,
+    /// as the settings dialog has it. A mistake changes nothing and is
+    /// returned in the settings dialog's words.
     pub fn set_watch_interval_text(&mut self, text: &str) -> Result<(), String> {
         let minutes = config::parse_watch_interval(text)?;
         if self.watch_interval == minutes {
             return Ok(());
         }
+        let before = self.settings_before();
         self.watch_interval = minutes;
+        self.write_setting(before)?;
         self.watch_due = Instant::now() + self.watch_every();
-        self.write_setting()
+        Ok(())
     }
 
     /// Adds the accounts in `text` (as the settings dialog reads them:
-    /// names, `@name` or links) to those Add lists, saved, and reads
-    /// GitHub's list again. An account already there is not added twice.
-    /// A mistake changes nothing and is returned in the dialog's words.
+    /// names, `@name` or links) to those Add lists, saved, and then reads
+    /// GitHub's list again. An account already there is not added twice;
+    /// text with no account in it changes nothing. A mistake changes
+    /// nothing and is returned in the dialog's words.
     pub fn add_owner(&mut self, text: &str) -> Result<(), String> {
         let names = config::parse_owner_list(text)?;
+        if names.is_empty() {
+            return Ok(());
+        }
         let mut owners = self.owners.clone();
         for name in names {
             if !owners.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
@@ -4069,64 +4147,78 @@ impl Repos {
         if owners == self.owners && self.owners_explicit {
             return Ok(());
         }
+        let before = self.settings_before();
         self.owners = owners;
         self.owners_explicit = true;
+        self.write_setting(before)?;
         self.reload_github_only();
-        self.write_setting()
+        Ok(())
     }
 
     /// Takes the account `name` (any case) out of those Add lists, saved,
-    /// and reads GitHub's list again. With the last one gone the file says
-    /// `owners = none`.
+    /// and then reads GitHub's list again. With the last one gone the
+    /// file says `owners = none`.
     pub fn remove_owner(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
-        let before = self.owners.len();
-        self.owners
-            .retain(|known| !known.eq_ignore_ascii_case(name));
-        if self.owners.len() == before {
+        if !self
+            .owners
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        {
             return Ok(());
         }
+        let before = self.settings_before();
+        self.owners
+            .retain(|known| !known.eq_ignore_ascii_case(name));
         self.owners_explicit = true;
+        self.write_setting(before)?;
         self.reload_github_only();
-        self.write_setting()
+        Ok(())
     }
 
     /// Adds the repositories in `text` (as owner/name or links) to those
-    /// pinned, saved, and reads GitHub's list again. One already pinned is
-    /// not added twice. A mistake changes nothing and is returned in the
-    /// settings dialog's words.
+    /// pinned, saved, and then reads GitHub's list again. One already
+    /// pinned is not added twice; text with no repository in it changes
+    /// nothing. A mistake changes nothing and is returned in the settings
+    /// dialog's words.
     pub fn add_pinned(&mut self, text: &str) -> Result<(), String> {
         let specs = config::parse_pinned_list(text)?;
-        let before = self.pinned.len();
+        let has = |list: &[github::RepoSpec], id: &str| {
+            list.iter().any(|known| known.id().eq_ignore_ascii_case(id))
+        };
+        let mut pinned = self.pinned.clone();
         for spec in specs {
-            let id = spec.id();
-            if !self
-                .pinned
-                .iter()
-                .any(|known| known.id().eq_ignore_ascii_case(&id))
-            {
-                self.pinned.push(spec);
+            if !has(&pinned, &spec.id()) {
+                pinned.push(spec);
             }
         }
-        if self.pinned.len() == before {
+        if pinned.len() == self.pinned.len() {
             return Ok(());
         }
+        let before = self.settings_before();
+        self.pinned = pinned;
+        self.write_setting(before)?;
         self.reload_github_only();
-        self.write_setting()
+        Ok(())
     }
 
-    /// Takes `spec` off the pinned repositories, saved, and reads GitHub's
-    /// list again.
+    /// Takes `spec` off the pinned repositories, saved, and then reads
+    /// GitHub's list again.
     pub fn remove_pinned(&mut self, spec: &github::RepoSpec) -> Result<(), String> {
         let id = spec.id();
-        let before = self.pinned.len();
-        self.pinned
-            .retain(|known| !known.id().eq_ignore_ascii_case(&id));
-        if self.pinned.len() == before {
+        if !self
+            .pinned
+            .iter()
+            .any(|known| known.id().eq_ignore_ascii_case(&id))
+        {
             return Ok(());
         }
+        let before = self.settings_before();
+        self.pinned
+            .retain(|known| !known.id().eq_ignore_ascii_case(&id));
+        self.write_setting(before)?;
         self.reload_github_only();
-        self.write_setting()
+        Ok(())
     }
 
     /// The title as typed, saved. Empty is the default, DevAssist, and is
@@ -4137,9 +4229,10 @@ impl Repos {
         if self.custom_title == custom {
             return Ok(());
         }
+        let before = self.settings_before();
         self.title = custom.clone().unwrap_or_else(config::default_title);
         self.custom_title = custom;
-        self.write_setting()
+        self.write_setting(before)
     }
 
     pub fn toggle_sort(&mut self) {
@@ -5615,6 +5708,10 @@ impl Repos {
     }
 
     fn reload_github_only(&mut self) {
+        #[cfg(test)]
+        {
+            self.catalog_asks += 1;
+        }
         if self.work_held || self.github_held {
             return;
         }
@@ -7588,6 +7685,113 @@ mod tests {
         app.form.as_mut().unwrap().interval = "0".into();
         app.save_settings();
         assert_eq!(app.settings_stamp(), stamp);
+    }
+
+    /// A program whose settings file cannot be written: its folder would
+    /// sit under a file. `check_file` finds no file, so the write itself
+    /// fails.
+    fn cannot_write(folder: &SettingsFolder) -> Repos {
+        let blocker = folder.0.join("blocker");
+        std::fs::write(&blocker, "a file, not a folder").unwrap();
+        settings_in(folder, |settings| {
+            settings.config_path = blocker.join("devassist.toml");
+        })
+    }
+
+    #[test]
+    fn a_failed_write_puts_the_old_value_back() {
+        let folder = SettingsFolder(scratch("setter-failed-blur"));
+        let mut app = cannot_write(&folder);
+        let stamp = app.settings_stamp();
+        assert!(app.set_blur(false).is_err());
+        assert!(app.look().blur);
+        assert_eq!(app.settings_stamp(), stamp);
+
+        // Every other setter puts its own value back the same way.
+        let due = app.watch_due;
+        assert!(app.set_theme(config::Theme::Dark).is_err());
+        assert!(app.set_backdrop("night").is_err());
+        assert!(app.set_update_check(true).is_err());
+        assert!(app.set_protocol(gitops::Protocol::Ssh).is_err());
+        assert!(app.set_pull_requests(true).is_err());
+        assert!(app.set_watch_interval_text("30").is_err());
+        assert!(app.set_title_text("Desk").is_err());
+        assert_eq!(app.look(), &config::Look::default());
+        assert!(!app.update_check());
+        assert!(app.protocol == gitops::Protocol::Https);
+        assert!(!app.pull_requests);
+        assert_eq!(app.watch_interval, 5);
+        assert_eq!(app.watch_due, due);
+        assert_eq!(app.title, "Test");
+        assert_eq!(app.custom_title, None);
+        assert_eq!(app.settings_stamp(), stamp);
+    }
+
+    #[test]
+    fn a_failed_write_of_the_accounts_puts_them_back_and_asks_github_nothing() {
+        let folder = SettingsFolder(scratch("setter-failed-owner"));
+        let mut app = cannot_write(&folder);
+        app.owners_explicit = false;
+        let stamp = app.settings_stamp();
+        let generation = app.remote_generation;
+        assert!(app.add_owner("ada").is_err());
+        assert_eq!(app.owners, ["storytold"]);
+        assert!(!app.owners_explicit);
+        assert_eq!(app.remote_generation, generation);
+        assert_eq!(app.catalog_asks, 0);
+        assert!(app.remove_owner("storytold").is_err());
+        assert_eq!(app.owners, ["storytold"]);
+        assert!(!app.owners_explicit);
+
+        let tool = github::parse_repo_spec("ada/tool").unwrap();
+        app.pinned = vec![tool.clone()];
+        assert!(app.add_pinned("bob/lib").is_err());
+        assert!(app.remove_pinned(&tool).is_err());
+        assert_eq!(app.pinned, [tool]);
+        assert_eq!(app.catalog_asks, 0);
+        assert_eq!(app.settings_stamp(), stamp);
+    }
+
+    #[test]
+    fn a_written_account_or_repository_asks_github_after_the_write() {
+        let folder = SettingsFolder(scratch("setter-asks"));
+        let mut app = settings_in(&folder, |_| {});
+        assert_eq!(app.add_owner("ada"), Ok(()));
+        assert_eq!(app.remove_owner("ada"), Ok(()));
+        assert_eq!(app.add_pinned("ada/tool"), Ok(()));
+        let tool = github::parse_repo_spec("ada/tool").unwrap();
+        assert_eq!(app.remove_pinned(&tool), Ok(()));
+        assert_eq!(app.catalog_asks, 4);
+    }
+
+    #[test]
+    fn nothing_to_add_changes_nothing() {
+        let folder = SettingsFolder(scratch("setter-empty"));
+        let mut app = settings_in(&folder, |_| {});
+        // Even accounts that follow the checkouts stay that way.
+        app.owners_explicit = false;
+        let stamp = app.settings_stamp();
+        for text in ["", "  ", ","] {
+            assert_eq!(app.add_owner(text), Ok(()), "{text:?}");
+            assert_eq!(app.add_pinned(text), Ok(()), "{text:?}");
+        }
+        assert!(!app.owners_explicit);
+        assert_eq!(app.owners, ["storytold"]);
+        assert!(app.pinned.is_empty());
+        assert_eq!(app.settings_stamp(), stamp);
+        assert_eq!(app.catalog_asks, 0);
+        assert!(!app.config_path.exists());
+    }
+
+    #[test]
+    fn with_the_last_account_removed_the_next_start_has_none() {
+        let folder = SettingsFolder(scratch("setter-no-owners"));
+        let mut app = settings_in(&folder, |_| {});
+        app.save_config();
+        assert_eq!(app.remove_owner("storytold"), Ok(()));
+        let settings = config::load(&app.config_path).unwrap();
+        assert!(settings.owners.is_empty(), "{:?}", settings.owners);
+        assert!(settings.owners_explicit);
     }
 
     #[test]
