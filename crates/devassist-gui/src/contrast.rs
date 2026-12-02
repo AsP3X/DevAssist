@@ -610,10 +610,10 @@ fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories
     // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
     // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses), and
     // Settings' two over the table.
-    // Appearance's second shot (Task 4 of the settings plan) is the 87th.
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 87);
-    assert!(SHOTS[..87].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[87..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // Appearance's second shot (Task 4 of the settings plan) is the 87th; GitHub's two and Updating's two (Task 5) follow.
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 91);
+    assert!(SHOTS[..91].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[91..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -749,6 +749,9 @@ enum Over {
     Page,
     /// Settings (`panels`), on its scrim, over the demo; over a settings file with a mistake when `true`.
     Settings(bool),
+    /// Settings over the demo on this category; with a made-up mistake under its field when `true`
+    /// (`Panels::show_mistake`).
+    SettingsOn(Category, bool),
 }
 
 /// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
@@ -815,7 +818,14 @@ impl Over {
     fn is_dialog(self) -> bool {
         matches!(
             self,
-            Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) | Over::Settings(_)
+            Over::Dialog
+                | Over::DialogPressed(_)
+                | Over::Entered
+                | Over::Hovering(_)
+                | Over::Folder(_)
+                | Over::Rows(_)
+                | Over::Settings(_)
+                | Over::SettingsOn(..)
         )
     }
 
@@ -873,7 +883,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 101] = [
+const SHOTS: [Shot; 105] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1381,6 +1391,29 @@ const SHOTS: [Shot; 101] = [
             repos.set_blur(false).unwrap();
         },
     },
+    // GitHub as the drawing has it (`--show settings-github`: signed in through the GitHub CLI, the two accounts, the
+    // choice on Auto, the switch on), and with what goes wrong: a repository typed in the accounts' field with the core's
+    // sentence under it in the danger colour, nobody signed in, the choice on ssh, the switch off.
+    Shot {
+        page: Page::Repositories,
+        name: "settings github",
+        over: Over::SettingsOn(Category::GitHub, false),
+        set_up: |repos| repos.set_pull_requests(true).unwrap(),
+    },
+    Shot {
+        page: Page::Repositories,
+        name: "settings github mistake",
+        over: Over::SettingsOn(Category::GitHub, true),
+        set_up: |repos| {
+            repos.hold_signed_in(devassist_core::repos::github::SignedIn::No);
+            repos.set_protocol(devassist_core::repos::gitops::Protocol::Ssh).unwrap();
+            repos.set_pull_requests(false).unwrap();
+        },
+    },
+    // Updating (`--show settings-updating`): the field of minutes and how many repositories are watched; and with an
+    // interval of 0 typed, the core's sentence under the field in the danger colour.
+    Shot { page: Page::Repositories, name: "settings updating", over: Over::SettingsOn(Category::Updating, false), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "settings updating mistake", over: Over::SettingsOn(Category::Updating, true), set_up: |_| {} },
     // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
@@ -2218,6 +2251,12 @@ fn shot_session(shot: &Shot) -> (Session, Panels) {
         crate::baker::wait_for_tile_pictures();
         panels.ask(Panel::Settings(Category::Appearance));
     }
+    if let Over::SettingsOn(category, mistake) = shot.over {
+        panels.ask(Panel::Settings(category));
+        if mistake {
+            panels.show_mistake(category);
+        }
+    }
     (session, panels)
 }
 
@@ -2976,7 +3015,8 @@ fn measured_text(
         | Over::Folder(_)
         | Over::Rows(_)
         | Over::ForkMenu(_)
-        | Over::Settings(_) => on_overlay,
+        | Over::Settings(_)
+        | Over::SettingsOn(..) => on_overlay,
         Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
         Over::Forks(_) => forks_measured(shot, layout, at),
         Over::Page => layout.panel.contains(at) || layout.status.contains(at),
@@ -3206,6 +3246,23 @@ fn the_settings_frame_holds_its_contrast_on_all_six_backdrops() {
 #[ignore = "Appearance's shots alone; the whole sweep measures them too"]
 fn the_appearance_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("Appearance", |shot| shot.over == Over::Settings(false));
+}
+
+/// Not one of the two whole sweeps: GitHub's shots alone (Settings over the demo, on GitHub: as drawn, and with a
+/// mistake under the accounts' field and nobody signed in). For a task that changes GitHub: run by hand with
+/// `--ignored`.
+#[test]
+#[ignore = "GitHub's shots alone; the whole sweep measures them too"]
+fn the_github_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("GitHub", |shot| matches!(shot.over, Over::SettingsOn(Category::GitHub, _)));
+}
+
+/// Not one of the two whole sweeps: Updating's shots alone (Settings over the demo, on Updating: at rest, and with a
+/// mistake under its field). For a task that changes Updating: run by hand with `--ignored`.
+#[test]
+#[ignore = "Updating's shots alone; the whole sweep measures them too"]
+fn the_updating_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("Updating", |shot| matches!(shot.over, Over::SettingsOn(Category::Updating, _)));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

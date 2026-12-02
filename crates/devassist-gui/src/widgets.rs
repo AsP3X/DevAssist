@@ -108,6 +108,119 @@ pub fn switch(ui: &mut Ui, rect: Rect, on: bool, palette: Palette, id: Id) -> bo
     crate::overlay::fresh_click(ui, &response)
 }
 
+/// How wide a chip with `words` is ([`chip`]): its padding, its words in the medium face, the gap and its "x".
+#[must_use]
+pub fn chip_width(painter: &Painter, words: &str) -> f32 {
+    theme::CHIP_PAD[0] + width(painter, words, &font(TEXT, assets::medium_family())) + theme::CHIP_GAP + theme::CHIP_ICON + theme::CHIP_PAD[1]
+}
+
+/// The part of a chip at `rect` that removes it: its right end, from the gap before its "x" to its edge.
+#[must_use]
+pub fn chip_remove(rect: Rect) -> Rect {
+    let left = rect.right() - theme::CHIP_PAD[1] - theme::CHIP_ICON - theme::CHIP_GAP;
+    Rect::from_min_max(pos2(left.max(rect.left()), rect.top()), rect.max)
+}
+
+/// Draws a chip at `rect` (the drawing's "Chip": the selection's fill, round ends, `words` in the medium face and a
+/// quiet "x" after them) and says whether a person pressed its "x" ([`chip_remove`]) in this frame
+/// ([`crate::overlay::fresh_click`]). `id` names the "x": it takes egui's keyboard focus ([`crate::overlay::walk`]),
+/// shows the focus ring around the chip then, and Space or Enter press it. Its name to a screen reader is "Remove"
+/// and the words.
+pub fn chip(ui: &mut Ui, rect: Rect, words: &str, palette: Palette, id: Id) -> bool {
+    let remove = chip_remove(rect);
+    let response = ui.interact(remove, id, Sense::click()).on_hover_text("Remove");
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Remove {words}")));
+    let painter = ui.painter().with_clip_rect(rect.expand(FOCUS_GAP + FOCUS_RING).intersect(ui.clip_rect()));
+    let radius = rect.height() / 2.0;
+    painter.rect_filled(rect, radius, palette.selection);
+    fill_unless_clear(&painter, remove, radius, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
+    }
+    let medium = font(TEXT, assets::medium_family());
+    let room = (remove.left() - rect.left() - theme::CHIP_PAD[0]).max(0.0);
+    let shown = ellipsis_in(&painter, words, &medium, room);
+    painter.text(pos2(rect.left() + theme::CHIP_PAD[0], rect.center().y), Align2::LEFT_CENTER, shown, medium, palette.on_glass);
+    let x = pos2(rect.right() - theme::CHIP_PAD[1] - theme::CHIP_ICON / 2.0, rect.center().y) + press_sink(&response);
+    draw_icon(&painter, x, Icon::X, theme::CHIP_ICON, palette.quiet);
+    crate::overlay::fresh_click(ui, &response)
+}
+
+/// Draws a round button at `rect` (the drawing's "Add account": the field's fill, `icon` in its middle) and says
+/// whether a person pressed it in this frame. `id` names it: it takes the keyboard's focus and shows its ring then;
+/// `name` is its name to a screen reader and its hover text.
+pub fn round_button(ui: &mut Ui, rect: Rect, icon: Icon, name: &str, palette: Palette, id: Id) -> bool {
+    let response = ui.interact(rect, id, Sense::click()).on_hover_text(name);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let painter = ui.painter();
+    let radius = rect.height() / 2.0;
+    painter.circle_filled(rect.center(), radius, palette.field);
+    let hover = hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+    if hover != Color32::TRANSPARENT {
+        painter.circle_filled(rect.center(), radius, hover);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
+    }
+    draw_icon(painter, rect.center() + press_sink(&response), icon, ICON, palette.on_glass);
+    crate::overlay::fresh_click(ui, &response)
+}
+
+/// How wide one option of a [`choice`] with `words` is.
+fn choice_option_width(painter: &Painter, words: &str) -> f32 {
+    2.0 * theme::CHOICE_OPTION_PAD + width(painter, words, &font(TEXT, assets::medium_family()))
+}
+
+/// How wide a [`choice`] of `options` is: its room, its options and the gaps between them.
+#[must_use]
+pub fn choice_width(painter: &Painter, options: &[&str]) -> f32 {
+    let gaps = theme::CHOICE_GAP * f32::from(u16::try_from(options.len().saturating_sub(1)).unwrap_or(u16::MAX));
+    2.0 * theme::CHOICE_PAD + options.iter().map(|words| choice_option_width(painter, words)).sum::<f32>() + gaps
+}
+
+/// Where the options of a [`choice`] at `rect` are, from its left, each [`theme::CHOICE_OPTION`] high and centred on
+/// its height.
+#[must_use]
+pub fn choice_rects(painter: &Painter, rect: Rect, options: &[&str]) -> Vec<Rect> {
+    let mut left = rect.left() + theme::CHOICE_PAD;
+    options
+        .iter()
+        .map(|words| {
+            let size = vec2(choice_option_width(painter, words), theme::CHOICE_OPTION);
+            let place = Rect::from_min_size(pos2(left, rect.center().y - theme::CHOICE_OPTION / 2.0), size);
+            left = place.right() + theme::CHOICE_GAP;
+            place
+        })
+        .collect()
+}
+
+/// Draws a choice of `options` at `rect` (the drawing's `choice`: the text colour at
+/// [`theme::CHOICE_FILL_OPACITY`] with round ends, the `chosen` option on the field's fill), each option's words in the
+/// medium face, and says which option a person pressed in this frame. `ids` name the options, in order: each takes
+/// the keyboard's focus and shows its ring then; Space or Enter presses it.
+pub fn choice(ui: &mut Ui, rect: Rect, options: &[&str], chosen: usize, palette: Palette, ids: &[Id]) -> Option<usize> {
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, rect.height() / 2.0, palette.on_glass.gamma_multiply(theme::CHOICE_FILL_OPACITY));
+    let mut pressed = None;
+    for (at, ((words, place), id)) in options.iter().zip(choice_rects(&painter, rect, options)).zip(ids).enumerate() {
+        let response = ui.interact(place, *id, Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, at == chosen, *words));
+        let radius = place.height() / 2.0;
+        let hover = hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        let fill = tint(ui.ctx(), id.with("chosen"), at == chosen, hover, palette.field);
+        fill_unless_clear(&painter, place, radius, fill);
+        if response.has_focus() {
+            painter.rect_stroke(place.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
+        }
+        let at_words = pos2(place.center().x, place.center().y) + press_sink(&response);
+        painter.text(at_words, Align2::CENTER_CENTER, *words, font(TEXT, assets::medium_family()), palette.on_glass);
+        if crate::overlay::fresh_click(ui, &response) {
+            pressed = Some(at);
+        }
+    }
+    pressed
+}
+
 /// `text`, or its start and "…", whichever is the longest that fits `room` points in `font`; nothing when not
 /// even the "…" fits.
 #[must_use]
@@ -1393,6 +1506,30 @@ pub(crate) mod tests {
         assert!(off.left() < half.left() && half.left() < on.left(), "the knob does not glide between its ends");
         // Smaller room cuts the track; nothing has a negative size.
         assert_eq!(switch_track(Rect::from_min_size(egui::Pos2::ZERO, vec2(10.0, 4.0))).size(), vec2(10.0, 4.0));
+    }
+
+    #[test]
+    fn a_chip_and_a_choice_are_the_drawings() {
+        let ctx = context();
+        let mut measured = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let words = width(painter, "AsP3X", &font(TEXT, assets::medium_family()));
+            let choice = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(choice_width(painter, &["Auto", "https", "ssh"]), 32.0));
+            measured = Some((words, chip_width(painter, "AsP3X"), choice_rects(painter, choice, &["Auto", "https", "ssh"]), choice));
+        })
+        .drop_without_applying_deltas();
+        let (words, chip, options, choice) = measured.unwrap();
+        // A chip: 12 before the words, 6 to its "x" of 14, 6 after it.
+        assert!((chip - (12.0 + words + 6.0 + 14.0 + 6.0)).abs() < 1e-3);
+        let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(chip, 28.0));
+        let remove = chip_remove(rect);
+        assert_eq!((remove.right(), remove.height(), remove.width()), (rect.right(), 28.0, 26.0), "its x's part is its right end");
+        // A choice: 4 inside its edge, options 24 high and 2 apart, the last ending 4 before its right edge.
+        assert_eq!(options.len(), 3);
+        assert_eq!((options[0].left(), options[0].height(), options[0].center().y), (4.0, 24.0, choice.center().y));
+        assert!((options[1].left() - options[0].right() - 2.0).abs() < 1e-3);
+        assert!((choice.right() - options[2].right() - 4.0).abs() < 1e-3);
     }
 
     #[test]

@@ -18,12 +18,18 @@
 //! panel closes and the dialog has the overlay. Under an open panel the screen hears no key, so no dialog opens under
 //! it.
 //!
-//! In this step only Settings is drawn, with its categories, Appearance ([`appearance`]) and the other categories' empty
-//! details (the later steps fill them). Go to a tool and Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
+//! In this step only Settings is drawn, with its categories, Appearance ([`appearance`]), GitHub ([`github`]), Updating
+//! ([`updating`]) and the empty detail of `DevAssist` (a later step fills it). A text field of GitHub or Updating that
+//! holds something not saved when Settings closes, shows another category, gives way to a dialog of the core's, or the
+//! window loses its focus is saved when it is right and dropped when it is not ([`after`] settles it). Go to a tool and
+//! Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
 //! (Tasks 7 and 8 of the plan build them).
 
 pub mod appearance;
+pub mod github;
+mod rows;
 mod settings;
+pub mod updating;
 
 use egui::{Context, Event, Id, LayerId, Modifiers};
 
@@ -122,6 +128,10 @@ pub struct Panels {
     overrides: Overrides,
     /// How far the detail is scrolled down, in points: back at the top when the category changes or Settings closes.
     scroll: f32,
+    /// GitHub's fields (accounts, pinned repositories).
+    github: github::State,
+    /// Updating's field of minutes.
+    updating: updating::Draft,
 }
 
 impl Panels {
@@ -132,12 +142,19 @@ impl Panels {
     }
 
     /// The panels a window started with `launch` begins with: Settings open in a demo shown with `--show settings` or
-    /// `--show settings-broken`; reading and opening the file `--config` names (else the usual one), nothing in a demo.
+    /// `--show settings-broken` (on Appearance), `--show settings-github` (on GitHub) or `--show settings-updating` (on
+    /// Updating); reading and opening the file `--config` names (else the usual one), nothing in a demo.
     #[must_use]
     pub fn for_launch(launch: &crate::launch::Launch) -> Panels {
         let mut panels = Panels { overrides: launch.overrides(), ..Panels::new(Reload::of(launch)) };
-        if launch.demo && launch.show.as_deref().is_some_and(|name| crate::demo::PANEL_SHOWS.contains(&name)) {
-            panels.ask(Panel::Settings(Category::Appearance));
+        let shown = launch.show.as_deref().filter(|name| launch.demo && crate::demo::PANEL_SHOWS.contains(name));
+        if let Some(name) = shown {
+            let category = match name {
+                crate::demo::SETTINGS_GITHUB => Category::GitHub,
+                crate::demo::SETTINGS_UPDATING => Category::Updating,
+                _ => Category::Appearance,
+            };
+            panels.ask(Panel::Settings(category));
         }
         panels
     }
@@ -191,6 +208,28 @@ impl Panels {
     #[must_use]
     pub fn reload(&self) -> &Reload {
         &self.reload
+    }
+
+    /// Puts a made-up mistake in the field of `category` (GitHub: the accounts' field open with a repository typed in
+    /// it; Updating: an interval of 0), with the core's sentence for it under the field: for the pictures and the
+    /// contrast of a mistake.
+    #[cfg(test)]
+    pub(crate) fn show_mistake(&mut self, category: Category) {
+        match category {
+            Category::GitHub => {
+                let typed = "acme/api";
+                self.github.accounts.open = true;
+                self.github.accounts.text = typed.to_owned();
+                self.github.accounts.error = devassist_core::config::parse_owner_list(typed).err();
+            }
+            Category::Updating => {
+                let typed = "0";
+                self.updating.text = typed.to_owned();
+                self.updating.editing = true;
+                self.updating.error = devassist_core::config::parse_watch_interval(typed).err();
+            }
+            Category::Appearance | Category::DevAssist => {}
+        }
     }
 }
 
@@ -291,6 +330,8 @@ pub fn plan(painter: &egui::Painter, window: egui::Rect, session: &Session, pane
 /// next frame, asked for now, draws it whole.
 pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn: &[Drawn], shown: &Shown, panels: &mut Panels) {
     sync(ctx, panels);
+    // A field of a category no longer shown (Settings closed by a dialog of the core's, say) is settled first.
+    settle(ctx, session, panels);
     let Some(open) = panels.open else { return };
     let window = ctx.content_rect();
     // Settings' places do not depend on its category: one changed since the plan is drawn on the planned places.
@@ -311,6 +352,13 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
         overrides: panels.overrides.clone(),
     });
     let textures = state.as_ref().and_then(|_| crate::baker::tile_textures(ctx));
+    // GitHub, while something is loaded: who is signed in is asked once a run, the first time it is shown (a held
+    // core asks nobody and answers what a demo set).
+    let github_view = session.repos_mut().filter(|_| category == Category::GitHub).map(|repos| {
+        repos.ask_who_is_signed_in();
+        github::View::of(repos)
+    });
+    let updating_view = session.repos().filter(|_| category == Category::Updating).map(updating::View::of);
     let mut asked = Vec::new();
     overlay::show(ctx, |ui| {
         let scrim = overlay::shield(ui, window, shield_id());
@@ -320,14 +368,21 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
             overlay::glass(ui, drawn);
             overlay::pane(ui, pane, Id::unique("panel-pane"));
             ui.set_clip_rect(pane);
-            let appearance = state.as_ref().map(|state| settings::Appearance { state, textures: textures.as_deref().map(Vec::as_slice) });
-            asked = settings::show(ui, &plan.0, palette, (panels.said.as_deref(), scrim), appearance, &mut panels.scroll);
+            let detail = match (&state, &github_view, updating_view) {
+                (Some(state), ..) => settings::Detail::Appearance(settings::Appearance { state, textures: textures.as_deref().map(Vec::as_slice) }),
+                (None, Some(view), _) => settings::Detail::GitHub(view, &mut panels.github),
+                (None, None, Some(view)) => settings::Detail::Updating(view, &mut panels.updating),
+                (None, None, None) => settings::Detail::Empty,
+            };
+            asked = settings::show(ui, &plan.0, palette, (panels.said.as_deref(), scrim), detail, &mut panels.scroll);
         });
     });
-    let set = asked.iter().any(|did| matches!(did, settings::Asked::Set(_)));
+    let set = asked.iter().any(|did| matches!(did, settings::Asked::Set(_) | settings::Asked::GitHub(_) | settings::Asked::Updating(_)));
     for did in asked {
         do_asked(did, session, panels);
     }
+    // Closed, or on another category now: what a field holds is settled in this frame.
+    settle(ctx, session, panels);
     if set {
         // The look changed: the next frame, at once, is the new look whole, through one bake.
         ctx.request_repaint();
@@ -355,6 +410,45 @@ fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
                 panels.said = set(repos, setting).err();
             }
         }
+        settings::Asked::GitHub(asked) => {
+            if let Some(repos) = session.repos_mut() {
+                panels.said = github::apply(asked, repos, &mut panels.github).err();
+            }
+        }
+        settings::Asked::Updating(asked) => {
+            if let Some(repos) = session.repos_mut() {
+                updating::apply(asked, repos, &mut panels.updating);
+            }
+        }
+    }
+}
+
+/// Settles what the fields of GitHub and Updating hold when their category is not shown (Settings closed, another
+/// category, a dialog of the core's took the overlay) or the window lost its focus: what is right is saved, what is
+/// not is dropped, and the fields give up the keyboard. With nothing loaded there is nothing to save: they are
+/// emptied.
+fn settle(ctx: &Context, session: &mut Session, panels: &mut Panels) {
+    let away = ctx.input(|input| !input.focused || input.events.iter().any(|event| matches!(event, Event::WindowFocused(false))));
+    let shown = |category| panels.open == Some(Panel::Settings(category));
+    let (github_shown, updating_shown) = (shown(Category::GitHub), shown(Category::Updating));
+    if let Some(repos) = session.repos_mut() {
+        if away || !github_shown {
+            github::settle(&mut panels.github, repos);
+        }
+        if away || !updating_shown {
+            updating::settle(&mut panels.updating, repos);
+        }
+    } else {
+        panels.github = github::State::default();
+        panels.updating = updating::Draft::default();
+    }
+    if away {
+        let fields = [github::field_id(github::List::Accounts), github::field_id(github::List::Pinned), updating::field_id()];
+        ctx.memory_mut(|memory| {
+            for field in fields {
+                memory.surrender_focus(field);
+            }
+        });
     }
 }
 

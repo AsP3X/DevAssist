@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "forks-fetching"]).unwrap().show.as_deref(), Some("forks-fetching"));
         assert_eq!(
             args(&["--demo", "--show", "drawer"]).unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, not drawer"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, not drawer"
         );
         // The window's own overlays.
         assert_eq!(args(&["--demo", "--show", "settings"]).unwrap().show.as_deref(), Some("settings"));

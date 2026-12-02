@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use devassist_core::config::Settings;
 use devassist_core::repos::forklines;
 use devassist_core::repos::forks::ForkState;
-use devassist_core::repos::github::{PullCounts, RemoteRepo};
+use devassist_core::repos::github::{PullCounts, RemoteRepo, SignedIn, TokenSource};
 use devassist_core::repos::gitops::{self, ForkInfo, ForkList, LocalRepo, PendingPulls};
 use devassist_core::repos::state::{Action, MenuItem, MigrateItem, Repos};
 use devassist_core::task::job::{Job, JobEvent};
@@ -186,6 +186,10 @@ fn story(entries: &[Entry]) -> Repos {
         repos.installed.push(row);
     }
     repos.pulls = pulls;
+    // Settings' GitHub as the drawing has it: its two accounts, signed in through the GitHub CLI (made up: a held
+    // core asks nobody).
+    repos.owners = ACCOUNTS.map(str::to_owned).to_vec();
+    repos.hold_signed_in(SignedIn::As { login: SIGNED_IN_AS.to_owned(), source: TokenSource::Cli });
     STATUS.clone_into(&mut repos.status);
     repos.hold_forks(FORKS_OF, forks());
     // As the drawing has it: the clones were fetched a little while ago (Home says when).
@@ -563,9 +567,18 @@ pub const SETTINGS: &str = "settings";
 /// The name `--show` opens Settings by over a settings file with a mistake: nothing is loaded, and Settings shows the
 /// mistake ([`BROKEN_SETTINGS`]).
 pub const SETTINGS_BROKEN: &str = "settings-broken";
+/// The name `--show` opens Settings by, over the demo, on GitHub.
+pub const SETTINGS_GITHUB: &str = "settings-github";
+/// The name `--show` opens Settings by, over the demo, on Updating.
+pub const SETTINGS_UPDATING: &str = "settings-updating";
 /// The window's own overlays `--show` can open in a demo, by name: they need nothing of the demo's repositories (the
 /// window opens them, `panels::Panels::for_launch`), unlike [`SHOWS`].
-pub const PANEL_SHOWS: [&str; 2] = [SETTINGS, SETTINGS_BROKEN];
+pub const PANEL_SHOWS: [&str; 4] = [SETTINGS, SETTINGS_BROKEN, SETTINGS_GITHUB, SETTINGS_UPDATING];
+/// The accounts the demo's Settings lists, as the drawing has them.
+pub const ACCOUNTS: [&str; 2] = ["AsP3X", "artcraft-org"];
+/// The account the demo is signed in to GitHub as, through the GitHub CLI, as the drawing has it: made up, nothing is
+/// asked.
+pub const SIGNED_IN_AS: &str = "AsP3X";
 /// The made-up mistake of the settings file in `--show settings-broken`, in the core's words for such a mistake.
 pub const BROKEN_SETTINGS: &str = "line 3: theme is light, dark or system";
 
@@ -778,7 +791,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, not nothing"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, not nothing"
         );
     }
 

@@ -105,9 +105,16 @@ fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
     let shown = |name: &str| Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
     for name in demo::PANEL_SHOWS {
         let panels = Panels::for_launch(&shown(name));
-        assert_eq!(panels.open(), Some(Panel::Settings(Category::Appearance)), "{name}");
+        let category = match name {
+            demo::SETTINGS_GITHUB => Category::GitHub,
+            demo::SETTINGS_UPDATING => Category::Updating,
+            _ => Category::Appearance,
+        };
+        assert_eq!(panels.open(), Some(Panel::Settings(category)), "{name}");
         assert_eq!(*panels.reload(), Reload::Held, "{name}: a demo reads no file");
     }
+    assert_eq!(Panels::for_launch(&shown(demo::SETTINGS)).open(), Some(Panel::Settings(Category::Appearance)));
+    assert_eq!(Panels::for_launch(&shown(demo::SETTINGS_BROKEN)).open(), Some(Panel::Settings(Category::Appearance)));
     assert_eq!(Panels::for_launch(&shown("progress")).open(), None);
     let live = Launch { config: Some("c.toml".into()), ..Launch::default() };
     assert_eq!(*Panels::for_launch(&live).reload(), Reload::file("c.toml".into()));
@@ -910,4 +917,632 @@ fn a_broken_file_shows_no_appearance_and_a_file_read_again_gives_its_look() {
     window.frame(0.01, Vec::new());
     assert!(window.ink(THEME).is_some(), "Appearance is not shown once the file is read");
     window.session.close();
+}
+
+// GitHub and Updating (Task 5 of the settings plan).
+
+use super::github::{self as gh, List};
+use super::updating;
+use devassist_core::config::DEFAULT_WATCH_INTERVAL;
+use devassist_core::repos::github::{SignedIn, TokenSource};
+use devassist_core::repos::gitops::Protocol;
+use devassist_core::repos::state::PULLS_NEXT_FETCH;
+
+/// The demo's window at rest with Settings open on `category`, motion off.
+fn window_on(category: Category) -> Running {
+    let mut window = demo_window();
+    window.pages.panels.ask(Panel::Settings(category));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(shows_settings(&window), "Settings is not shown");
+    window
+}
+
+/// GitHub's places in `window` at its scroll, laid out with the window's faces.
+fn github_places(window: &Running) -> gh::Places {
+    let view = gh::View::of(window.session.repos().unwrap());
+    let state = window.pages.panels.github.clone();
+    let content = settings_places(window).content;
+    let scroll = window.pages.panels.scroll();
+    let mut places = None;
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size)), ..Default::default() };
+    crate::widgets::tests::context()
+        .run_ui(input, |ui| places = Some(gh::places(ui.painter(), content, scroll, &view, &state)))
+        .drop_without_applying_deltas();
+    places.unwrap()
+}
+
+/// Updating's places in `window` at its scroll, laid out with the window's faces.
+fn updating_places(window: &Running) -> updating::Places {
+    let draft = window.pages.panels.updating.clone();
+    let content = settings_places(window).content;
+    let scroll = window.pages.panels.scroll();
+    let mut places = None;
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size)), ..Default::default() };
+    crate::widgets::tests::context()
+        .run_ui(input, |ui| places = Some(updating::places(ui.painter(), content, scroll, &draft)))
+        .drop_without_applying_deltas();
+    places.unwrap()
+}
+
+/// `text` typed in one frame, then a frame at rest.
+fn type_text(window: &mut Running, text: &str) {
+    window.frame(0.01, vec![Event::Text(text.to_owned())]);
+    window.frame(0.01, Vec::new());
+}
+
+/// The keyboard's focus in `window`.
+fn focused(window: &Running) -> Option<egui::Id> {
+    window.ctx.memory(egui::Memory::focused)
+}
+
+/// Opens the field of `list` by a click on its "+", and waits until it has the keyboard.
+fn open_field(window: &mut Running, list: List) {
+    window.click(github_places(window).flow(list).add.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.github.adder(list).open, "{list:?}: the + did not open the field");
+    assert_eq!(focused(window), Some(gh::field_id(list)), "{list:?}: the field does not have the keyboard");
+}
+
+/// The demo's accounts in `window`.
+fn owners(window: &Running) -> Vec<String> {
+    window.session.repos().unwrap().owners.clone()
+}
+
+/// Gives Updating's field the keyboard by Tab (it comes after the close button and the file's row) and empties it.
+fn into_interval(window: &mut Running) {
+    for _ in 0..3 {
+        if focused(window) == Some(updating::field_id()) {
+            break;
+        }
+        press(window, Key::Tab, None);
+    }
+    assert_eq!(focused(window), Some(updating::field_id()), "Tab did not reach the field");
+    for _ in 0..4 {
+        press(window, Key::Backspace, None);
+    }
+    assert_eq!(window.pages.panels.updating.text, "", "the field is not empty");
+}
+
+#[test]
+fn chips_flow_in_lines_that_end_at_the_right_and_wrap_when_they_do_not_fit() {
+    let (places, size) = gh::flow(&[50.0, 60.0, 28.0], 200.0);
+    assert_eq!(size, vec2(50.0 + 6.0 + 60.0 + 6.0 + 28.0, 28.0), "one line");
+    assert_eq!(places[2].right(), size.x, "the + is last, at the right");
+    // Too wide for one line: a second line, the row grows by a chip and a gap, each line ends at the right.
+    let (places, size) = gh::flow(&[120.0, 90.0, 28.0], 200.0);
+    assert_eq!(size.y, 28.0 + 6.0 + 28.0);
+    assert_eq!((places[0].top(), places[1].top(), places[2].top()), (0.0, 34.0, 34.0));
+    assert_eq!((places[0].right(), places[2].right()), (size.x, size.x));
+    assert!(places[1].right() <= places[2].left(), "two chips of a line overlap");
+    // A single chip wider than the room still gets a line of its own.
+    let (places, _) = gh::flow(&[300.0, 28.0], 200.0);
+    assert!(places[1].top() > places[0].top());
+}
+
+#[test]
+fn githubs_places_stay_in_the_detail_and_a_row_of_many_chips_grows() {
+    for size in [WINDOW, MIN_WINDOW] {
+        let mut window = window_on(Category::GitHub);
+        window.size = vec2(size[0], size[1]);
+        window.frame(0.1, Vec::new());
+        let content = settings_places(&window).content;
+        let at = github_places(&window);
+        let what = format!("{size:?}");
+        let mut parts = vec![at.panel.rect];
+        parts.extend(at.lines.iter().map(|line| line.rect));
+        for (index, part) in parts.iter().enumerate() {
+            assert!(part.left() >= content.left() - 1e-3 && part.right() <= content.right() + 1e-3, "{what}: part {index} leaves the detail");
+            for other in &parts[index + 1..] {
+                assert!(part.bottom() <= other.top() + 1e-3, "{what}: part {index} overlaps the next");
+            }
+        }
+        for (line, control) in at.lines.iter().zip([at.accounts.add, at.pinned.add, at.choice, at.switch]) {
+            assert!(line.rect.contains_rect(control), "{what}: a control leaves its row");
+            assert!(line.words.right() <= line.control.left(), "{what}: a row's words run into its control");
+        }
+        // The drawing's two chips and the + on one line, at the row's right end.
+        assert_eq!(at.accounts.chips.len(), 2);
+        assert!((at.accounts.chips[0].top() - at.accounts.add.top()).abs() < 1e-3, "{what}: the drawing's chips wrapped");
+        assert!((at.accounts.add.right() - content.right()).abs() < 1e-3);
+        let one_line = at.lines[0].rect.height();
+        // Many accounts: the chips wrap, the row grows, the rows under it move down.
+        let more: Vec<String> = (0..12).map(|at| format!("organisation-{at}")).collect();
+        window.session.repos_mut().unwrap().add_owner(&more.join(",")).unwrap();
+        window.frame(0.1, Vec::new());
+        let grown = github_places(&window);
+        let lines: std::collections::BTreeSet<u32> = grown.accounts.chips.iter().map(|chip| chip.top().round().to_bits()).collect();
+        assert!(lines.len() >= 2, "{what}: fourteen chips stayed on one line");
+        assert!(grown.lines[0].rect.height() > one_line, "{what}: the row did not grow");
+        assert!(grown.lines[1].rect.top() >= grown.lines[0].rect.bottom() - 1e-3, "{what}: the next row did not move down");
+        for chip in grown.accounts.chips.iter().chain([&grown.accounts.add]) {
+            assert!(chip.right() <= content.right() + 1e-3 && chip.left() >= content.left(), "{what}: a chip leaves the detail");
+        }
+    }
+}
+
+#[test]
+fn the_demo_shows_the_drawings_github_and_asks_nobody() {
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    let launch = Launch { demo: true, show: Some(demo::SETTINGS_GITHUB.to_owned()), ..Launch::default() };
+    let mut window = Running::new(false, true, Session::start(Err("ignored in a demo".into()), &launch));
+    window.pages.panels = Panels::for_launch(&launch);
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    for words in [
+        "Signed in as AsP3X",
+        "Through the GitHub CLI. DevAssist sees your private repositories and has the higher rate limit.",
+        "Working",
+        "AS",
+        gh::ACCOUNTS,
+        gh::ACCOUNTS_ABOUT,
+        "AsP3X",
+        "artcraft-org",
+        gh::PINNED,
+        gh::PROTOCOL,
+        gh::PROTOCOL_ABOUT,
+        "Auto",
+        "https",
+        "ssh",
+        gh::PULLS,
+        gh::PULLS_ABOUT,
+    ] {
+        assert!(window.ink(words).is_some_and(|(at, _)| settings_places(&window).detail.contains(at)), "{words} is not in GitHub");
+    }
+    let repos = window.session.repos().unwrap();
+    assert_eq!(*repos.signed_in(), SignedIn::As { login: "AsP3X".into(), source: TokenSource::Cli });
+    assert!(!repos.waiting(), "the demo waits for an answer");
+    assert_eq!(demo::tests::reached_now(), before, "the demo reached something");
+}
+
+#[test]
+fn each_github_control_calls_its_setter_once_per_press() {
+    let mut window = window_on(Category::GitHub);
+    let path = window.session.repos().unwrap().config_path.clone();
+    // The "x" of artcraft-org.
+    let was = stamp(&window);
+    window.click(crate::widgets::chip_remove(github_places(&window).accounts.chips[1]).center(), 0.6);
+    assert_eq!((owners(&window), stamp(&window)), (vec!["AsP3X".to_owned()], was + 1));
+    // The +, a name, Enter: added once; the field goes and the + has the keyboard again.
+    open_field(&mut window, List::Accounts);
+    type_text(&mut window, "octo");
+    let was = stamp(&window);
+    press(&mut window, Key::Enter, None);
+    window.frame(0.01, Vec::new());
+    assert_eq!((owners(&window), stamp(&window)), (vec!["AsP3X".to_owned(), "octo".to_owned()], was + 1));
+    assert!(!window.pages.panels.github.accounts.open, "the field stayed after the add");
+    assert_eq!(focused(&window), Some(gh::add_id(List::Accounts)), "the + did not get the keyboard back");
+    // A repository pinned the same way, and removed by its "x".
+    open_field(&mut window, List::Pinned);
+    type_text(&mut window, "acme/api");
+    press(&mut window, Key::Enter, None);
+    window.frame(0.01, Vec::new());
+    let pinned =
+        |window: &Running| window.session.repos().unwrap().pinned.iter().map(devassist_core::repos::github::RepoSpec::id).collect::<Vec<_>>();
+    assert_eq!(pinned(&window), ["acme/api"]);
+    let was = stamp(&window);
+    window.click(crate::widgets::chip_remove(github_places(&window).pinned.chips[0]).center(), 0.6);
+    assert_eq!((pinned(&window).len(), stamp(&window)), (0, was + 1));
+    // The choice: https, ssh, Auto, each once.
+    for (at, protocol) in [(1, Protocol::Https), (2, Protocol::Ssh), (0, Protocol::Auto)] {
+        let was = stamp(&window);
+        let option = {
+            let input = egui::RawInput::default();
+            let mut rects = Vec::new();
+            let choice = github_places(&window).choice;
+            crate::widgets::tests::context()
+                .run_ui(input, |ui| rects = crate::widgets::choice_rects(ui.painter(), choice, &gh::PROTOCOL_NAMES))
+                .drop_without_applying_deltas();
+            rects[at]
+        };
+        window.click(option.center(), 0.6);
+        assert_eq!((window.session.repos().unwrap().protocol, stamp(&window)), (protocol, was + 1), "{protocol:?}");
+    }
+    // The switch: on says the core's notice on the status line, without the terminal's key.
+    let on = window.session.repos().unwrap().pull_requests;
+    let was = stamp(&window);
+    window.click(github_places(&window).switch.center(), 0.6);
+    let repos = window.session.repos().unwrap();
+    assert_eq!((repos.pull_requests, stamp(&window)), (!on, was + 1));
+    if !on {
+        assert_eq!(repos.status, PULLS_NEXT_FETCH);
+    }
+    window.click(github_places(&window).switch.center(), 0.6);
+    window.click(github_places(&window).switch.center(), 0.6);
+    assert_eq!(window.session.repos().unwrap().status, PULLS_NEXT_FETCH, "turned on, the status line does not say so");
+    assert!(!window.session.repos().unwrap().status.contains("press r"));
+    // A demo writes nothing.
+    assert!(!path.exists(), "the demo wrote its settings");
+    assert!(window.pages.panels.said.is_none());
+}
+
+#[test]
+fn a_mistake_stays_under_the_field_in_the_danger_colour_and_esc_puts_the_field_away() {
+    let mut window = window_on(Category::GitHub);
+    let danger = crate::theme::palette(Mode::Light).danger;
+    for (list, typed, said) in [
+        (List::Accounts, "acme/api", "acme/api is a repository. Put it under Pinned repos."),
+        (List::Pinned, "justaname", "justaname should look like owner/name."),
+    ] {
+        let before = (stamp(&window), owners(&window), window.session.repos().unwrap().pinned.clone());
+        open_field(&mut window, list);
+        type_text(&mut window, typed);
+        press(&mut window, Key::Enter, None);
+        window.frame(0.01, Vec::new());
+        let adder = window.pages.panels.github.adder(list);
+        assert_eq!((adder.open, adder.text.as_str(), adder.error.as_deref()), (true, typed, Some(said)), "{list:?}");
+        let (at, colour) = window.ink(said).expect("the mistake is not drawn");
+        assert_eq!(colour, danger, "{list:?}: the mistake is not in the danger colour");
+        let field = github_places(&window).flow(list).add;
+        assert!(at.y >= field.bottom(), "{list:?}: the mistake is not under the field");
+        assert_eq!((stamp(&window), owners(&window), window.session.repos().unwrap().pinned.clone()), before, "{list:?}: something was written");
+        assert_eq!(focused(&window), Some(gh::field_id(list)), "{list:?}: the field lost the keyboard");
+        // A change of the text takes the mistake away.
+        type_text(&mut window, "x");
+        assert!(window.pages.panels.github.adder(list).error.is_none());
+        // Esc puts the field away, and gives the keyboard to the +; Settings stays open.
+        press(&mut window, Key::Escape, None);
+        window.frame(0.01, Vec::new());
+        assert!(!window.pages.panels.github.adder(list).open && window.pages.panels.github.adder(list).text.is_empty());
+        assert_eq!(focused(&window), Some(gh::add_id(list)));
+        assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::GitHub)), "{list:?}: Esc closed Settings");
+        assert_eq!(stamp(&window), before.0);
+    }
+}
+
+#[test]
+fn removing_the_last_account_leaves_the_plus_to_add_one() {
+    let mut window = window_on(Category::GitHub);
+    for _ in 0..2 {
+        window.click(crate::widgets::chip_remove(github_places(&window).accounts.chips[0]).center(), 0.6);
+    }
+    assert_eq!(owners(&window), Vec::<String>::new());
+    window.frame(0.01, Vec::new());
+    let at = github_places(&window);
+    assert!(at.accounts.chips.is_empty() && window.ink("AsP3X").is_none_or(|(at, _)| !settings_places(&window).detail.contains(at)));
+    assert!(at.lines[0].rect.contains_rect(at.accounts.add), "the + is not in its row");
+    open_field(&mut window, List::Accounts);
+    type_text(&mut window, "AsP3X");
+    press(&mut window, Key::Enter, None);
+    assert_eq!(owners(&window), ["AsP3X"]);
+}
+
+/// The ways a field stops being shown with something typed in it: the close button, the scrim, another category, a
+/// dialog of the core's taking the overlay, the window losing its focus.
+#[derive(Clone, Copy, Debug)]
+enum Away {
+    Close,
+    Scrim,
+    Category,
+    Dialog,
+    Unfocused,
+}
+
+/// Does `away` to `window`, whose Settings shows a field with something typed in it.
+fn go_away(window: &mut Running, away: Away) {
+    let places = settings_places(window);
+    match away {
+        Away::Close => window.click(places.close.center(), 0.6),
+        Away::Scrim => window.click(pos2(f32::midpoint(window.layout().panel.right(), places.pane.right()), places.pane.center().y), 0.6),
+        Away::Category => window.click(places.rows[Category::DevAssist.index()].center(), 0.6),
+        Away::Dialog => {
+            window.session.repos_mut().unwrap().open_group_prompt();
+            window.frame(0.01, Vec::new());
+        }
+        Away::Unfocused => window.frame(0.01, vec![Event::WindowFocused(false)]),
+    }
+    window.frame(0.01, Vec::new());
+}
+
+#[test]
+fn a_half_typed_account_is_added_if_right_and_dropped_if_not_whichever_way_it_goes() {
+    for away in [Away::Close, Away::Scrim, Away::Category, Away::Dialog, Away::Unfocused] {
+        for (typed, added) in [("octo", true), ("acme/api", false), ("not a name!", false)] {
+            let mut window = window_on(Category::GitHub);
+            open_field(&mut window, List::Accounts);
+            type_text(&mut window, typed);
+            let was = stamp(&window);
+            go_away(&mut window, away);
+            let what = format!("{away:?} with {typed}");
+            if added {
+                assert_eq!((owners(&window).last().map(String::as_str), stamp(&window)), (Some("octo"), was + 1), "{what}: not added once");
+            } else {
+                assert_eq!((owners(&window), stamp(&window)), (demo::ACCOUNTS.map(str::to_owned).to_vec(), was), "{what}: something was written");
+            }
+            let adder = window.pages.panels.github.adder(List::Accounts);
+            assert!(!adder.open && adder.text.is_empty() && adder.error.is_none(), "{what}: the field is still there");
+            assert_ne!(focused(&window), Some(gh::field_id(List::Accounts)), "{what}: the field keeps the keyboard");
+        }
+    }
+}
+
+#[test]
+fn a_half_typed_interval_is_saved_if_right_and_dropped_if_not_whichever_way_it_goes() {
+    for away in [Away::Close, Away::Scrim, Away::Category, Away::Dialog, Away::Unfocused] {
+        for (typed, saved) in [("12", Some(12)), ("0", None), ("9999", None)] {
+            let mut window = window_on(Category::Updating);
+            into_interval(&mut window);
+            type_text(&mut window, typed);
+            let was = stamp(&window);
+            go_away(&mut window, away);
+            let what = format!("{away:?} with {typed}");
+            let interval = window.session.repos().unwrap().watch_interval;
+            match saved {
+                Some(minutes) => assert_eq!((interval, stamp(&window)), (minutes, was + 1), "{what}: not saved once"),
+                None => assert_eq!((interval, stamp(&window)), (DEFAULT_WATCH_INTERVAL, was), "{what}: something was written"),
+            }
+            let draft = &window.pages.panels.updating;
+            assert!(!draft.editing && draft.error.is_none(), "{what}: the field still holds what was typed");
+        }
+    }
+}
+
+#[test]
+fn the_interval_saves_on_enter_or_when_the_field_loses_the_keyboard_and_esc_puts_the_old_value_back() {
+    let mut window = window_on(Category::Updating);
+    let danger = crate::theme::palette(Mode::Light).danger;
+    let interval = |window: &Running| window.session.repos().unwrap().watch_interval;
+    // Under the row, how many repositories are watched now (the demo watches one).
+    assert!(window.ink("Watching 1 repository").is_some(), "the watched repositories are not said");
+    assert!(window.ink(updating::INTERVAL).is_some() && window.ink(devassist_core::repos::form::Field::Watch.hint()).is_some());
+    // Empty, the field shows the default as its hint.
+    into_interval(&mut window);
+    window.frame(0.01, Vec::new());
+    assert!(window.ink(&DEFAULT_WATCH_INTERVAL.to_string()).is_some(), "the default is not the field's hint");
+    // Enter saves, once.
+    type_text(&mut window, "12");
+    let was = stamp(&window);
+    press(&mut window, Key::Enter, None);
+    assert_eq!((interval(&window), stamp(&window)), (12, was + 1));
+    // A mistake stays in the field with the core's sentence under it, nothing written.
+    for _ in 0..3 {
+        press(&mut window, Key::Backspace, None);
+    }
+    type_text(&mut window, "0");
+    let was = stamp(&window);
+    press(&mut window, Key::Enter, None);
+    window.frame(0.01, Vec::new());
+    let said = "The interval is a number of minutes from 1 to 1440.";
+    assert_eq!((window.pages.panels.updating.text.as_str(), window.pages.panels.updating.error.as_deref()), ("0", Some(said)));
+    let (at, colour) = window.ink(said).expect("the mistake is not drawn");
+    assert!(colour == danger && at.y >= updating_places(&window).line.control.bottom(), "the mistake is not under the field in the danger colour");
+    assert_eq!((interval(&window), stamp(&window)), (12, was));
+    // Esc puts the old value back; Settings stays.
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    let draft = &window.pages.panels.updating;
+    assert_eq!((draft.text.as_str(), draft.error.is_none(), draft.editing), ("12", true, false));
+    assert!(window.pages.panels.open().is_some(), "Esc closed Settings");
+    // Losing the keyboard (Tab) saves.
+    into_interval(&mut window);
+    type_text(&mut window, "7");
+    press(&mut window, Key::Tab, None);
+    window.frame(0.01, Vec::new());
+    assert_eq!(interval(&window), 7, "the field that lost the keyboard did not save");
+    // Empty is the default.
+    into_interval(&mut window);
+    press(&mut window, Key::Enter, None);
+    assert_eq!(interval(&window), DEFAULT_WATCH_INTERVAL);
+}
+
+#[test]
+fn while_a_field_has_the_keyboard_no_settings_key_and_no_page_key_acts() {
+    let mut window = window_on(Category::GitHub);
+    let before = page_state(&window);
+    open_field(&mut window, List::Accounts);
+    press(&mut window, Key::Comma, Some(","));
+    // Up and Down are the field's: they move its caret to the start and the end.
+    press(&mut window, Key::ArrowUp, None);
+    press(&mut window, Key::ArrowDown, None);
+    window.frame(0.01, key_events(Key::Tab, Modifiers::CTRL, None));
+    for (key, text) in [(Key::J, "j"), (Key::S, "s"), (Key::Slash, "/"), (Key::Space, " ")] {
+        press(&mut window, key, Some(text));
+    }
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::GitHub)), "a key changed the category or closed Settings");
+    assert_eq!(window.pages.panels.github.accounts.text, ",js/ ", "the keys were not typed into the field");
+    assert_eq!(page_state(&window), before, "a key reached the page");
+    // The same in Updating's field.
+    let mut window = window_on(Category::Updating);
+    into_interval(&mut window);
+    press(&mut window, Key::Comma, Some(","));
+    press(&mut window, Key::ArrowDown, None);
+    window.frame(0.01, key_events(Key::Tab, Modifiers::CTRL, None));
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::Updating)));
+    assert_eq!(window.pages.panels.updating.text, ",");
+}
+
+#[test]
+fn the_sign_in_panel_says_each_state_in_the_cores_words() {
+    let failed = SignedIn::Failed("GitHub: no answer".into());
+    for signed_in in [SignedIn::No, failed, SignedIn::NotAsked, SignedIn::As { login: "octo".into(), source: TokenSource::GhToken }] {
+        let mut repos = demo::repos();
+        repos.hold_signed_in(signed_in.clone());
+        let mut window = Running::new(false, true, Session::demo(repos));
+        window.pages.panels.ask(Panel::Settings(Category::GitHub));
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        let words = signed_in.words();
+        for said in [words.headline.as_str(), words.line.as_str()] {
+            assert!(window.ink(said).is_some(), "{signed_in:?}: {said} is not drawn");
+        }
+        assert_eq!(window.ink("Working").is_some(), words.working, "{signed_in:?}");
+    }
+}
+
+#[test]
+fn who_is_signed_in_is_asked_once_a_run_on_the_cores_worker() {
+    static ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn slow() -> SignedIn {
+        ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        SignedIn::As { login: "octo".into(), source: TokenSource::GithubToken }
+    }
+    let mut repos = devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings());
+    devassist_core::repos::state::testing::hold_github(&mut repos);
+    let mut window = Running::new(false, true, Session::Live(Box::new(repos)));
+    // Held GitHub answers at once and asks nobody; a fresh run asks through the seam.
+    window.session.repos_mut().unwrap().ask_who_is_signed_in();
+    assert_eq!(*window.session.repos().unwrap().signed_in(), SignedIn::NotAsked);
+    let mut repos = devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings());
+    devassist_core::repos::state::testing::sign_in_source(&mut repos, slow);
+    let mut window = Running::new(false, true, Session::Live(Box::new(repos)));
+    // Not asked before GitHub is shown.
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    window.frame(0.0, Vec::new());
+    window.frame(0.1, Vec::new());
+    assert_eq!(*window.session.repos().unwrap().signed_in(), SignedIn::NotAsked);
+    window.pages.panels.ask(Panel::Settings(Category::GitHub));
+    window.frame(0.1, Vec::new());
+    window.frame(0.01, Vec::new());
+    assert!(window.ink("Asking GitHub who is signed in").is_some(), "the panel does not say it is asking");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while *window.session.repos().unwrap().signed_in() == SignedIn::Asking && std::time::Instant::now() < deadline {
+        window.session.tick();
+        window.frame(0.05, Vec::new());
+    }
+    window.frame(0.05, Vec::new());
+    assert!(window.ink("Signed in as octo").is_some(), "the answer is not shown");
+    // Shown again, closed and opened: not asked again.
+    press(&mut window, Key::Escape, None);
+    window.pages.panels.ask(Panel::Settings(Category::GitHub));
+    for _ in 0..3 {
+        window.frame(0.1, Vec::new());
+    }
+    assert_eq!(ASKS.load(std::sync::atomic::Ordering::SeqCst), 1, "asked more than once");
+    window.session.close();
+}
+
+#[test]
+fn a_setting_that_cannot_be_written_is_said_and_a_right_half_typed_one_is_not_lost_silently() {
+    let root = Temp(std::env::temp_dir().join(format!("devassist-gui-github-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let blocker = root.0.join("a-file");
+    std::fs::write(&blocker, "").unwrap();
+    let mut settings = devassist_core::repos::state::testing::test_settings();
+    // The settings file's folder would lie under a file: every write fails.
+    settings.config_path = blocker.join("devassist.toml");
+    let mut repos = devassist_core::repos::state::Repos::offline(settings);
+    devassist_core::repos::state::testing::hold_github(&mut repos);
+    let mut window = Running::new(false, true, Session::Live(Box::new(repos)));
+    window.pages.panels.ask(Panel::Settings(Category::GitHub));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    let danger = crate::theme::palette(Mode::Light).danger;
+    // The choice: the core's sentence in the danger colour, the old value kept.
+    let choice = github_places(&window).choice;
+    window.click(pos2(choice.right() - 20.0, choice.center().y), 0.6);
+    let said = window.pages.panels.said.clone().expect("the failed write is not said");
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.ink(&said).map(|(_, colour)| colour), Some(danger));
+    assert_eq!(window.session.repos().unwrap().protocol, Protocol::Https, "the core did not keep its value");
+    // An account typed and Enter: the sentence stays under the field.
+    open_field(&mut window, List::Accounts);
+    type_text(&mut window, "octo");
+    press(&mut window, Key::Enter, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.github.accounts.error.is_some(), "the failed add is not said under the field");
+    // Typed and Settings closed: a right one that could not be written is said on the status line.
+    window.click(settings_places(&window).close.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    let repos = window.session.repos().unwrap();
+    assert!(repos.status_error && !repos.status.is_empty(), "the lost account was not said: {}", repos.status);
+    assert!(!repos.owners.iter().any(|owner| owner == "octo"));
+    window.session.close();
+}
+
+#[test]
+fn githubs_detail_scrolls_when_it_does_not_fit_and_a_control_with_the_keyboard_comes_into_view() {
+    let mut window = demo_window();
+    window.size = vec2(960.0, 400.0);
+    window.pages.panels.ask(Panel::Settings(Category::GitHub));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    let view = settings_places(&window).detail;
+    assert!(github_places(&window).height > settings_places(&window).content.height(), "it fits: nothing to test");
+    // Tab round to the switch: it is brought into view.
+    for _ in 0..12 {
+        press(&mut window, Key::Tab, None);
+        if focused(&window) == Some(gh::pulls_id()) {
+            break;
+        }
+    }
+    assert_eq!(focused(&window), Some(gh::pulls_id()));
+    let switch = github_places(&window).switch;
+    assert!(window.pages.panels.scroll() > 0.0 && switch.bottom() <= view.bottom() && switch.top() >= view.top(), "the switch is out of view");
+    // The wheel scrolls back to the top, no further.
+    for _ in 0..20 {
+        window.frame(0.05, vec![Event::PointerMoved(view.center()), crate::dialogs::testing::wheel(400.0)]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    window.ctx.memory_mut(|memory| memory.surrender_focus(gh::pulls_id()));
+    for _ in 0..20 {
+        window.frame(0.05, vec![Event::PointerMoved(view.center()), crate::dialogs::testing::wheel(400.0)]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    assert!(window.pages.panels.scroll().abs() < 1e-3, "scrolled {}", window.pages.panels.scroll());
+}
+
+#[test]
+fn the_demo_walks_github_and_updating_and_nothing_is_reached() {
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    let mut window = window_on(Category::GitHub);
+    // Every control: each chip's "x", each +, each field with Enter and Esc, each option, the switch.
+    window.click(crate::widgets::chip_remove(github_places(&window).accounts.chips[1]).center(), 0.6);
+    for list in [List::Accounts, List::Pinned] {
+        open_field(&mut window, list);
+        type_text(&mut window, if list == List::Accounts { "octo" } else { "acme/api" });
+        press(&mut window, Key::Enter, None);
+        window.frame(0.01, Vec::new());
+        open_field(&mut window, list);
+        press(&mut window, Key::Escape, None);
+    }
+    window.click(crate::widgets::chip_remove(github_places(&window).pinned.chips[0]).center(), 0.6);
+    let choice = github_places(&window).choice;
+    for x in [choice.right() - 20.0, choice.right() - 60.0, choice.left() + 20.0] {
+        window.click(pos2(x, choice.center().y), 0.6);
+    }
+    window.click(github_places(&window).switch.center(), 0.6);
+    // Updating's field: Enter, a mistake, Esc.
+    window.click(settings_places(&window).rows[Category::Updating.index()].center(), 0.6);
+    window.frame(0.01, Vec::new());
+    into_interval(&mut window);
+    type_text(&mut window, "15");
+    press(&mut window, Key::Enter, None);
+    into_interval(&mut window);
+    type_text(&mut window, "0");
+    press(&mut window, Key::Enter, None);
+    press(&mut window, Key::Escape, None);
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none(), "the second Esc did not close Settings");
+    let repos = window.session.repos().unwrap();
+    assert_eq!((repos.owners.clone(), repos.watch_interval), (vec!["AsP3X".to_owned(), "octo".to_owned()], 15));
+    assert!(repos.work_held() && !repos.busy && repos.queue.is_empty(), "the demo's work is no longer held");
+    assert!(!repos.config_path.exists(), "the demo wrote its settings");
+    assert_eq!(demo::tests::reached_now(), before, "a program ran, the network was asked, or the disk read");
+}
+
+#[test]
+fn github_and_updating_at_rest_ask_for_no_frame() {
+    for category in [Category::GitHub, Category::Updating] {
+        let mut window = Running::new(true, true, Session::demo(demo::repos()));
+        window.pages.panels.ask(Panel::Settings(category));
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(shows_settings(&window));
+        assert!(!window.repaint, "{category:?} at rest asks for frames");
+    }
 }

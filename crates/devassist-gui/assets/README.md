@@ -124,6 +124,13 @@ file"), were read on 2026-12-02 the same way from the bundled `lucide.ttf` (its 
 `file-cog-2`, Lucide's older name for `file-cog`. The same reading gives `settings` as `e154`, `x` as `e1b2` and
 `git-fork` as `e28d`, as `src/assets.rs` has them.
 
+The GitHub settings' three icons, `circle-check` (`e226`, "Working" in the sign-in panel), `user` (`e19f`, the sign-in
+panel's avatar when nobody is signed in, and the Accounts field) and `circle-alert` (`e077`, the avatar when GitHub could
+not be asked), were read on 2026-12-02 the same way from the bundled `lucide.ttf` (its `post` glyph names and its format
+4 `cmap`), with a short script of the standard library; nothing was downloaded. The font names them by Lucide's older
+names, `check-circle-2` and `alert-circle`. The same reading gives `plus` as `e13d`, `palette` as `e1dd` and `file-cog`
+as `e316`, as `src/assets.rs` has them.
+
 ## Backdrops (`backdrops/`)
 
 JPEG, quality 88, 1440 by 900, converted from the PNGs in `docs/design/glass/backdrops/` (the conversion script is not kept):

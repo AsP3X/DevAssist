@@ -33,6 +33,20 @@ pub const OPEN_LIMIT: usize = 8;
 pub const JOB_LINGER: Duration = Duration::from_millis(1200);
 /// What the status line says when held work was asked for (see `Repos::hold_work`).
 pub const HELD: &str = "This is a demo. Nothing is run or changed.";
+
+/// What a window says once the pull requests are to be saved: the terminal
+/// app says it too, with its key.
+pub const PULLS_NEXT_FETCH: &str = "Pull requests are saved with the next fetch.";
+
+/// How many repositories are pulled on the timer, in words: "Watching 1
+/// repository", "Watching 3 repositories", or that none is.
+pub fn watching_words(count: usize) -> String {
+    match count {
+        0 => "No repository is watched".to_string(),
+        1 => "Watching 1 repository".to_string(),
+        many => format!("Watching {many} repositories"),
+    }
+}
 /// What the status line says when a push to another service was cancelled.
 const PUSH_CANCELLED: &str =
     "Cancelled. What was already sent stays on the other service; the address was not kept.";
@@ -746,6 +760,8 @@ pub enum Msg {
         result: Result<Vec<RemoteRepo>, String>,
     },
     Login(Option<String>),
+    /// Who is signed in to GitHub, as asked by `ask_who_is_signed_in`.
+    SignedIn(github::SignedIn),
     Job(JobEvent),
     /// An automatic pull of the watched repositories is done.
     Watched {
@@ -969,6 +985,16 @@ pub struct Repos {
     last_saved: Option<config::Saved>,
     /// One more each time a setting changes here (`settings_stamp`).
     settings_stamp: u64,
+    /// Who is signed in to GitHub, as last asked (`ask_who_is_signed_in`).
+    signed_in: github::SignedIn,
+    /// Whether that was asked in this run: it is asked once.
+    signed_in_asked: bool,
+    /// What a held session answers when asked who is signed in
+    /// (`hold_signed_in`): a demo's made-up account.
+    held_signed_in: github::SignedIn,
+    /// How who is signed in is asked: `github::signed_in_now` (which may
+    /// run `gh` and asks GitHub), or a test's own (`testing::sign_in_source`).
+    sign_in: fn() -> github::SignedIn,
     /// How often GitHub's list was asked to be read again, held or not:
     /// for the tests that a failed write asks nothing.
     #[cfg(test)]
@@ -1245,6 +1271,10 @@ impl Repos {
             worker: Worker::default(),
             last_saved: None,
             settings_stamp: 0,
+            signed_in: github::SignedIn::NotAsked,
+            signed_in_asked: false,
+            held_signed_in: github::SignedIn::NotAsked,
+            sign_in: github::signed_in_now,
             #[cfg(test)]
             catalog_asks: 0,
         };
@@ -1275,6 +1305,7 @@ impl Repos {
             || self.lookup_running.is_some()
             || self.job_close_at.is_some()
             || !self.queue.is_empty()
+            || self.signed_in == github::SignedIn::Asking
     }
 
     /// How many clones have something to bring in, on any branch.
@@ -3958,13 +3989,53 @@ impl Repos {
         self.custom_title = saved.title;
         if pulls_turned_on {
             self.notice(
-                "Settings saved. Pull requests are saved with the next fetch: press r.",
+                format!(
+                    "Settings saved. {}: press r.",
+                    PULLS_NEXT_FETCH.trim_end_matches('.')
+                ),
                 false,
             );
         } else {
             self.notice(format!("Settings saved to {path}."), false);
         }
         self.reload_github_only();
+    }
+
+    /// Asks GitHub who is signed in, on a worker, once a run: later calls
+    /// do nothing. `signed_in` is `Asking` until the answer lands. While
+    /// work or GitHub is held nothing is run and nothing is asked: the
+    /// answer is at once what `hold_signed_in` set.
+    pub fn ask_who_is_signed_in(&mut self) {
+        if self.signed_in_asked {
+            return;
+        }
+        self.signed_in_asked = true;
+        if self.work_held || self.github_held {
+            self.signed_in = self.held_signed_in.clone();
+            return;
+        }
+        self.signed_in = github::SignedIn::Asking;
+        let ask = self.sign_in;
+        self.worker.spawn(move |tx| {
+            let _ = tx.send(Msg::SignedIn(ask()));
+        });
+    }
+
+    /// Who is signed in to GitHub, as last asked (`ask_who_is_signed_in`).
+    pub fn signed_in(&self) -> &github::SignedIn {
+        &self.signed_in
+    }
+
+    /// What a held session answers when asked who is signed in: for a demo,
+    /// a made-up account. Nothing is asked.
+    pub fn hold_signed_in(&mut self, answer: github::SignedIn) {
+        self.held_signed_in = answer;
+    }
+
+    /// Says `words` on the status line (in the error colour when `error`),
+    /// for an interface that says what a setter it called did.
+    pub fn say(&mut self, words: impl Into<String>, error: bool) {
+        self.notice(words, error);
     }
 
     /// How often a setting has changed here: one more for each setter
@@ -5896,6 +5967,7 @@ impl Repos {
                     form.suggest_account(&login);
                 }
             }
+            Msg::SignedIn(answer) => self.signed_in = answer,
             Msg::Job(event) => {
                 if let Some(job) = self.job.as_mut() {
                     // What an ended job hears is not heard here either.
@@ -6975,6 +7047,12 @@ pub mod testing {
                 .map(|(account, folder)| ((*account).to_string(), folder.display().to_string()))
                 .collect(),
         );
+    }
+
+    /// Makes `ask` how `repos` asks who is signed in to GitHub, in place of
+    /// `gh`, the environment and GitHub: for a test of the worker's ask.
+    pub fn sign_in_source(repos: &mut Repos, ask: fn() -> github::SignedIn) {
+        repos.sign_in = ask;
     }
 
     /// Makes `source` where `repos` gets a token for GitHub from, in place
@@ -13566,5 +13644,99 @@ mod tests {
         assert_eq!(app.job.as_ref().unwrap().scroll, 3);
         app.set_job_view(25);
         assert_eq!(app.job.as_ref().unwrap().scroll, 0);
+    }
+
+    /// What a test's ask answers: a made-up account, through `GH_TOKEN`.
+    fn made_up_sign_in() -> github::SignedIn {
+        github::SignedIn::As {
+            login: "octo".into(),
+            source: github::TokenSource::GhToken,
+        }
+    }
+
+    #[test]
+    fn who_is_signed_in_is_asked_once_on_the_worker() {
+        static ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn counted() -> github::SignedIn {
+            ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            made_up_sign_in()
+        }
+        let mut app = Repos::offline(test_settings());
+        testing::sign_in_source(&mut app, counted);
+        assert_eq!(*app.signed_in(), github::SignedIn::NotAsked);
+        assert!(!app.waiting());
+        app.ask_who_is_signed_in();
+        assert_eq!(*app.signed_in(), github::SignedIn::Asking);
+        assert!(app.waiting(), "the window would not look for the answer");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while *app.signed_in() == github::SignedIn::Asking && Instant::now() < deadline {
+            app.drain();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*app.signed_in(), made_up_sign_in());
+        assert!(!app.waiting());
+        // Asked again: nothing more is asked.
+        app.ask_who_is_signed_in();
+        app.ask_who_is_signed_in();
+        std::thread::sleep(Duration::from_millis(20));
+        app.drain();
+        assert_eq!(ASKS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*app.signed_in(), made_up_sign_in());
+    }
+
+    #[test]
+    fn a_held_session_answers_what_was_set_and_asks_nothing() {
+        fn never() -> github::SignedIn {
+            panic!("a held session asked who is signed in")
+        }
+        let mut answers = Vec::new();
+        assert!(reaches_nothing(|| {
+            let mut app = Repos::offline(test_settings());
+            testing::sign_in_source(&mut app, never);
+            app.hold_work();
+            app.ask_who_is_signed_in();
+            let unset = app.signed_in().clone();
+            let mut app = Repos::offline(test_settings());
+            testing::sign_in_source(&mut app, never);
+            app.hold_work();
+            app.hold_signed_in(made_up_sign_in());
+            app.ask_who_is_signed_in();
+            assert!(!app.waiting() && !app.busy);
+            answers = vec![unset, app.signed_in().clone()];
+        }));
+        assert_eq!(answers, [github::SignedIn::NotAsked, made_up_sign_in()]);
+        // GitHub held (a test of real checkouts): the same.
+        let mut app = Repos::offline(test_settings());
+        testing::sign_in_source(&mut app, never);
+        testing::hold_github(&mut app);
+        app.hold_signed_in(github::SignedIn::No);
+        app.ask_who_is_signed_in();
+        assert_eq!(*app.signed_in(), github::SignedIn::No);
+    }
+
+    #[test]
+    fn the_window_says_pull_requests_come_with_the_next_fetch_and_the_terminal_adds_its_key() {
+        assert_eq!(
+            PULLS_NEXT_FETCH,
+            "Pull requests are saved with the next fetch."
+        );
+        let mut app = Repos::offline(test_settings());
+        app.hold_work();
+        let stamp = app.status_stamp();
+        app.say(PULLS_NEXT_FETCH, false);
+        assert_eq!(
+            (app.status.as_str(), app.status_error, app.status_stamp()),
+            (PULLS_NEXT_FETCH, false, stamp + 1)
+        );
+        assert_eq!(
+            format!(
+                "Settings saved. {}: press r.",
+                PULLS_NEXT_FETCH.trim_end_matches('.')
+            ),
+            "Settings saved. Pull requests are saved with the next fetch: press r."
+        );
+        assert_eq!(watching_words(0), "No repository is watched");
+        assert_eq!(watching_words(1), "Watching 1 repository");
+        assert_eq!(watching_words(3), "Watching 3 repositories");
     }
 }

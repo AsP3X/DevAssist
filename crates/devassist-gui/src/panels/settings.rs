@@ -1,8 +1,9 @@
 //! Settings ([`super::Panel::Settings`]): a dialog over the window, as the drawing has it (`settingsDialog`). Its header
 //! says "Settings" and that changes are saved at once, with a round close button; a column at its left lists the four
 //! categories ([`Category`]), the open one filled, with "Open the settings file" at its foot; the open category's
-//! settings are at its right: Appearance ([`super::appearance`]); the others empty in this step (the later steps fill
-//! them). The detail scrolls when its settings do not fit.
+//! settings are at its right: Appearance ([`super::appearance`]), GitHub ([`super::github`]) and Updating
+//! ([`super::updating`]); `DevAssist` is empty in this step (a later step fills it). The detail scrolls when its
+//! settings do not fit.
 //!
 //! When the settings file has a mistake (nothing is loaded), the detail shows the mistake instead, with "Open the
 //! settings file" and "Read it again", and no control that would write.
@@ -13,7 +14,7 @@
 
 use egui::{Align2, Color32, Event, FontFamily, Id, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use super::{Category, appearance};
+use super::{Category, appearance, github, updating};
 use crate::assets::{self, Icon};
 use crate::dialogs::Header;
 use crate::overlay::{self, Kind};
@@ -38,7 +39,7 @@ pub const READ_AGAIN: &str = "Read it again";
 const CLOSE: &str = "Close";
 
 /// What a press or a key in Settings asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Asked {
     /// Close Settings.
     Close,
@@ -50,6 +51,10 @@ pub(super) enum Asked {
     ReadAgain,
     /// Change a setting of Appearance (one setter of the core).
     Set(appearance::Asked),
+    /// Change a setting of GitHub (one setter of the core).
+    GitHub(github::Asked),
+    /// Change the minutes between pulls (Updating: one setter of the core).
+    Updating(updating::Asked),
 }
 
 /// What Settings draws of Appearance: its state, and the tiles' pictures (by backdrop; `None` until they are made).
@@ -59,6 +64,31 @@ pub(super) struct Appearance<'a> {
     pub(super) state: &'a appearance::State,
     /// The tiles' pictures on this context.
     pub(super) textures: Option<&'a [Option<egui::TextureHandle>]>,
+}
+
+/// What Settings draws in its detail for the open category, while something is loaded: what the category shows and
+/// what it keeps between frames.
+pub(super) enum Detail<'a> {
+    /// Nothing (`DevAssist`, in this step).
+    Empty,
+    /// Appearance.
+    Appearance(Appearance<'a>),
+    /// GitHub: what the core has, and the fields.
+    GitHub(&'a github::View, &'a mut github::State),
+    /// Updating: what the core has, and the field of minutes.
+    Updating(updating::View, &'a mut updating::Draft),
+}
+
+impl Detail<'_> {
+    /// The category it is the detail of; none for nothing.
+    fn category(&self) -> Option<Category> {
+        match self {
+            Detail::Empty => None,
+            Detail::Appearance(_) => Some(Category::Appearance),
+            Detail::GitHub(..) => Some(Category::GitHub),
+            Detail::Updating(..) => Some(Category::Updating),
+        }
+    }
 }
 
 /// Where the parts of Settings are.
@@ -228,14 +258,14 @@ fn category_keys(ui: &Ui) -> Vec<(isize, bool)> {
 
 /// Draws Settings as `plan` places it on the overlay in `ui`, in `palette`, with `said` (what the last "Open the
 /// settings file" or setting could not do) under the detail; `scrim` is whether the scrim was clicked in this frame;
-/// `appearance` is what Appearance shows when it is the open category and something is loaded, and `scroll` how far
-/// its detail is scrolled. Gives what a person asked for, in order.
+/// `detail` is what the open category shows while something is loaded, and `scroll` how far its detail is scrolled.
+/// Gives what a person asked for, in order.
 pub(super) fn show(
     ui: &mut Ui,
     plan: &Plan,
     palette: Palette,
     (said, scrim): (Option<&str>, bool),
-    appearance: Option<Appearance<'_>>,
+    detail: Detail<'_>,
     scroll: &mut f32,
 ) -> Vec<Asked> {
     let places = &plan.places;
@@ -244,14 +274,20 @@ pub(super) fn show(
     for (by, round) in category_keys(ui) {
         category = category.step(by, round);
     }
-    // Appearance is drawn only on its category, over a session that has something loaded.
-    let appearance = appearance.filter(|_| category == Category::Appearance && plan.category == Category::Appearance && plan.broken.is_none());
+    // A category's detail is drawn only on its category, over a session that has something loaded.
+    let mut detail = detail;
+    if detail.category().is_some_and(|of| of != category || of != plan.category) || plan.broken.is_some() {
+        detail = Detail::Empty;
+    }
     let mut ids = vec![close_id(), file_id()];
     if plan.broken.is_some() {
         ids.extend([open_id(), read_id()]);
     }
-    if let Some(shown) = &appearance {
-        ids.extend(appearance::ids(shown.state));
+    match &detail {
+        Detail::Empty => {}
+        Detail::Appearance(shown) => ids.extend(appearance::ids(shown.state)),
+        Detail::GitHub(view, state) => ids.extend(github::ids(view, state)),
+        Detail::Updating(..) => ids.push(updating::field_id()),
     }
     overlay::walk(ui, &ids);
     let painter = ui.painter().clone();
@@ -294,7 +330,7 @@ pub(super) fn show(
         asked.push(Asked::OpenFile);
     }
 
-    // The detail: the mistake of a broken file, or Appearance (the other categories are empty in this step).
+    // The detail: the mistake of a broken file, or the open category's settings (DevAssist is empty in this step).
     if let Some(broken) = &plan.broken {
         broken.header.draw(ui, broken.words, palette);
         if widgets::button(ui, broken.open, OPEN_FILE, Kind::Plain, palette, open_id()) {
@@ -304,17 +340,12 @@ pub(super) fn show(
             asked.push(Asked::ReadAgain);
         }
     }
-    if let Some(shown) = appearance {
-        // The detail's room under the header's line: what scrolls is cut to it, and only what lies in it is drawn.
-        // With a sentence under it, the room ends above the sentence.
-        let bottom = if said.is_some() { room.bottom() } else { places.detail.bottom() };
-        let view = Rect::from_min_max(pos2(places.detail.left(), places.detail.top() + HAIRLINE), pos2(places.detail.right(), bottom))
-            .intersect(ui.clip_rect());
-        let at = appearance::steer(ui, shown.state, room, view, scroll);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
-        inner.set_clip_rect(view);
-        asked.extend(appearance::show(&mut inner, &at, view, shown.state, shown.textures, palette).into_iter().map(Asked::Set));
-    }
+    // The detail's room under the header's line: what scrolls is cut to it. With a sentence under it, the room ends
+    // above the sentence.
+    let bottom = if said.is_some() { room.bottom() } else { places.detail.bottom() };
+    let view =
+        Rect::from_min_max(pos2(places.detail.left(), places.detail.top() + HAIRLINE), pos2(places.detail.right(), bottom)).intersect(ui.clip_rect());
+    asked.extend(draw_detail(ui, detail, (room, view), palette, scroll));
     if let Some(galley) = said {
         let at = pos2(places.content.left(), places.content.bottom() - galley.size().y);
         painter.with_clip_rect(places.content).galley(at, galley, palette.danger);
@@ -326,6 +357,38 @@ pub(super) fn show(
     let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
     if escape || scrim {
         asked.push(Asked::Close);
+    }
+    asked
+}
+
+/// Draws `detail` in the detail's `room` (where its settings stand), cut to `view` (the part that is seen),
+/// scrolled `scroll` points down. Gives what a person asked for in it, in order.
+fn draw_detail(ui: &mut Ui, detail: Detail<'_>, (room, view): (Rect, Rect), palette: Palette, scroll: &mut f32) -> Vec<Asked> {
+    let mut asked = Vec::new();
+    match detail {
+        Detail::Empty => {}
+        Detail::Appearance(shown) => {
+            // Only what lies in the view is drawn.
+            let at = appearance::steer(ui, shown.state, room, view, scroll);
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
+            inner.set_clip_rect(view);
+            asked.extend(appearance::show(&mut inner, &at, view, shown.state, shown.textures, palette).into_iter().map(Asked::Set));
+        }
+        Detail::GitHub(shown, state) => {
+            // Every control is drawn, cut to the view: one with the keyboard keeps it out of view too.
+            let (at, keys) = github::steer(ui, room, view, shown, state, scroll);
+            asked.extend(keys.into_iter().map(Asked::GitHub));
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
+            inner.set_clip_rect(view);
+            asked.extend(github::show(&mut inner, &at, shown, state, palette).into_iter().map(Asked::GitHub));
+        }
+        Detail::Updating(shown, draft) => {
+            let (at, key) = updating::steer(ui, room, view, shown, draft, scroll);
+            asked.extend(key.map(Asked::Updating));
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
+            inner.set_clip_rect(view);
+            updating::show(&mut inner, &at, shown, draft, palette);
+        }
     }
     asked
 }

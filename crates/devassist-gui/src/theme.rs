@@ -768,6 +768,53 @@ pub const SWITCH_KNOB: f32 = 14.0;
 /// The strength of the text colour a switch that is off is filled with.
 pub const SWITCH_OFF_OPACITY: f32 = 0.28;
 
+/// A setting's row in Settings' detail (the drawing's `line`): the room above and below its words and its control.
+pub const SETTING_ROW_PAD: f32 = 12.0;
+/// The gap between a setting's words and its control.
+pub const SETTING_ROW_GAP: f32 = 24.0;
+/// The gap between a setting's title and the quiet line under it.
+pub const SETTING_TEXT_GAP: f32 = 2.0;
+/// The quiet line's height, as a share of its 12 points (the drawing's `lineHeight: 1.4`).
+pub const SETTING_ABOUT_LINE_HEIGHT: f32 = 1.4;
+/// The share of a row's width its control may take at most: chips wrap within it. Tuning, not design.
+pub const SETTING_CONTROL_SHARE: f32 = 0.5;
+/// The gap between a control and the sentence under it (a mistake, how many repositories are watched).
+pub const SETTING_UNDER_GAP: f32 = 4.0;
+/// A text field of a setting (built to the drawing's `pick`): its width and height.
+pub const SETTING_FIELD: [f32; 2] = [160.0, 32.0];
+/// The sign-in panel at the top of GitHub (the drawing's "Signed in"): its round.
+pub const SIGNED_IN_RADIUS: f32 = 16.0;
+/// The room inside the sign-in panel, around its parts.
+pub const SIGNED_IN_PAD: f32 = 16.0;
+/// The gap between the sign-in panel's parts (the avatar, the words, the state).
+pub const SIGNED_IN_GAP: f32 = 12.0;
+/// The sign-in panel's round avatar, across.
+pub const AVATAR: f32 = 40.0;
+/// The gap between the sign-in panel's state icon and its word ("Working").
+pub const SIGNED_IN_STATE_GAP: f32 = 6.0;
+/// A chip (an account or a pinned repository, the drawing's "Chip"): its height, its ends round.
+pub const CHIP_HEIGHT: f32 = 28.0;
+/// The room at a chip's left (before its words) and right (after its "x").
+pub const CHIP_PAD: [f32; 2] = [12.0, 6.0];
+/// The gap between a chip's words and its "x", and between two chips.
+pub const CHIP_GAP: f32 = 6.0;
+/// The size of a chip's "x".
+pub const CHIP_ICON: f32 = 14.0;
+/// The field a chip row's "+" turns into: its width (not drawn; built to the chip's height). Tuning, not design.
+pub const CHIP_FIELD_WIDTH: f32 = 200.0;
+/// A choice of a few options (the drawing's `choice`): its height, its ends round.
+pub const CHOICE_HEIGHT: f32 = 32.0;
+/// The room around a choice's options, inside it.
+pub const CHOICE_PAD: f32 = 4.0;
+/// The gap between a choice's options.
+pub const CHOICE_GAP: f32 = 2.0;
+/// A choice's option: its height, its ends round.
+pub const CHOICE_OPTION: f32 = 24.0;
+/// The room at either end of a choice's option, around its words.
+pub const CHOICE_OPTION_PAD: f32 = 12.0;
+/// The strength of the text colour a choice is filled with (the drawing's `soft(0.08)`).
+pub const CHOICE_FILL_OPACITY: f32 = 0.08;
+
 /// The height of a heading row of Settings' detail (the drawing's `heading`: "Theme", "Backdrop").
 pub const APPEARANCE_HEADING: f32 = 24.0;
 /// The gap under a heading, before its tiles, and between two tiles of a row (the drawing's `gap: 12`).

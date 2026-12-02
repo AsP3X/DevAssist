@@ -369,15 +369,184 @@ pub fn next_link(header: &str) -> Option<String> {
 }
 
 pub fn token() -> Option<String> {
-    for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(value) = std::env::var(key) {
+    token_with_source().map(|(token, _)| token)
+}
+
+/// Where the token DevAssist uses for GitHub comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    /// `gh auth token`: the GitHub CLI's sign-in.
+    Cli,
+    /// The environment's `GH_TOKEN`.
+    GhToken,
+    /// The environment's `GITHUB_TOKEN`.
+    GithubToken,
+}
+
+impl TokenSource {
+    /// What the sign-in panel names it by: "the GitHub CLI", `GH_TOKEN`
+    /// or `GITHUB_TOKEN`.
+    pub fn name(self) -> &'static str {
+        match self {
+            TokenSource::Cli => "the GitHub CLI",
+            TokenSource::GhToken => "GH_TOKEN",
+            TokenSource::GithubToken => "GITHUB_TOKEN",
+        }
+    }
+}
+
+/// The token DevAssist uses for GitHub, and where it came from: `GH_TOKEN`,
+/// then `GITHUB_TOKEN`, then `gh auth token` (which runs `gh`).
+pub fn token_with_source() -> Option<(String, TokenSource)> {
+    token_from(|key| std::env::var(key).ok(), gh_cli_token)
+}
+
+/// The first token of `env`'s `GH_TOKEN` and `GITHUB_TOKEN` that is not
+/// blank, else what `cli` gives (asked only then), with where it came from.
+fn token_from(
+    env: impl Fn(&str) -> Option<String>,
+    cli: impl FnOnce() -> Option<String>,
+) -> Option<(String, TokenSource)> {
+    for (key, source) in [
+        ("GH_TOKEN", TokenSource::GhToken),
+        ("GITHUB_TOKEN", TokenSource::GithubToken),
+    ] {
+        if let Some(value) = env(key) {
             let value = value.trim().to_string();
             if !value.is_empty() {
-                return Some(value);
+                return Some((value, source));
             }
         }
     }
-    gh_cli_token()
+    cli().map(|token| (token, TokenSource::Cli))
+}
+
+/// Who DevAssist is signed in to GitHub as, as the window's Settings shows
+/// it. Nothing is stored: it is asked once a run (`Repos::ask_who_is_signed_in`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SignedIn {
+    /// Not asked yet.
+    #[default]
+    NotAsked,
+    /// GitHub is being asked.
+    Asking,
+    /// Signed in as `login`, with a token from `source`.
+    As { login: String, source: TokenSource },
+    /// No token was found.
+    No,
+    /// A token was found, but GitHub did not say whose: the reason.
+    Failed(String),
+}
+
+/// What the sign-in panel says for a [`SignedIn`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInWords {
+    /// The first line, in the medium face.
+    pub headline: String,
+    /// The quiet line under it.
+    pub line: String,
+    /// Whether the panel says "Working" at its right end.
+    pub working: bool,
+}
+
+/// What the sign-in panel says at its right end while signed in.
+pub const SIGNED_IN_WORKING: &str = "Working";
+
+impl SignedIn {
+    /// The panel's words: "Signed in as NAME" and through what, or "Not
+    /// signed in" and what to do, or that GitHub is being asked, or why it
+    /// could not be asked.
+    pub fn words(&self) -> SignInWords {
+        let (headline, line, working) = match self {
+            SignedIn::NotAsked => (
+                "Not asked yet".to_string(),
+                "DevAssist asks GitHub who is signed in when you open this page.".to_string(),
+                false,
+            ),
+            SignedIn::Asking => (
+                "Asking GitHub who is signed in".to_string(),
+                "This takes a moment.".to_string(),
+                false,
+            ),
+            SignedIn::As { login, source } => (
+                format!("Signed in as {login}"),
+                format!(
+                    "Through {}. DevAssist sees your private repositories and has the higher rate limit.",
+                    source.name()
+                ),
+                true,
+            ),
+            SignedIn::No => (
+                "Not signed in".to_string(),
+                "Run gh auth login, or set GH_TOKEN. Without it DevAssist sees public repositories only and GitHub's lower limit applies."
+                    .to_string(),
+                false,
+            ),
+            SignedIn::Failed(reason) => (
+                "Could not ask GitHub who is signed in".to_string(),
+                reason.clone(),
+                false,
+            ),
+        };
+        SignInWords {
+            headline,
+            line,
+            working,
+        }
+    }
+
+    /// The two letters in the avatar: the login's first two, in upper case
+    /// ("AS" for AsP3X). None when not signed in.
+    pub fn initials(&self) -> Option<String> {
+        match self {
+            SignedIn::As { login, .. } => {
+                let letters: String = login
+                    .chars()
+                    .filter(|letter| letter.is_alphanumeric())
+                    .take(2)
+                    .collect();
+                (!letters.is_empty()).then(|| letters.to_uppercase())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Who `token` (and where it came from) belongs to, as `login` asks GitHub:
+/// no token is `No`; GitHub's answer is `As`, its refusal `Failed`.
+pub fn who_is_signed_in(
+    token: Option<(String, TokenSource)>,
+    login: impl FnOnce(&str) -> Result<String, String>,
+) -> SignedIn {
+    match token {
+        None => SignedIn::No,
+        Some((token, source)) => match login(&token) {
+            Ok(login) => SignedIn::As { login, source },
+            Err(reason) => SignedIn::Failed(reason),
+        },
+    }
+}
+
+/// Who is signed in now: the token as [`token_with_source`] finds it (which
+/// may run `gh`), and GitHub asked whose it is (the network).
+pub fn signed_in_now() -> SignedIn {
+    who_is_signed_in(token_with_source(), login_of)
+}
+
+/// The login of the account `token` belongs to, as GitHub says it.
+///
+/// # Errors
+/// GitHub's refusal, or that it did not answer, in the core's words.
+pub fn login_of(token: &str) -> Result<String, String> {
+    let response =
+        gh_get("https://api.github.com/user", Some(token)).map_err(|err| err.to_string())?;
+    let account: ApiAccount =
+        serde_json::from_str(&response.body).map_err(|err| format!("GitHub: {err}"))?;
+    if account.login.is_empty() {
+        Err("GitHub: the account has no name".to_string())
+    } else {
+        Ok(account.login)
+    }
 }
 
 fn spec(owner: String, name: String, reject_reserved: bool) -> Option<RepoSpec> {
@@ -878,6 +1047,109 @@ fn gh_cli_token() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_comes_from_gh_token_then_github_token_then_the_cli() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(known, _)| *known == key)
+                    .map(|(_, value)| (*value).to_string())
+            }
+        };
+        let cli_asked = std::cell::Cell::new(0);
+        let cli = || {
+            cli_asked.set(cli_asked.get() + 1);
+            Some("from-gh".to_string())
+        };
+        assert_eq!(
+            token_from(env(&[("GH_TOKEN", " a "), ("GITHUB_TOKEN", "b")]), cli),
+            Some(("a".to_string(), TokenSource::GhToken))
+        );
+        assert_eq!(
+            token_from(env(&[("GH_TOKEN", "  "), ("GITHUB_TOKEN", "b")]), cli),
+            Some(("b".to_string(), TokenSource::GithubToken))
+        );
+        assert_eq!(cli_asked.get(), 0, "gh was asked although a token was set");
+        assert_eq!(
+            token_from(env(&[]), cli),
+            Some(("from-gh".to_string(), TokenSource::Cli))
+        );
+        assert_eq!(cli_asked.get(), 1);
+        assert_eq!(token_from(env(&[]), || None), None);
+    }
+
+    #[test]
+    fn who_is_signed_in_comes_from_the_token_and_githubs_answer() {
+        let asked = std::cell::Cell::new(false);
+        let no_token = who_is_signed_in(None, |_| {
+            asked.set(true);
+            Ok("x".into())
+        });
+        assert_eq!(no_token, SignedIn::No);
+        assert!(!asked.get(), "GitHub was asked without a token");
+        let found = who_is_signed_in(Some(("t".into(), TokenSource::Cli)), |token| {
+            assert_eq!(token, "t");
+            Ok("AsP3X".into())
+        });
+        assert_eq!(
+            found,
+            SignedIn::As {
+                login: "AsP3X".into(),
+                source: TokenSource::Cli
+            }
+        );
+        let refused = who_is_signed_in(Some(("t".into(), TokenSource::GhToken)), |_| {
+            Err("GitHub HTTP 401: Bad credentials".into())
+        });
+        assert_eq!(
+            refused,
+            SignedIn::Failed("GitHub HTTP 401: Bad credentials".into())
+        );
+    }
+
+    #[test]
+    fn the_sign_in_panel_says_who_and_through_what() {
+        let signed = SignedIn::As {
+            login: "AsP3X".into(),
+            source: TokenSource::Cli,
+        };
+        let words = signed.words();
+        assert_eq!(words.headline, "Signed in as AsP3X");
+        assert_eq!(
+            words.line,
+            "Through the GitHub CLI. DevAssist sees your private repositories and has the higher rate limit."
+        );
+        assert!(words.working);
+        assert_eq!(signed.initials().as_deref(), Some("AS"));
+        for (source, name) in [
+            (TokenSource::GhToken, "GH_TOKEN"),
+            (TokenSource::GithubToken, "GITHUB_TOKEN"),
+        ] {
+            let words = SignedIn::As {
+                login: "a".into(),
+                source,
+            }
+            .words();
+            assert!(
+                words.line.starts_with(&format!("Through {name}. ")),
+                "{}",
+                words.line
+            );
+        }
+        let no = SignedIn::No.words();
+        assert_eq!(no.headline, "Not signed in");
+        assert_eq!(
+            no.line,
+            "Run gh auth login, or set GH_TOKEN. Without it DevAssist sees public repositories only and GitHub's lower limit applies."
+        );
+        assert!(!no.working && SignedIn::No.initials().is_none());
+        let failed = SignedIn::Failed("GitHub: no answer".into()).words();
+        assert_eq!(failed.line, "GitHub: no answer");
+        assert!(!failed.working);
+        assert!(!SignedIn::Asking.words().working && !SignedIn::NotAsked.words().working);
+    }
 
     #[test]
     fn pull_request_counts_are_asked_and_read_per_repository() {
