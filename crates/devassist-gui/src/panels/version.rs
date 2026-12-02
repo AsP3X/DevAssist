@@ -250,7 +250,7 @@ impl Version {
     /// Makes the second clear-away due now, for the tests.
     #[cfg(test)]
     pub(crate) fn clean_again_now(&mut self) {
-        self.clean_again = self.clean_again.map(|_| Instant::now());
+        self.clean_again = Some(Instant::now());
     }
 
     /// The core's updater.
@@ -296,9 +296,13 @@ impl Version {
     /// and how soon to look again: [`TICK_BUSY`] while a live download runs, its numbers changing; none otherwise. A
     /// look under way is no reason to look sooner: one that never answers must not keep the window awake, and its answer
     /// is taken in at the window's idle look a moment later. The second clear-away of a live start is made on the first
-    /// tick after it is due: it asks for no frame of its own.
+    /// tick after it is due, and while a look, a download or a swap runs it waits for a later tick: it asks for no
+    /// frame of its own.
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
-        if self.clean_again.is_some_and(|at| Instant::now() >= at) {
+        // Not while a look, a download or a swap is under way: the clean-up removes every download left beside the
+        // program, this one's own too. It is made on a later tick, once nothing runs.
+        let busy = self.updater.waiting() || self.updater.swapping();
+        if !busy && self.clean_again.is_some_and(|at| Instant::now() >= at) {
             self.clean_again = None;
             clean_up();
         }

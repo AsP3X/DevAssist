@@ -195,7 +195,31 @@ pub struct Updater {
     /// Set by the install thread while it moves files into place (or puts
     /// them back): a program must not end then (`swapping`).
     swapping: Arc<AtomicBool>,
+    /// What does the install on the worker: `install_for_marking`, or a
+    /// test's stand-in (`install_through`).
+    install: Install,
     worker: Worker<Msg>,
+}
+
+/// What an install runs on the worker: the release, this program, the
+/// token, the flag to set while files are moved, and where progress goes.
+pub type Install = fn(
+    &Release,
+    Program,
+    Option<&str>,
+    &AtomicBool,
+    &mut dyn FnMut(u64, u64),
+) -> Result<(), String>;
+
+/// The real install: `update::install_for_marking`.
+fn install_for_real(
+    release: &Release,
+    program: Program,
+    token: Option<&str>,
+    swapping: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    super::install_for_marking(release, program, token, swapping, on_progress)
 }
 
 impl Updater {
@@ -208,8 +232,17 @@ impl Updater {
             token,
             held: false,
             swapping: Arc::new(AtomicBool::new(false)),
+            install: install_for_real,
             worker: Worker::default(),
         }
+    }
+
+    /// Installs through `install` in place of the real download and swap.
+    /// For tests only: it lets a test see that the updater hands the
+    /// install its own flag, without any network.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn install_through(&mut self, install: Install) {
+        self.install = install;
     }
 
     /// True while an install moves files into place, or puts them back
@@ -288,14 +321,14 @@ impl Updater {
             total,
         };
         let (token, program) = (self.token, self.program);
-        let swapping = Arc::clone(&self.swapping);
+        let (swapping, install) = (Arc::clone(&self.swapping), self.install);
         self.worker.spawn(move |tx| {
-            let result = super::install_for_marking(
+            let result = install(
                 &release,
                 program,
                 token().as_deref(),
                 &swapping,
-                |done, total| {
+                &mut |done, total| {
                     let _ = tx.send(Msg::Progress(done, total));
                 },
             );

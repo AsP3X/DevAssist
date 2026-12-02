@@ -29,8 +29,8 @@ use crate::swap::{Swap, Way};
 use crate::theme::{self, ARRIVE_SLIDE, Mode, NOTICE_TIME, RESIZE_SETTLE, Surface};
 use crate::widgets;
 
-/// The window's title, and the app's name to the system.
-const TITLE: &str = "DevAssist";
+/// The window's first title, and the app's name to the system: the shell's [`shell::APP_TITLE`].
+const TITLE: &str = shell::APP_TITLE;
 /// The app's id to the system (Wayland and the like).
 const APP_ID: &str = "dev.devassist.desktop";
 

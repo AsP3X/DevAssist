@@ -2546,3 +2546,57 @@ fn restart_is_off_with_work_without_a_job_and_with_a_hidden_run() {
         assert!(!window.session.repos().unwrap().should_quit && !closed(&window), "{what}");
     }
 }
+
+// The second fix round of Task 6 (its re-review: R1, R3).
+
+#[test]
+fn the_second_clean_up_waits_while_a_download_runs_and_comes_once_after_it() {
+    let downloading = UpdateState::Installing { release: demo::release(), done: 1, total: 2 };
+    let mut version = Version::held(downloading).live_with(version::tests::refused());
+    let before = version::tests::cleaned();
+    // Due while the download runs: nothing is cleared, it stays due, and no frame is asked for.
+    version.clean_again_now();
+    for _ in 0..3 {
+        assert_eq!(version.tick(), (false, Some(crate::theme::TICK_BUSY)), "a download asks for its usual frames only");
+    }
+    assert_eq!(version::tests::cleaned(), before, "a download's file was cleared away while it ran");
+    assert!(version.clean_again().is_some(), "the second clean-up was dropped");
+    // The download ended: the next tick clears away, once.
+    version.updater_mut().state = UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    assert_eq!(version.tick(), (false, None));
+    assert_eq!(version::tests::cleaned(), before + 1, "not cleared once the download ended");
+    assert!(version.clean_again().is_none());
+    version.tick();
+    assert_eq!(version::tests::cleaned(), before + 1, "cleared twice");
+    // The same while a look runs.
+    let mut version = Version::held(UpdateState::Checking).live_with(version::tests::refused());
+    version.clean_again_now();
+    version.tick();
+    assert_eq!(version::tests::cleaned(), before + 1, "cleared while a look ran");
+}
+
+#[test]
+fn a_click_on_the_news_over_the_forks_opens_devassist_and_the_rest_of_the_bar_shows_the_fetch() {
+    let mut repos = demo::repos();
+    demo::show(&mut repos, demo::FORKS_FETCHING).unwrap();
+    // The fetch's dialog put away: the forks' status bar shows how it goes and is a button.
+    repos.hide_job();
+    let mut window = Running::new(false, true, Session::demo(repos));
+    window.pages.panels.hold_version(UpdateState::Available(demo::release()));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(window.session.repos().is_some_and(|repos| repos.forks.is_some() && repos.job.is_some()), "the forks and their fetch are not there");
+    assert!(dialogs::which(window.session.repos().unwrap()).is_none(), "the fetch's dialog is open");
+    let (at, _) = window.ink("Version 0.7.0 is out").expect("no news over the forks");
+    window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "the news was not pressed");
+    assert!(dialogs::which(window.session.repos().unwrap()).is_none(), "the fetch's dialog came too");
+    // The rest of the bar still shows the fetch.
+    press(&mut window, Key::Escape, None);
+    window.frame(0.6, Vec::new());
+    window.click(pos2(window.layout().status.left() + 40.0, window.layout().status.center().y), 0.6);
+    window.frame(0.01, Vec::new());
+    assert!(dialogs::which(window.session.repos().unwrap()).is_some(), "the bar no longer shows the fetch");
+}

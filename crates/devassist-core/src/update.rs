@@ -27,7 +27,7 @@ use crate::sys::paths::same_path;
 
 #[cfg(any(test, feature = "testing"))]
 pub use state::Msg;
-pub use state::{Action, Button, Mark, UpdateState, Updater, Words, megabytes};
+pub use state::{Action, Button, Install, Mark, UpdateState, Updater, Words, megabytes};
 
 /// The repository whose releases are the updates.
 pub const REPOSITORY: &str = "AsP3X/DevAssist";
@@ -495,6 +495,10 @@ fn install_plan_with(
             drop(out);
             done_before += got;
         }
+        // From the last byte downloaded until the last file is moved, the program must not end. That covers
+        // the checksums too: a program closed during them would otherwise not wait for the swap after them.
+        swapping.store(true, Ordering::SeqCst);
+        let _mark = SwapMark(swapping);
         for (fresh, expected) in fresh.iter().zip(&expected) {
             if !sha256_file(fresh)?.eq_ignore_ascii_case(expected) {
                 return Err(
@@ -507,8 +511,6 @@ fn install_plan_with(
             .zip(&plan.files)
             .map(|(fresh, file)| (fresh.as_path(), file.target.as_path()))
             .collect();
-        swapping.store(true, Ordering::SeqCst);
-        let _mark = SwapMark(swapping);
         swap_all(&pairs, &mut *rename)
     };
     let result = fetch_and_check();
@@ -1309,6 +1311,60 @@ mod tests {
     }
 
     #[test]
+    fn an_install_started_by_the_updater_marks_the_updaters_own_flag() {
+        use std::sync::atomic::AtomicUsize;
+        // 0: the fake has not started; 1: it has set the flag and waits; 2: the test lets it finish.
+        static STEP: AtomicUsize = AtomicUsize::new(0);
+        fn fake(
+            _: &Release,
+            _: Program,
+            _: Option<&str>,
+            swapping: &AtomicBool,
+            _: &mut dyn FnMut(u64, u64),
+        ) -> Result<(), String> {
+            swapping.store(true, Ordering::SeqCst);
+            STEP.store(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while STEP.load(Ordering::SeqCst) != 2 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            swapping.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        assert!(reaches_nothing(|| {
+            STEP.store(0, Ordering::SeqCst);
+            let mut updater = Updater::new(Program::Window, || None);
+            updater.install_through(fake);
+            updater.state = UpdateState::Available(made_up(&[TERMINAL_FILE, WINDOW_FILE]));
+            assert!(!updater.swapping());
+            updater.install();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while STEP.load(Ordering::SeqCst) != 1 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the install never started"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            // The flag the install set is the updater's own.
+            assert!(
+                updater.swapping(),
+                "the install was not handed the updater's flag"
+            );
+            STEP.store(2, Ordering::SeqCst);
+            while !matches!(updater.state, UpdateState::Installed(_)) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the install never ended"
+                );
+                updater.drain();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!updater.swapping());
+        }));
+    }
+
+    #[test]
     fn the_whole_swap_is_marked_and_the_mark_clears_however_it_ends() {
         let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
         let terminal = Program::Terminal.file_name();
@@ -1351,6 +1407,32 @@ mod tests {
                     );
                 }
             }
+        }));
+        // The mark starts once the last byte is down, before the checksums: a file that fails its checksum ends the
+        // install with nothing moved, and the mark is clear again.
+        assert!(reaches_nothing(|| {
+            let folder = both_programs();
+            let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+            let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
+            fake.wrong = Some(TERMINAL_FILE);
+            let swapping = AtomicBool::new(false);
+            let mut moved = 0;
+            let mut rename = |from: &Path, to: &Path| {
+                moved += 1;
+                fs::rename(from, to)
+            };
+            let result = install_plan_with(&plan, &mut fake, (&swapping, &mut rename), |_, _| {
+                assert!(
+                    !swapping.load(Ordering::SeqCst),
+                    "marked during the download"
+                );
+            });
+            assert!(result.is_err());
+            assert_eq!(moved, 0, "a file was moved after a failed checksum");
+            assert!(
+                !swapping.load(Ordering::SeqCst),
+                "the mark stays after a failed checksum"
+            );
         }));
         // An updater that installs nothing marks nothing.
         assert!(!Updater::new(Program::Window, || None).swapping());
