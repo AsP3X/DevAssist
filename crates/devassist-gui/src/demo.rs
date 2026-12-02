@@ -583,9 +583,11 @@ pub const VERSION_INSTALLED: &str = "version-installed";
 pub const VERSION_FAILED: &str = "version-failed";
 /// The name `--show` opens Go to a tool by, over the demo: every place listed, the page the window is on highlighted.
 pub const PALETTE: &str = "palette";
+/// The name `--show` opens Help by, over the demo: the keys, those of the page the window is on first.
+pub const HELP: &str = "help";
 /// The window's own overlays `--show` can open in a demo, by name: they need nothing of the demo's repositories (the
 /// window opens them, `panels::Panels::for_launch`), unlike [`SHOWS`].
-pub const PANEL_SHOWS: [&str; 10] = [
+pub const PANEL_SHOWS: [&str; 11] = [
     SETTINGS,
     SETTINGS_BROKEN,
     SETTINGS_GITHUB,
@@ -596,6 +598,7 @@ pub const PANEL_SHOWS: [&str; 10] = [
     VERSION_INSTALLED,
     VERSION_FAILED,
     PALETTE,
+    HELP,
 ];
 /// The made-up newer version of the demo's version card.
 pub const NEWER_VERSION: &str = "0.7.0";
@@ -864,7 +867,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, palette, not nothing"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, palette, help, not nothing"
         );
     }
 

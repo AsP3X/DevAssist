@@ -161,6 +161,19 @@ fn next_second(job: &Job) -> Duration {
     LAST_CLOCK_STEP.saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
 }
 
+/// The keys [`pick_keys`] reads, with their words in Help (`crate::keys`). `l` is the shell's (`shell::KEYS`), listed
+/// under "Everywhere".
+pub(crate) const KEYS: [(&str, &str); 1] = [("Up Down", "pick the task above or below")];
+
+/// How many tasks down (up, when negative) this frame's Up and Down move the pick, also while held; taken from the
+/// input.
+pub(crate) fn pick_keys(ui: &Ui) -> isize {
+    let (down, up) = ui.input_mut(|input| {
+        (input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown), input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp))
+    });
+    isize::try_from(down).unwrap_or(isize::MAX).saturating_sub(isize::try_from(up).unwrap_or(isize::MAX))
+}
+
 /// Draws the screen in `layout` from `plan` (from [`plan`] this frame) for `session` in `mode`, on `sheet`, the panel's
 /// frosted sheet, and gives back what its keys and presses asked, in order: the output's view (when it changed), a
 /// task picked (a click, Up or Down), the output scrolled (the wheel), the run shown ("Show progress", `l`, a click on
@@ -193,12 +206,8 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
         show_run = widgets::plain(ui, button, SHOW_PROGRESS, palette, Id::unique("last-show-progress")) && presses;
     }
 
-    // Up and Down pick the task above or below, also while held.
     if keys {
-        let (down, up) = ui.input_mut(|input| {
-            (input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown), input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp))
-        });
-        let delta = isize::try_from(down).unwrap_or(isize::MAX).saturating_sub(isize::try_from(up).unwrap_or(isize::MAX));
+        let delta = pick_keys(ui);
         if delta != 0 {
             asked.push(Command::PickBy(delta));
         }

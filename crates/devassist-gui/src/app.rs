@@ -311,7 +311,7 @@ impl eframe::App for App {
         // it. The menu stands under the row's button the screen placed in the last frame.
         let dialog = dialogs::before(&ctx, self.session.repos(), self.pages.menu_anchor(), &mut self.dialogs);
         // The window's own overlay (Settings), opened now by `,`; never beside a dialog of the core's.
-        let panel = panels::before(&ctx, &self.session, &mut self.pages.panels);
+        let panel = panels::before(&ctx, &self.session, &mut self.pages.panels, self.pages.page);
         let mut wants = planned.wants();
         for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
             wants.add(want);
@@ -499,7 +499,8 @@ impl Pages {
         let foot = match pressed.foot {
             Some(shell::Foot::Settings) => Some(self.panels.settings()),
             Some(shell::Foot::Palette) => Some(Panel::Palette),
-            Some(shell::Foot::Help) | None => None,
+            Some(shell::Foot::Help) => Some(Panel::Help),
+            None => None,
         };
         if let Some(panel) = foot {
             apply(vec![shell::Command::Open(panel)], session, &mut self.page, &mut self.panels);
@@ -1004,7 +1005,7 @@ pub(crate) mod tests {
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
                 let dialog = dialogs::before(&ctx, session.repos(), pages.menu_anchor(), dialogs);
-                let panel = panels::before(&ctx, session, &mut pages.panels);
+                let panel = panels::before(&ctx, session, &mut pages.panels, pages.page);
                 let mut wants = planned.wants();
                 for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
                     wants.add(want);

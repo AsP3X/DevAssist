@@ -531,7 +531,7 @@ pub fn apply_all(commands: Vec<Command>, repos: &mut Repos) {
 
 /// What a key on the screen asks, as the terminal app reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Press {
+pub(crate) enum Press {
     /// Move the highlight this many rows.
     Move(isize),
     /// Open the highlighted fork's folder (Enter, `o`).
@@ -565,11 +565,28 @@ impl Press {
     }
 }
 
+/// The keys [`presses`] reads, with their words in Help (`crate::keys`): the terminal's hint on the forks where the key
+/// does the same. `l` is the shell's (`shell::KEYS`), listed under "Everywhere".
+pub(crate) const KEYS: [(&str, &str); 12] = [
+    ("Up Down j k", "move"),
+    ("PgUp PgDn", "move a page"),
+    ("Home End", "go to the first or the last"),
+    ("Enter o", "open the folder"),
+    ("g", "open the fork on GitHub"),
+    ("u", "update the forks shown"),
+    ("r F5", "read the forks again"),
+    ("s", "sort the next way"),
+    ("c", "only the forks with changes, or all"),
+    ("/", "filter the forks"),
+    ("Esc", "clear the filter, or go back"),
+    ("Backspace", "go back"),
+];
+
 /// What the keys among `events` ask, in order. Letters are read from the typed text, so they follow the keyboard's
 /// layout; nothing typed or pressed with Ctrl, Alt or Cmd held is a key here. A held key moves the highlight again
 /// and again, but acts once. Once `/` has asked for the filter, the rest of the frame's text is typed into it and its
 /// other keys are the field's.
-fn presses(events: &[Event]) -> Vec<Press> {
+pub(crate) fn presses(events: &[Event]) -> Vec<Press> {
     let mut presses = Vec::new();
     // The modifiers held with the last key, and whether it was a repeat: the text a key types comes after it.
     let (mut held, mut repeated) = (Modifiers::NONE, false);

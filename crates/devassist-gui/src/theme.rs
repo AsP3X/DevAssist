@@ -825,6 +825,27 @@ pub const KEY_CAP_PAD: f32 = 5.0;
 /// A key cap's corner radius (`kbd`'s `cornerRadius: 10`).
 pub const KEY_CAP_RADIUS: f32 = 10.0;
 
+/// The width of Help's pane (the plan's 640: the design does not draw Help).
+pub const HELP_WIDTH: f32 = 640.0;
+/// The height of Help's title row ("Keys", in a dialog title's face).
+pub const HELP_TITLE_ROW: f32 = 24.0;
+/// The width of Help's column of keys: room for the widest key, four caps (Ctrl, Alt, Shift and an F-key).
+pub const HELP_KEYS: f32 = 176.0;
+/// The gap between Help's column of keys and the words.
+pub const HELP_GAP: f32 = 16.0;
+/// The height of a section's title row in Help.
+pub const HELP_HEADING: f32 = 32.0;
+/// The room between the last row of a section of Help and the next section's title.
+pub const HELP_SECTION_GAP: f32 = 12.0;
+/// The least height of a row of Help: a key cap (20) and 4 above and below it; Up and Down scroll the list by it.
+pub const HELP_ROW: f32 = 28.0;
+/// The room above and below a row's words in Help, when they take more than one line.
+pub const HELP_ROW_PAD: f32 = 4.0;
+/// The gap between the caps of one key in Help ("Ctrl" and "A").
+pub const HELP_CAP_GAP: f32 = 4.0;
+/// The gap between two keys of one row in Help ("Up" and "Down": Home's field's gap between its caps, 8).
+pub const HELP_KEY_GAP: f32 = 8.0;
+
 /// A setting's row in Settings' detail (the drawing's `line`): the room above and below its words and its control.
 pub const SETTING_ROW_PAD: f32 = 12.0;
 /// The gap between a setting's words and its control.

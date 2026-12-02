@@ -1,6 +1,6 @@
 //! Go to a tool ([`super::Panel::Palette`]): a glass pane at the top centre of the window, under the top row, with a
 //! field ("Go to a tool") and under it the places the window can go to ([`spots`]): the four pages, the four
-//! categories of Settings and "Version". Each row shows the place's icon, its name and a few words on it in the quiet
+//! categories of Settings, "Help" and "Version". Each row shows the place's icon, its name and a few words on it in the quiet
 //! colour; the highlighted row is filled. What is typed narrows the list by the core's rule (`places::matches`: names
 //! first, then the words), and the highlight goes to the first match; "No place by that name." when nothing matches.
 //!
@@ -38,16 +38,19 @@ pub enum Goes {
     Page(Page),
     /// Settings, on a category.
     Settings(Category),
+    /// Help: the window's keys.
+    Help,
 }
 
 impl Goes {
     /// What the window does when a person goes there: a page closes the palette and shows that page; a category of
-    /// Settings opens Settings there, in the palette's place.
+    /// Settings opens Settings there, and Help opens Help, in the palette's place.
     #[must_use]
     pub(crate) fn commands(self) -> Vec<Command> {
         match self {
             Goes::Page(page) => vec![Command::ClosePanel, Command::Go(page)],
             Goes::Settings(category) => vec![Command::Open(Panel::Settings(category))],
+            Goes::Help => vec![Command::Open(Panel::Help)],
         }
     }
 }
@@ -89,10 +92,11 @@ const VERSION: Spot = Spot {
     goes: Goes::Settings(Category::DevAssist),
 };
 
-/// The places the palette lists, in its order: the four pages, the four categories of Settings, then "Version".
-///
-/// Help is not among them yet: it opens nothing until Task 8 of the plan builds it, and a row that does nothing is
-/// worse than none. Task 8 adds it here, before "Version" (`Panel::Help`), and the test that pins this list.
+/// "Help": the window's keys, with the sidebar's icon for it.
+const HELP: Spot = Spot { name: "Help", about: "The window's keys, page by page", icon: Icon::CircleHelp, goes: Goes::Help };
+
+/// The places the palette lists, in its order: the four pages, the four categories of Settings, "Help", then
+/// "Version".
 #[must_use]
 pub fn spots() -> Vec<Spot> {
     let pages =
@@ -103,7 +107,7 @@ pub fn spots() -> Vec<Spot> {
         icon: category.icon(),
         goes: Goes::Settings(category),
     });
-    pages.chain(categories).chain([VERSION]).collect()
+    pages.chain(categories).chain([HELP, VERSION]).collect()
 }
 
 /// The places `filter` lets through, by their index in [`spots`], in the order the core's rule gives (names that hold
@@ -135,10 +139,18 @@ pub fn step(at: usize, by: isize, count: usize) -> usize {
 }
 
 /// The key cap names of `combo` as Home's field shows them: its name (`KeyCombo::label`) split at each `-`, each part
-/// with a capital ("ctrl-p" gives "Ctrl" and "P", "alt-shift-f2" gives "Alt", "Shift" and "F2").
+/// with a capital ("ctrl-p" gives "Ctrl" and "P", "alt-shift-f2" gives "Alt", "Shift" and "F2"). Help draws every key
+/// by the same rule ([`caps_of`]).
 #[must_use]
 pub fn key_caps(combo: &KeyCombo) -> Vec<String> {
-    combo.label().split('-').filter(|part| !part.is_empty()).map(widgets::capitalised).collect()
+    caps_of(&combo.label())
+}
+
+/// The key cap names of the key named `name` as the settings file names keys: `name` split at each `-`, each part
+/// with a capital ("shift-u" gives "Shift" and "U", "`PgUp`" stays "`PgUp`").
+#[must_use]
+pub fn caps_of(name: &str) -> Vec<String> {
+    name.split('-').filter(|part| !part.is_empty()).map(widgets::capitalised).collect()
 }
 
 /// Whether a press of `key` with `modifiers` held is `combo`: the same letter, digit or F-key, with exactly the Ctrl,

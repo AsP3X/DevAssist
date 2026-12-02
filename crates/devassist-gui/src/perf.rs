@@ -734,6 +734,49 @@ fn perf_settings_appearance() {
 
 #[test]
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_help() {
+    use crate::panels::Panel;
+    head("Help: at rest, its Close hovered, and its list scrolled (never a bake)");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = Running::new(true, true, Session::demo(demo::many(count)));
+        window.pages.panels.ask(Panel::Help);
+        for _ in 0..WARM {
+            window.frame(STEP, Vec::new());
+        }
+        window.measure = true;
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("Help at rest", count), took);
+        }
+        // The pointer on "Close", then on the list beside it, in turn every few frames.
+        let mut places = None;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size)), ..Default::default() };
+        crate::widgets::tests::context()
+            .run_ui(input, |ui| {
+                let room = Rect::from_min_size(Pos2::ZERO, window.size);
+                places = Some(crate::panels::help::places(ui.painter(), room, window.pages.page, &devassist_core::keys::KeyCombo::default()));
+            })
+            .drop_without_applying_deltas();
+        let Some(places) = places else { return };
+        let close = Pos2::new(places.buttons.right() - 30.0, places.buttons.center().y);
+        let pointed = [close, places.list.center()];
+        for index in 0..FRAMES {
+            let took = frame(&mut window, vec![Event::PointerMoved(pointed[(index / 4) % pointed.len()])]);
+            rows.add_apart(&named("Help, its Close hovered and not", count), took);
+        }
+        window.frame(STEP, vec![Event::PointerGone]);
+        // Down and Up in turn: the list moves a row a frame.
+        for round in 0..FRAMES / 4 {
+            let moved = if round % 2 == 0 { Key::ArrowDown } else { Key::ArrowUp };
+            tap(&mut window, &mut rows, &named("Help's list scrolled by a key", count), moved);
+        }
+        rows.print();
+    }
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
 fn perf_palette() {
     use crate::panels::Panel;
     head("Go to a tool: at rest, a row hovered, and typing in its field (never a bake)");

@@ -293,10 +293,14 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     asked
 }
 
+/// The keys [`scroll_keys`] reads, with their words in Help (`crate::keys`). `l` is the shell's (`shell::KEYS`), listed
+/// under "Everywhere".
+pub(crate) const KEYS: [(&str, &str); 3] = [("Up Down", "scroll"), ("PgUp PgDn", "scroll a page"), ("Home End", "go to the top or the end")];
+
 /// The scroll `scroll` after this frame's keys, also their repeats while held, in a list `total` points tall shown in
 /// `room` points: Up and Down a row ([`QUEUE_KEY_STEP`]), Page Up and Page Down the room less a row, Home to the top
 /// and End to the end. Only a key pressed without Ctrl, Alt or Cmd counts.
-fn scroll_keys(ui: &Ui, scroll: f32, room: f32, total: f32) -> f32 {
+pub(crate) fn scroll_keys(ui: &Ui, scroll: f32, room: f32, total: f32) -> f32 {
     let page = (room - QUEUE_KEY_STEP).max(QUEUE_KEY_STEP);
     ui.input_mut(|input| {
         let mut scroll = scroll;

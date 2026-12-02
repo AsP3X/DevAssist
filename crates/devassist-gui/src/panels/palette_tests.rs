@@ -67,15 +67,17 @@ fn window_with_key(key: &str) -> Running {
 }
 
 #[test]
-fn the_palette_lists_the_pages_the_categories_and_version_and_help_waits_for_task_8() {
+fn the_palette_lists_the_pages_the_categories_help_and_version() {
     let spots = palette::spots();
     let names: Vec<&str> = spots.iter().map(|spot| spot.name).collect();
-    // Help joins before "Version" once Task 8 builds it; until then no row opens nothing.
-    assert_eq!(names, ["Home", "Repositories", "Queue", "Last update", "Appearance", "GitHub", "Updating", "DevAssist", "Version"]);
+    assert_eq!(names, ["Home", "Repositories", "Queue", "Last update", "Appearance", "GitHub", "Updating", "DevAssist", "Help", "Version"]);
     let goes: Vec<Goes> = spots.iter().map(|spot| spot.goes).collect();
     let mut expected: Vec<Goes> = Page::ALL.into_iter().map(Goes::Page).collect();
     expected.extend(Category::ALL.into_iter().map(Goes::Settings));
+    expected.push(Goes::Help);
     expected.push(Goes::Settings(Category::DevAssist));
+    // Help has the sidebar's icon for it.
+    assert_eq!(spots[8].icon, crate::assets::Icon::CircleHelp);
     assert_eq!(goes, expected, "a place leads somewhere else");
     // The icons are the sidebar's and the column's.
     for spot in &spots[..4] {
@@ -99,6 +101,7 @@ fn every_place_leads_where_it_says() {
         match spot.goes {
             Goes::Page(page) => assert_eq!(commands, [Command::ClosePanel, Command::Go(page)], "{}", spot.name),
             Goes::Settings(category) => assert_eq!(commands, [Command::Open(Panel::Settings(category))], "{}", spot.name),
+            Goes::Help => assert_eq!(commands, [Command::Open(Panel::Help)], "{}", spot.name),
         }
     }
     // "Version" is DevAssist in Settings, where the version card is.
@@ -391,9 +394,15 @@ fn a_click_on_a_row_goes_and_one_on_the_scrim_closes() {
     window.click(places.rows[3].center(), 0.6);
     window.frame(0.01, Vec::new());
     assert_eq!((window.pages.panels.open(), window.pages.page), (None, Page::LastUpdate));
-    // A click on "Version" opens Settings on DevAssist.
+    // A click on "Help" opens Help, and one on "Version" Settings on DevAssist.
     ctrl_p(&mut window);
     window.click(places.rows[8].center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.open(), Some(Panel::Help));
+    window.pages.panels.close();
+    window.frame(0.6, Vec::new());
+    ctrl_p(&mut window);
+    window.click(places.rows[9].center(), 0.6);
     window.frame(0.01, Vec::new());
     assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)));
 }

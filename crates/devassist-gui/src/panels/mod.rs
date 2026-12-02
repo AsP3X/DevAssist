@@ -25,8 +25,9 @@
 //!
 //! Go to a tool ([`Panel::Palette`], [`palette`]) opens with the palette key (`palette_key` in the settings; the
 //! default, Ctrl-P, while the settings file has a mistake), from the sidebar's row and from Home's field; the same key
-//! closes it. Opened over Settings, it takes Settings' place. Help ([`Panel::Help`]) is known here but not built yet:
-//! asking for it does nothing (Task 8 of the plan builds it).
+//! closes it. Opened over Settings, it takes Settings' place. Help ([`Panel::Help`], [`help`]) opens with `?` on every
+//! page (not while a text field has the keyboard), from the sidebar's row and from Go to a tool; `?`, Esc, Enter and
+//! its "Close" close it.
 //!
 //! [`Panels`] also keeps the window's updater ([`version::Version`]), not the session: "Read it again" makes a new
 //! session, and a download under way must not be lost with the old one.
@@ -34,6 +35,7 @@
 pub mod appearance;
 pub mod devassist;
 pub mod github;
+pub mod help;
 pub mod palette;
 mod rows;
 mod settings;
@@ -51,6 +53,10 @@ use crate::overlay;
 use crate::session::{Reload, Session};
 use crate::shell::{Command, Page};
 use crate::theme;
+
+/// The keys the window hears on every page before the page does ([`hear`]), with their words in Help (`crate::keys`).
+/// The palette key is the settings' own, listed apart (`crate::keys::PALETTE_WORDS`).
+pub(crate) const KEYS: [(&str, &str); 2] = [("?", "show these keys, or close them"), (",", "settings: appearance, GitHub, updating, DevAssist")];
 
 /// A category of Settings, in the order its column lists them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -116,7 +122,7 @@ pub enum Panel {
     Settings(Category),
     /// Go to a tool: a list of pages and settings that narrows as you type ([`palette`]).
     Palette,
-    /// The window's keys (Task 8 builds it).
+    /// The window's keys ([`help`]).
     Help,
 }
 
@@ -148,6 +154,8 @@ pub struct Panels {
     version: version::Version,
     /// Go to a tool: what was typed and the highlighted row.
     palette: palette::State,
+    /// How far Help's list is scrolled down, in points: back at the top each time Help opens.
+    help: f32,
 }
 
 impl Panels {
@@ -160,14 +168,17 @@ impl Panels {
     /// The panels a window started with `launch` begins with: Settings open in a demo shown with `--show settings` or
     /// `--show settings-broken` (on Appearance), `--show settings-github` (on GitHub), `--show settings-updating` (on
     /// Updating), `--show settings-devassist` or one of the `--show version-…` (on `DevAssist`, its updater held in what
-    /// the show says: `demo::version_shown`); Go to a tool open with `--show palette`; reading and opening the file `--config` names (else the usual one), nothing
-    /// in a demo. The updater is held until [`Panels::start_update`].
+    /// the show says: `demo::version_shown`); Go to a tool open with `--show palette`; Help open with `--show help`;
+    /// reading and opening the file `--config` names (else the usual one), nothing in a demo. The updater is held until
+    /// [`Panels::start_update`].
     #[must_use]
     pub fn for_launch(launch: &crate::launch::Launch) -> Panels {
         let mut panels = Panels { overrides: launch.overrides(), ..Panels::new(Reload::of(launch)) };
         let shown = launch.show.as_deref().filter(|name| launch.demo && crate::demo::PANEL_SHOWS.contains(name));
         if shown == Some(crate::demo::PALETTE) {
             panels.ask(Panel::Palette);
+        } else if shown == Some(crate::demo::HELP) {
+            panels.ask(Panel::Help);
         } else if let Some(name) = shown {
             let held = crate::demo::version_shown(name);
             let category = match name {
@@ -242,7 +253,7 @@ impl Panels {
     }
 
     /// Asks for `panel`, in the place of the one open. Go to a tool opens empty, its highlight on the page the window is
-    /// on. Help is not built yet (Task 8): asking for it does nothing.
+    /// on; Help opens at the top of its list.
     pub fn ask(&mut self, panel: Panel) {
         match panel {
             Panel::Settings(category) => {
@@ -259,8 +270,26 @@ impl Panels {
                 }
                 self.open = Some(panel);
             }
-            Panel::Help => {}
+            Panel::Help => {
+                if self.open != Some(Panel::Help) {
+                    self.help = 0.0;
+                    self.said = None;
+                }
+                self.open = Some(panel);
+            }
         }
+    }
+
+    /// How far Help's list is scrolled down, for the tests.
+    #[cfg(test)]
+    pub(crate) fn help_scroll(&self) -> f32 {
+        self.help
+    }
+
+    /// Scrolls Help's list to its end (kept to the end when it is drawn): for the pictures of its last rows.
+    #[cfg(test)]
+    pub(crate) fn scroll_help_to_the_end(&mut self) {
+        self.help = f32::MAX;
     }
 
     /// Go to a tool with `text` typed, as typing leaves it (its highlight on the first match): for the pictures.
@@ -377,9 +406,10 @@ fn palette_key(ctx: &Context, combo: &devassist_core::keys::KeyCombo, panels: &P
     palette::take_key(ctx, combo)
 }
 
-/// Whether this frame's input asks for Settings: a fresh `,` (not a held key's repeat, without Ctrl, Alt or Cmd), while
-/// no text field has the keyboard. The `,` is taken from the input, so nothing else hears it.
-fn settings_key(ctx: &Context) -> bool {
+/// Whether this frame's input types `key` fresh (not a held key's repeat, without Ctrl, Alt or Cmd: `,` for Settings,
+/// `?` for Help), while no text field has the keyboard. The character is taken from the input, so nothing else hears
+/// it. Letters and signs are read from the typed text, so they follow the keyboard's layout.
+pub(super) fn typed_key(ctx: &Context, key: char) -> bool {
     if ctx.text_edit_focused() {
         return false;
     }
@@ -389,9 +419,9 @@ fn settings_key(ctx: &Context) -> bool {
         for event in &mut input.events {
             match event {
                 Event::Key { modifiers, repeat, .. } => (held, repeated) = (*modifiers, *repeat),
-                Event::Text(text) if !(repeated || held.ctrl || held.alt || held.command || held.mac_cmd) && text.contains(',') => {
+                Event::Text(text) if !(repeated || held.ctrl || held.alt || held.command || held.mac_cmd) && text.contains(key) => {
                     asked = true;
-                    text.retain(|typed| typed != ',');
+                    text.retain(|typed| typed != key);
                 }
                 _ => {}
             }
@@ -412,6 +442,8 @@ enum Of {
     Settings(Box<settings::Plan>),
     /// Go to a tool.
     Palette(palette::Places),
+    /// Help (boxed: its lines are many).
+    Help(Box<help::Places>),
 }
 
 impl Plan {
@@ -421,6 +453,7 @@ impl Plan {
         let pane = match &self.0 {
             Of::Settings(plan) => plan.places.pane,
             Of::Palette(places) => places.pane,
+            Of::Help(places) => places.pane,
         };
         vec![overlay::want_dialog(pane)]
     }
@@ -430,41 +463,52 @@ impl Plan {
     pub fn places(&self) -> Option<&Places> {
         match &self.0 {
             Of::Settings(plan) => Some(&plan.places),
-            Of::Palette(_) => None,
+            Of::Palette(_) | Of::Help(_) => None,
         }
     }
 }
 
-/// Before the bake, after `dialogs::before` (which keeps what is left of the press that closed an overlay from the
-/// window): closes the panel when a dialog of the core's has the overlay; else opens or closes Go to a tool on the
-/// palette key (the settings' `palette_key`, the default while nothing is loaded), or opens Settings on a `,` while no
-/// overlay is open; brings the overlay in line with `panels` ([`sync`]); and gives the open panel's place, whose glass
-/// is then baked with the other panes ([`Plan::wants`]).
-pub fn before(ctx: &Context, session: &Session, panels: &mut Panels) -> Option<Plan> {
-    let combo = session.repos().map_or_else(devassist_core::keys::KeyCombo::default, |repos| *repos.palette_key());
+/// The palette key of `session`: the settings' `palette_key`, the default (Ctrl-P) while nothing is loaded.
+fn palette_combo(session: &Session) -> devassist_core::keys::KeyCombo {
+    session.repos().map_or_else(devassist_core::keys::KeyCombo::default, |repos| *repos.palette_key())
+}
+
+/// The window's own keys in this frame, before any page hears them, as they change `panels`: closes the panel when a
+/// dialog of the core's has the overlay; else opens or closes Go to a tool on the palette key ([`palette_combo`]), or,
+/// while no overlay is open, opens Settings on a `,` or Help on a `?`. What it heard is taken from the input.
+pub(crate) fn hear(ctx: &Context, session: &Session, panels: &mut Panels) {
     if session.repos().and_then(dialogs::which).is_some() {
         panels.close();
-    } else if palette_key(ctx, &combo, panels) {
+    } else if palette_key(ctx, &palette_combo(session), panels) {
         if panels.open == Some(Panel::Palette) {
             panels.close();
         } else {
             panels.ask(Panel::Palette);
         }
-    } else if !overlay::is_open(ctx) && settings_key(ctx) {
+    } else if !overlay::is_open(ctx) && typed_key(ctx, ',') {
         panels.ask(panels.settings());
+    } else if !overlay::is_open(ctx) && typed_key(ctx, '?') {
+        panels.ask(Panel::Help);
     }
-    sync(ctx, panels);
-    plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), session, panels)
 }
 
-/// Where the open panel stands in `window` for `session`, its words laid out with `painter`'s faces. `None` when no
-/// panel is open.
+/// Before the bake, after `dialogs::before` (which keeps what is left of the press that closed an overlay from the
+/// window): hears the window's own keys ([`hear`]); brings the overlay in line with `panels` ([`sync`]); and gives the
+/// open panel's place in the window on `page`, whose glass is then baked with the other panes ([`Plan::wants`]).
+pub fn before(ctx: &Context, session: &Session, panels: &mut Panels, page: Page) -> Option<Plan> {
+    hear(ctx, session, panels);
+    sync(ctx, panels);
+    plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), (session, page), panels)
+}
+
+/// Where the open panel stands in `window` for `session` on `page` (Help lists its keys first), its words laid out with
+/// `painter`'s faces. `None` when no panel is open.
 #[must_use]
-pub fn plan(painter: &egui::Painter, window: egui::Rect, session: &Session, panels: &Panels) -> Option<Plan> {
+pub fn plan(painter: &egui::Painter, window: egui::Rect, (session, page): (&Session, Page), panels: &Panels) -> Option<Plan> {
     match panels.open? {
         Panel::Settings(category) => Some(Plan(Of::Settings(Box::new(settings::plan(painter, window, session, category))))),
         Panel::Palette => Some(Plan(Of::Palette(palette::places(window)))),
-        Panel::Help => None,
+        Panel::Help => Some(Plan(Of::Help(Box::new(help::places(painter, window, page, &palette_combo(session)))))),
     }
 }
 
@@ -499,6 +543,7 @@ pub(crate) fn after(
             Vec::new()
         }
         (Some(Plan(Of::Palette(places))), Panel::Palette) => palette_after(ctx, &places, (drawn, shown), panels, page),
+        (Some(Plan(Of::Help(places))), Panel::Help) => help_after(ctx, &places, (drawn, shown), panels),
         _ => {
             // Opened after the bake: the shield alone keeps it open, with its focus, and paints nothing.
             overlay::show(ctx, |ui| overlay::shield(ui, window, shield_id()));
@@ -523,6 +568,26 @@ fn palette_after(ctx: &Context, places: &palette::Places, (drawn, shown): (&[Dra
             overlay::pane(ui, places.pane, Id::unique("panel-pane"));
             ui.set_clip_rect(places.pane);
             asked = palette::show(ui, places, colours, &mut panels.palette, page, scrim);
+        });
+    });
+    asked
+}
+
+/// Draws Help at `places` over everything, in the frame's look `shown`, with `drawn` for its glass. Gives what it asks of
+/// the window: to close it, or nothing.
+fn help_after(ctx: &Context, places: &help::Places, (drawn, shown): (&[Drawn], &Shown), panels: &mut Panels) -> Vec<Command> {
+    let window = ctx.content_rect();
+    let colours = theme::palette(shown.mode);
+    let mut asked = Vec::new();
+    overlay::show(ctx, |ui| {
+        let scrim = overlay::shield(ui, window, shield_id());
+        let anchor = overlay::dialog_origin(places.pane, overlay::opened_from(ui.ctx()));
+        let part = overlay::Part { id: part_id(), morph: overlay::Morph::Dialog, anchor, scrim: Some(colours.scrim), side: false };
+        overlay::part(ui, part, |ui| {
+            overlay::glass(ui, drawn);
+            overlay::pane(ui, places.pane, Id::unique("panel-pane"));
+            ui.set_clip_rect(places.pane);
+            asked = help::show(ui, places, colours, &mut panels.help, scrim);
         });
     });
     asked
@@ -728,6 +793,8 @@ fn shield_id() -> Id {
     Id::unique("panel-shield")
 }
 
+#[cfg(test)]
+mod help_tests;
 #[cfg(test)]
 mod palette_tests;
 #[cfg(test)]

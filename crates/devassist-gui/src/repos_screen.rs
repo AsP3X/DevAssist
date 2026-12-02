@@ -458,6 +458,32 @@ impl Command {
     }
 }
 
+/// The keys [`commands`] reads (and Up, Down, Page Up and Page Down while the filter has the keyboard), with their
+/// words in Help (`crate::keys`): the terminal help's where the key does the same. `l` is the shell's
+/// (`shell::KEYS`), listed under "Everywhere".
+pub(crate) const KEYS: [(&str, &str); 20] = [
+    ("Up Down j k", "move"),
+    ("PgUp PgDn", "move a page"),
+    ("Home End", "go to the first or the last"),
+    ("Left Right", "fold or unfold the group"),
+    ("Space", "select several"),
+    ("ctrl-a", "select all shown"),
+    ("Enter", "actions for the selection · on a group: fold it"),
+    ("m", "put the selection into a group · on a group: rename it"),
+    ("u", "update the selection"),
+    ("shift-u", "update every repository"),
+    ("w", "pull the selection automatically on a timer, or stop that"),
+    ("f", "the forks of the repository, once they are cloned"),
+    ("a", "add any GitHub repository, into a folder you choose"),
+    ("i", "import clones you already have, from any folder"),
+    ("d Delete", "delete the selection, or only take it off the list"),
+    ("r F5", "fetch and refresh"),
+    ("s", "sort by name or by attention"),
+    ("o", "open the selection in the file manager"),
+    ("/", "filter the installed list"),
+    ("Esc", "clear a selection, cancel, or clear a filter that hides every row"),
+];
+
 /// What the keys among `events` ask, in order, as the terminal app reads them. Letters are read from the typed
 /// text, so they follow the keyboard's layout; text typed with Ctrl, Alt or Cmd held (as the last key said) is no
 /// key here, as Ctrl-A is told from `a`. Once `/` has asked for the filter, the rest of the frame's text is typed

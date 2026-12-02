@@ -12,6 +12,7 @@ pub mod dialogs;
 pub mod forks_screen;
 pub mod frost;
 pub mod home_screen;
+pub mod keys;
 pub mod last_screen;
 pub mod launch;
 pub mod logger;

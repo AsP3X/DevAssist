@@ -34,6 +34,10 @@ use crate::theme::{
 };
 use crate::widgets::{self, draw_icon, font};
 
+/// Home's own keys in Help (`crate::keys`): none. It hears only the shell's `l` (`shell::KEYS`, through
+/// `shell::run_asked`), listed under "Everywhere".
+pub(crate) const KEYS: [(&str, &str); 0] = [];
+
 /// The glass of the "Go to a tool" field in the top row.
 const GO_FIELD: &str = "go-to-a-tool";
 

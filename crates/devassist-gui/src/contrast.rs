@@ -611,10 +611,10 @@ fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories
     // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses), and
     // Settings' two over the table.
     // Appearance's second shot (Task 4 of the settings plan) is the 87th; GitHub's two and Updating's two (Task 5) follow,
-    // then DevAssist's six (Task 6) and Go to a tool's three (Task 7).
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 100);
-    assert!(SHOTS[..100].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[100..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // then DevAssist's six (Task 6), Go to a tool's three (Task 7) and Help's two (Task 8).
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 102);
+    assert!(SHOTS[..102].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[102..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -758,6 +758,8 @@ enum Over {
     Version(&'static str),
     /// Go to a tool over the demo, with these words typed in its field (none: every place listed, the page highlighted).
     Palette(&'static str),
+    /// Help over the demo: at the top of its list, or scrolled to its end when `true`.
+    Help(bool),
 }
 
 /// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
@@ -834,6 +836,7 @@ impl Over {
                 | Over::SettingsOn(..)
                 | Over::Version(_)
                 | Over::Palette(_)
+                | Over::Help(_)
         )
     }
 
@@ -891,7 +894,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 115] = [
+const SHOTS: [Shot; 117] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1440,6 +1443,9 @@ const SHOTS: [Shot; 115] = [
     Shot { page: Page::Repositories, name: "palette", over: Over::Palette(""), set_up: |_| {} },
     Shot { page: Page::Repositories, name: "palette narrowed", over: Over::Palette("settings"), set_up: |_| {} },
     Shot { page: Page::Repositories, name: "palette nothing found", over: Over::Palette("zzz"), set_up: |_| {} },
+    // Help (Task 8 of the settings plan): the top of its list, and its end.
+    Shot { page: Page::Repositories, name: "help", over: Over::Help(false), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "help scrolled to the end", over: Over::Help(true), set_up: |_| {} },
     // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
@@ -2175,7 +2181,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             reason = planned.as_ref().zip(session.repos()).and_then(|(plan, repos)| dialogs::reason_box(plan, repos, &dialogs));
             field = planned.as_ref().and_then(dialogs::folder_field_box);
             menu = planned.as_ref().and_then(dialogs::menu_panes);
-            let panel = panels::before(&ctx, &session, &mut panels);
+            let panel = panels::before(&ctx, &session, &mut panels, shot.page);
             let wanted = if let Over::Folder(_) = shot.over {
                 if frame == 0 {
                     overlay::open(&ctx, Some(widgets::tests::folder_id()));
@@ -2295,6 +2301,12 @@ fn shot_session(shot: &Shot) -> (Session, Panels) {
         panels.ask(Panel::Palette);
         if !typed.is_empty() {
             panels.type_in_palette(typed);
+        }
+    }
+    if let Over::Help(scrolled) = shot.over {
+        panels.ask(Panel::Help);
+        if scrolled {
+            panels.scroll_help_to_the_end();
         }
     }
     (session, panels)
@@ -3076,7 +3088,8 @@ fn measured_text(
         | Over::Settings(_)
         | Over::SettingsOn(..)
         | Over::Version(_)
-        | Over::Palette(_) => on_overlay,
+        | Over::Palette(_)
+        | Over::Help(_) => on_overlay,
         Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
         Over::Forks(_) => forks_measured(shot, layout, at),
         // Home's "Go to a tool" field in the top row too.
@@ -3343,6 +3356,14 @@ fn the_devassist_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "Go to a tool's and Home's shots alone; the whole sweep measures them too"]
 fn the_palette_and_homes_field_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("Go to a tool", |shot| matches!(shot.over, Over::Palette(_)) || shot.page == Page::Home);
+}
+
+/// Not one of the two whole sweeps: Help's shots alone (the top of its list, and its end): its titles, the key caps on
+/// their fill and the words. For a task that changes Help: run by hand with `--ignored`.
+#[test]
+#[ignore = "Help's shots alone; the whole sweep measures them too"]
+fn the_help_holds_its_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("Help", |shot| matches!(shot.over, Over::Help(_)));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

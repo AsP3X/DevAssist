@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "forks-fetching"]).unwrap().show.as_deref(), Some("forks-fetching"));
         assert_eq!(
             args(&["--demo", "--show", "drawer"]).unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, palette, not drawer"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, palette, help, not drawer"
         );
         for name in ["settings-devassist", "version-available", "version-installing", "version-installed", "version-failed"] {
             assert_eq!(args(&["--demo", "--show", name]).unwrap().show.as_deref(), Some(name));

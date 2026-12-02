@@ -125,6 +125,10 @@ pub(crate) enum Command {
     ClosePanel,
 }
 
+/// The key every page hears for the run (Home, the queue and the last update through [`run_asked`]; Repositories and
+/// the forks in their own keys), with its words in Help (`crate::keys`): the terminal help's.
+pub(crate) const KEYS: [(&str, &str); 1] = [("l", "show the last update or clone")];
+
 /// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: the run's progress
 /// dialog shown again ([`Command::ShowRun`]), once for a held key and once for a double click. `l` asks it also
 /// without a run, as the Repositories table does: the core then says on the status bar that nothing has run. The status
@@ -718,11 +722,10 @@ pub enum Foot {
 }
 
 impl Foot {
-    /// Whether the row takes a press: "Go to a tool" and "Settings". "Help" takes one once Help is built (Task 8 of the
-    /// plan).
+    /// Whether the row takes a press: each of them does, and opens its overlay.
     #[must_use]
     pub fn takes_press(self) -> bool {
-        matches!(self, Foot::Palette | Foot::Settings)
+        matches!(self, Foot::Palette | Foot::Settings | Foot::Help)
     }
 }
 

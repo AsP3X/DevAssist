@@ -86,15 +86,15 @@ fn a_category_steps_to_its_neighbours_kept_at_the_ends_or_round() {
 }
 
 #[test]
-fn settings_and_go_to_a_tool_can_be_asked_for_and_help_not_yet() {
+fn settings_go_to_a_tool_and_help_can_be_asked_for() {
     let mut panels = Panels::default();
     panels.ask(Panel::Help);
-    assert_eq!(panels.open(), None, "Help is not built yet");
+    assert_eq!(panels.open(), Some(Panel::Help));
     panels.ask(Panel::Palette);
     assert_eq!(panels.open(), Some(Panel::Palette));
-    // Help asked over the palette leaves it open.
+    // Help asked over the palette takes its place.
     panels.ask(Panel::Help);
-    assert_eq!(panels.open(), Some(Panel::Palette));
+    assert_eq!(panels.open(), Some(Panel::Help));
     panels.close();
     panels.ask(Panel::Settings(Category::Updating));
     assert_eq!(panels.open(), Some(Panel::Settings(Category::Updating)));
@@ -108,7 +108,7 @@ fn settings_and_go_to_a_tool_can_be_asked_for_and_help_not_yet() {
 fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
     use crate::launch::Launch;
     let shown = |name: &str| Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
-    for name in demo::PANEL_SHOWS.into_iter().filter(|name| *name != demo::PALETTE) {
+    for name in demo::PANEL_SHOWS.into_iter().filter(|name| ![demo::PALETTE, demo::HELP].contains(name)) {
         let panels = Panels::for_launch(&shown(name));
         let category = match name {
             demo::SETTINGS_GITHUB => Category::GitHub,
@@ -218,10 +218,10 @@ fn the_sidebars_settings_row_opens_it_and_esc_the_scrim_and_its_button_close_it(
     window.click(settings_places(&window).close.center(), 0.6);
     window.frame(0.01, Vec::new());
     assert!(window.pages.panels.open().is_none(), "the close button did not close it");
-    // "Help" takes no press yet (Task 8); "Go to a tool" opens the palette (`palette_tests`).
+    // "Help" opens Help (`help_tests`); "Go to a tool" opens the palette (`palette_tests`).
     window.click(foot_row(&window, Foot::Help).center(), 0.6);
     window.frame(0.01, Vec::new());
-    assert!(window.pages.panels.open().is_none() && !crate::overlay::is_open(&window.ctx), "Help opened something");
+    assert_eq!(window.pages.panels.open(), Some(Panel::Help), "Help's row opened nothing");
 }
 
 #[test]
