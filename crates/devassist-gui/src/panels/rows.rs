@@ -106,14 +106,27 @@ pub fn scroll_to_show(rect: Rect, view: Rect, scroll: f32) -> f32 {
     }
 }
 
+/// Whether the keyboard went to another control since the last frame that asked (or to none, or from none): noted
+/// in egui's memory, so each frame of a detail asks once.
+pub fn focus_moved(ui: &Ui) -> bool {
+    let id = egui::Id::unique("settings-detail-last-focus");
+    let now = ui.memory(egui::Memory::focused);
+    let before = ui.data(|data| data.get_temp::<Option<egui::Id>>(id));
+    ui.data_mut(|data| data.insert_temp(id, now));
+    before != Some(now)
+}
+
 /// Moves `scroll` for the wheel turned over `view` (the detail's room), keeps it within `most` (what does not fit),
-/// and brings `focused` (where the control with the keyboard is at the scroll it had) into view.
+/// and, in the frame the keyboard goes to another control, brings `focused` (where the control with the keyboard is at
+/// the scroll it had) into view. Only then: the wheel may move away from the control that keeps the keyboard.
 pub fn steer(ui: &Ui, view: Rect, most: f32, scroll: &mut f32, focused: impl Fn(f32) -> Option<Rect>) {
     if ui.rect_contains_pointer(view) {
         *scroll -= ui.input(|input| input.smooth_scroll_delta().y);
     }
     *scroll = scroll.clamp(0.0, most);
-    if let Some(rect) = focused(*scroll) {
+    if focus_moved(ui)
+        && let Some(rect) = focused(*scroll)
+    {
         *scroll = scroll_to_show(rect, view, *scroll).clamp(0.0, most);
     }
 }

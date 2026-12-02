@@ -528,7 +528,7 @@ pub(super) fn show(ui: &mut Ui, places: &Places, view: &View, state: &mut State,
     if let Some(at) = widgets::choice(ui, places.choice, &PROTOCOL_NAMES, view.chosen(), palette, &ids) {
         asked.push(Asked::Protocol(PROTOCOLS[at]));
     }
-    if widgets::switch(ui, places.switch, view.pull_requests, palette, pulls_id()) {
+    if widgets::switch(ui, places.switch, (view.pull_requests, PULLS), palette, pulls_id()) {
         asked.push(Asked::PullRequests(!view.pull_requests));
     }
     asked

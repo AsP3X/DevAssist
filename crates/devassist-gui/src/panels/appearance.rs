@@ -256,18 +256,6 @@ fn control_rect(places: &Places, id: Id) -> Option<Rect> {
     theme.or_else(|| (0..PICTURES.len()).find(|at| backdrop_id(*at) == id).map(|at| places.backdrops[at].whole()))
 }
 
-/// The scroll that keeps `rect` (placed at `scroll`) whole in `view`, as little moved as can be.
-#[must_use]
-pub fn scroll_to_show(rect: Rect, view: Rect, scroll: f32) -> f32 {
-    if rect.top() < view.top() {
-        scroll - (view.top() - rect.top())
-    } else if rect.bottom() > view.bottom() {
-        scroll + (rect.bottom() - view.bottom()).min(rect.top() - view.top())
-    } else {
-        scroll
-    }
-}
-
 /// Takes Left and Right from this frame's input while a tile has the keyboard, and gives it to the tile beside it in
 /// its row (kept at the row's ends). Tiles the command line set are not reached: they are off.
 fn arrows(ui: &Ui, state: &State) {
@@ -297,19 +285,12 @@ fn arrows(ui: &Ui, state: &State) {
 }
 
 /// Before Appearance is drawn, after the controls' Tab walk: Left and Right among the tiles, the wheel over `view` (the
-/// detail's room) and a control given the keyboard out of view move `scroll`, kept within what does not fit of
-/// `content`. Gives the places at the new scroll.
+/// detail's room) and, in the frame the keyboard moves, the control that got it ([`super::rows::steer`]) move
+/// `scroll`, kept within what does not fit of `content`. Gives the places at the new scroll.
 pub(super) fn steer(ui: &Ui, state: &State, content: Rect, view: Rect, scroll: &mut f32) -> Places {
     arrows(ui, state);
-    if ui.rect_contains_pointer(view) {
-        *scroll -= ui.input(|input| input.smooth_scroll_delta().y);
-    }
-    let most = most_scroll(content);
-    *scroll = scroll.clamp(0.0, most);
     let focused = ui.memory(egui::Memory::focused);
-    if let Some(rect) = focused.and_then(|id| control_rect(&places(content, *scroll), id)) {
-        *scroll = scroll_to_show(rect, view, *scroll).clamp(0.0, most);
-    }
+    super::rows::steer(ui, view, most_scroll(content), scroll, |scroll| focused.and_then(|id| control_rect(&places(content, scroll), id)));
     places(content, *scroll)
 }
 
@@ -444,13 +425,13 @@ fn switch_off(painter: &Painter, rect: Rect, on: bool, palette: Palette) {
     painter.circle_filled(knob.center(), knob.width() / 2.0, palette.on_dark_glass.gamma_multiply(BUTTON_OFF_OPACITY));
 }
 
-/// Draws a switch at `rect` for `id`, `on` or not; off when the command line set it. Says whether a person pressed it.
-fn a_switch(ui: &mut Ui, rect: Rect, on: bool, off: bool, palette: Palette, id: Id) -> bool {
+/// Draws a switch at `rect` for `id`, named `name` to a screen reader, `on` or not; off when the command line set it. Says whether a person pressed it.
+fn a_switch(ui: &mut Ui, (rect, name): (Rect, &str), on: bool, off: bool, palette: Palette, id: Id) -> bool {
     if off {
         switch_off(ui.painter(), rect, on, palette);
         false
     } else {
-        widgets::switch(ui, rect, on, palette, id)
+        widgets::switch(ui, rect, (on, name), palette, id)
     }
 }
 
@@ -494,6 +475,7 @@ pub(super) fn show(
     let opacity = |off: bool| if off { BUTTON_OFF_OPACITY } else { 1.0 };
     for (at, ((theme, name, about), tile)) in THEMES.iter().zip(&places.themes).enumerate() {
         if !seen(tile.whole()) {
+            keep_focus(ui, tile.picture, theme_id(at));
             continue;
         }
         let picture = painter.with_clip_rect(tile.picture.intersect(painter.clip_rect()));
@@ -509,7 +491,8 @@ pub(super) fn show(
     if seen(places.backdrop_heading) {
         let y = places.backdrop_heading.center().y;
         painter.text(places.backdrop_heading.left_center(), Align2::LEFT_CENTER, BACKDROP, heading.clone(), palette.on_glass);
-        let ink = if backdrop_off { palette.on_glass.gamma_multiply(BUTTON_OFF_OPACITY) } else { palette.on_glass };
+        // Quiet, as the drawing has it (`quiet("Change with the time of day")`).
+        let ink = if backdrop_off { palette.on_glass.gamma_multiply(BUTTON_OFF_OPACITY) } else { palette.quiet };
         let words = words_left_of(
             &painter,
             places.time_switch.left() - (APPEARANCE_GAP - APPEARANCE_SWITCH_ROOM),
@@ -521,13 +504,14 @@ pub(super) fn show(
         if backdrop_off {
             words_left_of(&painter, words - APPEARANCE_GAP, y, BY_COMMAND_LINE, small.clone(), palette.quiet);
         }
-        if a_switch(ui, places.time_switch, state.by_time(), backdrop_off, palette, time_id()) {
+        if a_switch(ui, (places.time_switch, BY_TIME), state.by_time(), backdrop_off, palette, time_id()) {
             // Off, the picture the clock chose now stays.
             asked.push(Asked::Backdrop(if state.by_time() { picture_key(state.backdrop()) } else { BACKDROP_BY_TIME }));
         }
     }
     for (at, ((key, name, place), tile)) in PICTURES.iter().zip(&places.backdrops).enumerate() {
         if !seen(tile.whole()) {
+            keep_focus(ui, tile.picture, backdrop_id(at));
             continue;
         }
         let picture = painter.with_clip_rect(tile.picture.intersect(painter.clip_rect()));
@@ -553,11 +537,27 @@ pub(super) fn show(
         if blur_off {
             painter.text(places.foot.left_center(), Align2::LEFT_CENTER, BY_COMMAND_LINE, small, palette.quiet);
         }
-        if a_switch(ui, places.blur_switch, state.shown.blur, blur_off, palette, blur_id()) {
+        if a_switch(ui, (places.blur_switch, BLUR), state.shown.blur, blur_off, palette, blur_id()) {
             asked.push(Asked::Blur(!state.shown.blur));
         }
     }
+    // The switches out of view keep the keyboard they have.
+    if !seen(places.backdrop_heading) {
+        keep_focus(ui, places.time_switch, time_id());
+    }
+    if !seen(places.foot) {
+        keep_focus(ui, places.blur_switch, blur_id());
+    }
     asked
+}
+
+/// Keeps the keyboard on the control `id` at `rect` while it is out of view and so not drawn: egui takes the focus from a
+/// control it does not see in a frame, and the wheel may scroll the control with the keyboard away. Nothing is drawn,
+/// and nothing is pressed.
+fn keep_focus(ui: &mut Ui, rect: Rect, id: Id) {
+    if ui.memory(|memory| memory.has_focus(id)) {
+        let _ = ui.interact(rect, id, Sense::click());
+    }
 }
 
 /// The key of the picture `key` names, as the tiles have it (the default one for a key no tile has).

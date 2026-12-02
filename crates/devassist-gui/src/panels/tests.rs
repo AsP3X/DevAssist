@@ -340,6 +340,34 @@ fn the_demo_walks_settings_and_nothing_is_reached() {
     window.click(places.close.center(), 0.6);
     window.frame(0.01, Vec::new());
     assert!(window.pages.panels.open().is_none());
+    // Appearance: every control by the pointer (a theme tile, a backdrop tile, both switches), then the tiles by keys
+    // (Tab to the first, Right, Left, Enter; to the backdrop row, Right, Space).
+    crate::baker::wait_for_tile_pictures();
+    window.click(foot_row(&window, Foot::Settings).center(), 0.6);
+    window.frame(0.01, Vec::new());
+    window.click(settings_places(&window).rows[0].center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::Appearance)));
+    let at = appearance::places(settings_places(&window).content, 0.0);
+    for point in [at.themes[1].picture.center(), at.backdrops[3].picture.center(), at.time_switch.center(), at.blur_switch.center()] {
+        window.click(point, 0.6);
+    }
+    window.click(at.time_switch.center(), 0.6);
+    for _ in 0..3 {
+        press(&mut window, Key::Tab, None);
+    }
+    press(&mut window, Key::ArrowRight, None);
+    press(&mut window, Key::ArrowLeft, None);
+    press(&mut window, Key::Enter, None);
+    for _ in 0..4 {
+        press(&mut window, Key::Tab, None);
+    }
+    press(&mut window, Key::ArrowRight, None);
+    press(&mut window, Key::Space, Some(" "));
+    let look = window.session.repos().unwrap().look().clone();
+    assert_eq!((look.theme, look.backdrop.as_str(), look.blur), (Theme::Light, "midday", false), "the walk did not press what it pressed");
+    window.click(settings_places(&window).close.center(), 0.6);
+    window.frame(0.01, Vec::new());
     let repos = window.session.repos().unwrap();
     assert!(repos.work_held() && !repos.busy && repos.queue.is_empty(), "the demo's work is no longer held");
     assert!(!repos.config_path.exists(), "the demo wrote its settings");
@@ -614,10 +642,10 @@ fn appearances_places_stay_in_the_detail_and_apart_and_scroll_when_they_do_not_f
     // A control out of view is brought just into it.
     let view = Rect::from_min_max(pos2(0.0, 100.0), pos2(100.0, 300.0));
     let below = Rect::from_min_max(pos2(0.0, 280.0), pos2(10.0, 320.0));
-    assert!((appearance::scroll_to_show(below, view, 50.0) - 70.0).abs() < 1e-3);
+    assert!((super::rows::scroll_to_show(below, view, 50.0) - 70.0).abs() < 1e-3);
     let above = Rect::from_min_max(pos2(0.0, 80.0), pos2(10.0, 90.0));
-    assert!((appearance::scroll_to_show(above, view, 50.0) - 30.0).abs() < 1e-3);
-    assert!((appearance::scroll_to_show(view.shrink(10.0), view, 50.0) - 50.0).abs() < 1e-3);
+    assert!((super::rows::scroll_to_show(above, view, 50.0) - 30.0).abs() < 1e-3);
+    assert!((super::rows::scroll_to_show(view.shrink(10.0), view, 50.0) - 50.0).abs() < 1e-3);
 }
 
 #[test]
@@ -859,6 +887,24 @@ fn the_detail_scrolls_when_it_does_not_fit_and_draws_only_what_is_in_view() {
     assert_eq!(window.ctx.memory(egui::Memory::focused), Some(appearance::theme_id(0)));
     let view_top = settings_places(&window).detail.top();
     assert!(appearance_places(&window).themes[0].picture.top() >= view_top, "the tile with the keyboard is out of view");
+    // Tab back to the blur's switch, at the end: the detail scrolls to it once. The wheel then moves away from it, all
+    // the way to the top, though the switch keeps the keyboard.
+    for _ in 0..10 {
+        press(&mut window, Key::Tab, None);
+    }
+    assert_eq!(window.ctx.memory(egui::Memory::focused), Some(appearance::blur_id()));
+    let detail = settings_places(&window).detail;
+    let switch = appearance_places(&window).blur_switch;
+    assert!(window.pages.panels.scroll() > 0.0 && detail.contains_rect(switch), "Tab did not bring the switch into view: {switch:?} in {detail:?}");
+    let up = crate::dialogs::testing::wheel(400.0);
+    for _ in 0..20 {
+        window.frame(0.05, vec![Event::PointerMoved(content.center()), up.clone()]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    assert_eq!(window.ctx.memory(egui::Memory::focused), Some(appearance::blur_id()), "the switch lost the keyboard");
+    assert!(window.pages.panels.scroll().abs() < 1e-3, "the wheel was pulled back to the focus: at {}", window.pages.panels.scroll());
     // Another category starts at the top.
     press(&mut window, Key::ArrowDown, None);
     assert!(window.pages.panels.scroll().abs() < 1e-3);

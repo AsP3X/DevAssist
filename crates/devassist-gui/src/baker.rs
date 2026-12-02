@@ -165,39 +165,68 @@ pub(crate) fn decode(key: &str) -> Option<RgbaImage> {
     }
 }
 
-/// The small pictures of the backdrops Settings' tiles show, in the order of `devassist_core::config::BACKDROPS` (`None`
-/// for one that did not decode): made once in the process, on a thread of their own ([`tile_pictures`]).
-static TILE_PICTURES: std::sync::OnceLock<Vec<Option<egui::ColorImage>>> = std::sync::OnceLock::new();
-/// Starts the thread that makes [`TILE_PICTURES`], once.
-static TILE_PICTURES_STARTED: std::sync::Once = std::sync::Once::new();
+/// What the tiles' thread makes, once in the process, by backdrop in the order of `devassist_core::config::BACKDROPS`
+/// (`None` for one that did not decode): each backdrop's photo, decoded whole (the baker takes it from here, so the
+/// first change to that backdrop decodes nothing in the frame), and its small picture for Settings' tiles.
+#[derive(Default)]
+struct Tiles {
+    /// The photos, whole.
+    photos: Vec<Option<std::sync::Arc<RgbaImage>>>,
+    /// The small pictures.
+    pictures: Vec<Option<egui::ColorImage>>,
+}
 
-/// The small picture of the backdrop `key`: its photo decoded as the wallpaper's is ([`decode`]) and scaled to
-/// [`theme::TILE_PICTURE`].
-fn tile_picture(key: &str) -> Option<egui::ColorImage> {
-    let photo = decode(key)?;
+/// The tiles' photos and pictures, once the thread made them ([`start_tile_pictures`]).
+static TILES: std::sync::OnceLock<Tiles> = std::sync::OnceLock::new();
+/// Starts the thread that makes [`TILES`], once.
+static TILES_STARTED: std::sync::Once = std::sync::Once::new();
+
+/// The small picture of `photo`, scaled to [`theme::TILE_PICTURE`].
+fn tile_picture(photo: &RgbaImage) -> Option<egui::ColorImage> {
     let [w, h] = theme::TILE_PICTURE;
-    let small = imageops::resize(&photo, w, h, FilterType::Triangle);
+    let small = imageops::resize(photo, w, h, FilterType::Triangle);
     let size = [usize::try_from(w).ok()?, usize::try_from(h).ok()?];
     Some(egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()))
 }
 
-/// Makes the tiles' pictures on a thread of its own, the first time it is called; later calls do nothing. A thread
-/// the system does not give leaves the tiles without pictures (they show their plain fill).
+/// Every backdrop's photo, decoded as the wallpaper's is ([`decode`]), and its small picture.
+fn make_tiles() -> Tiles {
+    let photos: Vec<Option<std::sync::Arc<RgbaImage>>> =
+        devassist_core::config::BACKDROPS.iter().map(|key| decode(key).map(std::sync::Arc::new)).collect();
+    let pictures = photos.iter().map(|photo| photo.as_deref().and_then(tile_picture)).collect();
+    Tiles { photos, pictures }
+}
+
+/// What `work` makes, or no photos and no pictures when it panics: a thread that ended without pictures still ends,
+/// so Appearance stops asking for frames and shows its tiles' plain fill.
+fn tiles_or_none(work: impl FnOnce() -> Tiles) -> Tiles {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_default()
+}
+
+/// Makes the tiles' photos and pictures on a thread of its own, the first time it is called; later calls do nothing. A
+/// thread the system does not give leaves the tiles without pictures (they show their plain fill).
 fn start_tile_pictures() {
-    TILE_PICTURES_STARTED.call_once(|| {
+    TILES_STARTED.call_once(|| {
         let made = std::thread::Builder::new().spawn(|| {
-            let _ = TILE_PICTURES.set(devassist_core::config::BACKDROPS.iter().map(|key| tile_picture(key)).collect());
+            let _ = TILES.set(tiles_or_none(make_tiles));
         });
         if made.is_err() {
-            let _ = TILE_PICTURES.set(Vec::new());
+            let _ = TILES.set(Tiles::default());
         }
     });
+}
+
+/// The photo of the backdrop `key` the tiles' thread decoded, when it has: shared, never decoded again.
+fn tile_photo(key: &str) -> Option<std::sync::Arc<RgbaImage>> {
+    let at = devassist_core::config::BACKDROPS.iter().position(|known| *known == key)?;
+    TILES.get()?.photos.get(at)?.clone()
 }
 
 /// The textures of the tiles' pictures on `ctx`, by backdrop in the order of `devassist_core::config::BACKDROPS`, once
 /// they are made: the pictures are made once in the process on a thread of their own (asked for here the first time),
 /// and each context loads them into textures once, when they are there, and keeps them. Never decodes in the frame:
-/// until they are made it gives `None` and asks for a frame a little later ([`theme::TILE_PICTURE_POLL`]).
+/// until they are made it gives `None` and asks for a frame a little later ([`theme::TILE_PICTURE_POLL`]); a thread
+/// that ended without pictures gives none, and asks for nothing more.
 #[must_use]
 pub fn tile_textures(ctx: &Context) -> Option<std::sync::Arc<Vec<Option<TextureHandle>>>> {
     let id = egui::Id::unique("baker-tile-textures");
@@ -205,11 +234,12 @@ pub fn tile_textures(ctx: &Context) -> Option<std::sync::Arc<Vec<Option<TextureH
         return Some(kept);
     }
     start_tile_pictures();
-    let Some(pictures) = TILE_PICTURES.get() else {
+    let Some(tiles) = TILES.get() else {
         ctx.request_repaint_after(theme::TILE_PICTURE_POLL);
         return None;
     };
-    let textures: Vec<Option<TextureHandle>> = pictures
+    let textures: Vec<Option<TextureHandle>> = tiles
+        .pictures
         .iter()
         .zip(devassist_core::config::BACKDROPS)
         .map(|(picture, key)| picture.clone().map(|picture| ctx.load_texture(format!("tile-{key}"), picture, TextureOptions::LINEAR)))
@@ -224,7 +254,7 @@ pub fn tile_textures(ctx: &Context) -> Option<std::sync::Arc<Vec<Option<TextureH
 #[cfg(test)]
 pub(crate) fn wait_for_tile_pictures() {
     start_tile_pictures();
-    TILE_PICTURES.wait();
+    TILES.wait();
 }
 
 /// `photo` scaled to cover `w` by `h` pixels and cut to them about its middle, in display colours.
@@ -582,6 +612,18 @@ thread_local! {
     static BAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many photos the bakers of this thread decoded in a frame (not on a thread of their own, not the tiles').
+    static DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many photos every baker on this thread has decoded in a frame since the thread started.
+#[cfg(test)]
+pub(crate) fn decodes_in_frames() -> u64 {
+    DECODES.with(std::cell::Cell::get)
+}
+
 /// How many pane pictures every baker on this thread has made since the thread started: for the tests that count
 /// bakes (a test runs on a thread of its own).
 #[cfg(test)]
@@ -614,7 +656,7 @@ pub(crate) fn mark_baked(ctx: &Context) {
 #[derive(Default)]
 pub struct Baker {
     /// The backdrop photos decoded so far, by key (`None` for one that did not decode).
-    photos: HashMap<String, Option<RgbaImage>>,
+    photos: HashMap<String, Option<std::sync::Arc<RgbaImage>>>,
     /// Photos being decoded on threads of their own since before the window opened ([`Baker::decoding`]), by key.
     decoding: Vec<(String, std::thread::JoinHandle<Option<RgbaImage>>)>,
     /// The wallpaper the pane pictures were drawn over.
@@ -666,12 +708,17 @@ impl Baker {
         if !self.photos.contains_key(key) {
             let photo = match self.decoding.iter().position(|(known, _)| known == key) {
                 // A thread that panicked decoded nothing; the photo is decoded here instead.
-                Some(at) => self.decoding.swap_remove(at).1.join().unwrap_or_else(|_| decode(key)),
-                None => decode(key),
+                Some(at) => self.decoding.swap_remove(at).1.join().unwrap_or_else(|_| decode(key)).map(std::sync::Arc::new),
+                // The tiles' thread decoded it already; else it is decoded now, in the frame.
+                None => tile_photo(key).or_else(|| {
+                    #[cfg(test)]
+                    DECODES.with(|decodes| decodes.set(decodes.get() + 1));
+                    decode(key).map(std::sync::Arc::new)
+                }),
             };
             self.photos.insert(key.to_owned(), photo);
         }
-        self.photos.get(key).and_then(Option::as_ref)
+        self.photos.get(key).and_then(Option::as_deref)
     }
 
     /// The wallpaper and one picture per wanted glass pane, baking only what changed, and the sheets of the
@@ -1549,5 +1596,29 @@ mod tests {
         assert!(picture.px[0][3] < 0.05, "the corner is clear");
         let flat = Want { rect: Rect::from_min_size(pos2(10.0, 20.0), vec2(60.0, 0.0)), ..want };
         assert!(pane_picture(&wallpaper, &scene, &flat).is_none());
+    }
+
+    #[test]
+    fn a_backdrop_the_tiles_thread_decoded_is_not_decoded_again_in_a_frame() {
+        wait_for_tile_pictures();
+        let mut baker = Baker::new();
+        let before = decodes_in_frames();
+        let want = shell_wants()[0].clone();
+        for key in devassist_core::config::BACKDROPS {
+            let scene = Scene { backdrop: key.to_owned(), ..scene(SIZE) };
+            bake_frame(&mut baker, &scene, &want, Duration::ZERO);
+        }
+        assert_eq!(decodes_in_frames(), before, "a backdrop the tiles' thread had decoded was decoded again in a frame");
+        assert_eq!(baker.kept().2, devassist_core::config::BACKDROPS.len(), "a photo was not kept");
+        // The tiles' photos are the baker's own decode, so the wallpaper is the same.
+        assert_eq!(tile_photo("golden").map(|photo| photo.dimensions()), decode("golden").map(|photo| photo.dimensions()));
+    }
+
+    #[test]
+    fn a_tiles_thread_that_panics_ends_with_no_pictures() {
+        let tiles = tiles_or_none(|| panic!("the tiles' work fails, as the test asks"));
+        assert!(tiles.photos.is_empty() && tiles.pictures.is_empty());
+        let made = tiles_or_none(|| Tiles { photos: vec![None], pictures: vec![None] });
+        assert_eq!(made.pictures.len(), 1);
     }
 }

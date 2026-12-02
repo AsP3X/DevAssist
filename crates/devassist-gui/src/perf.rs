@@ -693,6 +693,29 @@ fn perf_settings_appearance() {
                 (&named("a change of backdrop: the frame that bakes", count), &named("a change of backdrop: after it", count)),
             );
         }
+        // The first change to a backdrop this window has not shown yet: a fresh window each round, its photo taken from
+        // the tiles' thread (decoded once in the process), never decoded in the frame.
+        for round in 0..ROUNDS / 8 {
+            let mut fresh = Running::new(true, true, Session::demo(demo::many(count)));
+            fresh.pages.panels.ask(Panel::Settings(Category::Appearance));
+            for _ in 0..WARM {
+                fresh.frame(STEP, Vec::new());
+            }
+            fresh.measure = true;
+            let tile = at.backdrops[1 + round % (at.backdrops.len() - 1)].picture.center();
+            for events in clicked(tile) {
+                let took = frame(&mut fresh, events);
+                rows.add_apart(&named("the first change to a backdrop new to the window: its click", count), took);
+            }
+            until_rest(
+                &mut fresh,
+                &mut rows,
+                (
+                    &named("the first change to a backdrop new to the window: the frame that bakes", count),
+                    &named("the first change to a backdrop new to the window: after it", count),
+                ),
+            );
+        }
         // And the blur, off and on in turn.
         for _ in 0..ROUNDS / 4 {
             for events in clicked(at.blur_switch.center()) {

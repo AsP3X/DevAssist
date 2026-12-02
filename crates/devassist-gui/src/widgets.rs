@@ -90,10 +90,11 @@ pub fn switch_knob(track: Rect, on: f32) -> Rect {
 /// ([`crate::overlay::fresh_click`]). Off, its track is the text colour at [`SWITCH_OFF_OPACITY`] and the knob sits at
 /// its left; on, the track is the accent and the knob at its right. A change glides the knob and turns the track over
 /// [`theme::MOTION_GLIDE`], eased out. `id` names it: it takes egui's keyboard focus ([`crate::overlay::walk`]), shows the accent's ring
-/// then, and Space (or Enter) presses it. It is drawn only on an overlay, as a dialog's button is.
-pub fn switch(ui: &mut Ui, rect: Rect, on: bool, palette: Palette, id: Id) -> bool {
+/// then, and Space (or Enter) presses it. `name` is what a screen reader says it is (the words beside it). It is drawn
+/// only on an overlay, as a dialog's button is.
+pub fn switch(ui: &mut Ui, rect: Rect, (on, name): (bool, &str), palette: Palette, id: Id) -> bool {
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, ""));
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
     let share = motion::flag(ui.ctx(), id.with("on"), on, theme::MOTION_GLIDE, Ease::Out);
     let track = switch_track(rect);
     let radius = track.height() / 2.0;
@@ -1546,7 +1547,7 @@ pub(crate) mod tests {
                 crate::overlay::show(ui.ctx(), |ui| {
                     crate::overlay::shield(ui, window, Id::unique("switch-shield"));
                     crate::overlay::walk(ui, &[id]);
-                    pressed = switch(ui, place, *on, theme::palette(Mode::Light), id);
+                    pressed = switch(ui, place, (*on, "Under test"), theme::palette(Mode::Light), id);
                 });
             })
             .drop_without_applying_deltas();
@@ -1586,6 +1587,24 @@ pub(crate) mod tests {
         };
         assert!(frame(vec![Event::AccessKitActionRequest(request)], &mut on), "a screen reader's click did not press it");
         assert!(!on);
+    }
+
+    #[test]
+    fn a_switch_is_named_for_a_screen_reader() {
+        let ctx = context();
+        ctx.enable_accesskit();
+        let id = Id::unique("switch-named");
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let place = Rect::from_min_size(egui::pos2(300.0, 300.0), vec2(32.0, 18.0));
+        let output = ctx.run_ui(RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+            crate::overlay::show(ui.ctx(), |ui| {
+                let _ = switch(ui, place, (true, "Blur the backdrop"), theme::palette(Mode::Light), id);
+            });
+        });
+        let update = output.platform_output.accesskit_update.clone().expect("no accessibility tree");
+        output.drop_without_applying_deltas();
+        let node = update.nodes.iter().find(|(node, _)| *node == id.accesskit_id()).map(|(_, node)| node).expect("the switch is not in the tree");
+        assert_eq!(node.label(), Some("Blur the backdrop"));
     }
 
     #[test]
