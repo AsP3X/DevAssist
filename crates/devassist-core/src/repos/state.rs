@@ -952,6 +952,8 @@ pub struct Repos {
     /// file stays. None writes everything: the settings changed at startup
     /// and are not in the file yet.
     last_saved: Option<config::Saved>,
+    /// One more each time a setting changes here (`settings_stamp`).
+    settings_stamp: u64,
 }
 
 impl Repos {
@@ -1223,6 +1225,7 @@ impl Repos {
             round_fetched: 0,
             worker: Worker::default(),
             last_saved: None,
+            settings_stamp: 0,
         };
         if !unsaved {
             app.last_saved = Some(app.saved());
@@ -3916,6 +3919,7 @@ impl Repos {
             }
             return;
         }
+        self.settings_stamp += 1;
         let path = path.display().to_string();
         self.form = None;
         self.mode = Mode::List;
@@ -3940,6 +3944,202 @@ impl Repos {
             self.notice(format!("Settings saved to {path}."), false);
         }
         self.reload_github_only();
+    }
+
+    /// How often a setting has changed here: one more for each setter
+    /// that changed something and for each save of the settings dialog.
+    /// An interface reads the settings again when it changes.
+    pub fn settings_stamp(&self) -> u64 {
+        self.settings_stamp
+    }
+
+    /// How the window looks.
+    pub fn look(&self) -> &config::Look {
+        &self.look
+    }
+
+    /// Whether a newer version is looked for at start.
+    pub fn update_check(&self) -> bool {
+        self.update_check
+    }
+
+    /// The key that opens the palette (Go to a tool).
+    pub fn palette_key(&self) -> &crate::keys::KeyCombo {
+        &self.shell.palette_key
+    }
+
+    /// Writes one setting a setter changed here, through the same merge
+    /// as every save, so what another DevAssist wrote meanwhile stays.
+    /// Held, it writes nothing: the change stays in memory. A file that
+    /// cannot be read now is left as it is and its mistake returned.
+    fn write_setting(&mut self) -> Result<(), String> {
+        self.settings_stamp += 1;
+        if self.work_held {
+            return Ok(());
+        }
+        let path = self.config_path.clone();
+        config::check_file(&path)?;
+        let saved = self.saved();
+        self.write_settings(&path, saved)
+    }
+
+    /// Sets the theme, and saves it.
+    pub fn set_theme(&mut self, theme: config::Theme) -> Result<(), String> {
+        if self.look.theme == theme {
+            return Ok(());
+        }
+        self.look.theme = theme;
+        self.write_setting()
+    }
+
+    /// Sets the backdrop by name (one of `config::BACKDROPS`, or
+    /// `config::BACKDROP_BY_TIME`, in any case), and saves it.
+    pub fn set_backdrop(&mut self, name: &str) -> Result<(), String> {
+        let name = config::parse_backdrop(name)?;
+        if self.look.backdrop == name {
+            return Ok(());
+        }
+        self.look.backdrop = name;
+        self.write_setting()
+    }
+
+    /// Turns the blur behind the panes on or off, and saves it.
+    pub fn set_blur(&mut self, blur: bool) -> Result<(), String> {
+        if self.look.blur == blur {
+            return Ok(());
+        }
+        self.look.blur = blur;
+        self.write_setting()
+    }
+
+    /// Whether a newer version is looked for at start, saved. It counts
+    /// from the next start.
+    pub fn set_update_check(&mut self, on: bool) -> Result<(), String> {
+        if self.update_check == on {
+            return Ok(());
+        }
+        self.update_check = on;
+        self.write_setting()
+    }
+
+    /// How clones are fetched, saved.
+    pub fn set_protocol(&mut self, protocol: gitops::Protocol) -> Result<(), String> {
+        if self.protocol == protocol {
+            return Ok(());
+        }
+        self.protocol = protocol;
+        self.write_setting()
+    }
+
+    /// Whether every fetch also saves the commits of all pull requests,
+    /// saved. It counts from the next fetch.
+    pub fn set_pull_requests(&mut self, on: bool) -> Result<(), String> {
+        if self.pull_requests == on {
+            return Ok(());
+        }
+        self.pull_requests = on;
+        self.write_setting()
+    }
+
+    /// The minutes between automatic pulls, as typed (empty is the
+    /// default), saved. A new interval counts from now. A mistake changes
+    /// nothing and is returned in the settings dialog's words.
+    pub fn set_watch_interval_text(&mut self, text: &str) -> Result<(), String> {
+        let minutes = config::parse_watch_interval(text)?;
+        if self.watch_interval == minutes {
+            return Ok(());
+        }
+        self.watch_interval = minutes;
+        self.watch_due = Instant::now() + self.watch_every();
+        self.write_setting()
+    }
+
+    /// Adds the accounts in `text` (as the settings dialog reads them:
+    /// names, `@name` or links) to those Add lists, saved, and reads
+    /// GitHub's list again. An account already there is not added twice.
+    /// A mistake changes nothing and is returned in the dialog's words.
+    pub fn add_owner(&mut self, text: &str) -> Result<(), String> {
+        let names = config::parse_owner_list(text)?;
+        let mut owners = self.owners.clone();
+        for name in names {
+            if !owners.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                owners.push(name);
+            }
+        }
+        if owners == self.owners && self.owners_explicit {
+            return Ok(());
+        }
+        self.owners = owners;
+        self.owners_explicit = true;
+        self.reload_github_only();
+        self.write_setting()
+    }
+
+    /// Takes the account `name` (any case) out of those Add lists, saved,
+    /// and reads GitHub's list again. With the last one gone the file says
+    /// `owners = none`.
+    pub fn remove_owner(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        let before = self.owners.len();
+        self.owners
+            .retain(|known| !known.eq_ignore_ascii_case(name));
+        if self.owners.len() == before {
+            return Ok(());
+        }
+        self.owners_explicit = true;
+        self.reload_github_only();
+        self.write_setting()
+    }
+
+    /// Adds the repositories in `text` (as owner/name or links) to those
+    /// pinned, saved, and reads GitHub's list again. One already pinned is
+    /// not added twice. A mistake changes nothing and is returned in the
+    /// settings dialog's words.
+    pub fn add_pinned(&mut self, text: &str) -> Result<(), String> {
+        let specs = config::parse_pinned_list(text)?;
+        let before = self.pinned.len();
+        for spec in specs {
+            let id = spec.id();
+            if !self
+                .pinned
+                .iter()
+                .any(|known| known.id().eq_ignore_ascii_case(&id))
+            {
+                self.pinned.push(spec);
+            }
+        }
+        if self.pinned.len() == before {
+            return Ok(());
+        }
+        self.reload_github_only();
+        self.write_setting()
+    }
+
+    /// Takes `spec` off the pinned repositories, saved, and reads GitHub's
+    /// list again.
+    pub fn remove_pinned(&mut self, spec: &github::RepoSpec) -> Result<(), String> {
+        let id = spec.id();
+        let before = self.pinned.len();
+        self.pinned
+            .retain(|known| !known.id().eq_ignore_ascii_case(&id));
+        if self.pinned.len() == before {
+            return Ok(());
+        }
+        self.reload_github_only();
+        self.write_setting()
+    }
+
+    /// The title as typed, saved. Empty is the default, DevAssist, and is
+    /// not written down.
+    pub fn set_title_text(&mut self, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        let custom = (!text.is_empty()).then(|| text.to_string());
+        if self.custom_title == custom {
+            return Ok(());
+        }
+        self.title = custom.clone().unwrap_or_else(config::default_title);
+        self.custom_title = custom;
+        self.write_setting()
     }
 
     pub fn toggle_sort(&mut self) {
@@ -7043,6 +7243,364 @@ mod tests {
         app.run(Action::Cancel);
         assert!(app.mode == Mode::List);
         assert_eq!(app.owners, vec!["storytold".to_string()]);
+    }
+
+    /// A folder of its own for one test's settings file, gone with the guard.
+    struct SettingsFolder(PathBuf);
+
+    impl Drop for SettingsFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The test settings, saved in a file of their own in `folder`, with
+    /// GitHub never asked.
+    fn settings_in(folder: &SettingsFolder, adjust: impl FnOnce(&mut Settings)) -> Repos {
+        let mut settings = test_settings();
+        settings.config_path = folder.0.join("devassist.toml");
+        adjust(&mut settings);
+        let mut app = Repos::empty(settings);
+        hold_github(&mut app);
+        app
+    }
+
+    /// The lines of a settings file, sorted.
+    fn lines_of(text: &str) -> Vec<String> {
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        lines.sort();
+        lines
+    }
+
+    /// Two programs, one file: this one writes its settings, another
+    /// DevAssist then adds `other` to the file, and this one calls
+    /// `change`. The file must then hold the other program's line and
+    /// this one's change, `added` in and `removed` out, and nothing else
+    /// new. Returns the program for its own checks.
+    fn two_programs(
+        name: &str,
+        adjust: impl FnOnce(&mut Settings),
+        other: &str,
+        change: impl FnOnce(&mut Repos) -> Result<(), String>,
+        added: &[&str],
+        removed: &[&str],
+    ) -> Repos {
+        let folder = SettingsFolder(scratch(&format!("setter-{name}")));
+        let mut app = settings_in(&folder, adjust);
+        app.save_config();
+        let path = app.config_path.clone();
+        let mine = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{mine}{other}\n")).unwrap();
+        let stamp = app.settings_stamp();
+        assert_eq!(change(&mut app), Ok(()), "{name}");
+        assert!(app.settings_stamp() > stamp, "{name}: the stamp is raised");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut expected = lines_of(&mine);
+        expected.push(other.to_string());
+        expected.retain(|line| !removed.contains(&line.as_str()));
+        expected.extend(added.iter().map(|line| line.to_string()));
+        expected.sort();
+        assert_eq!(lines_of(&text), expected, "{name}:\n{text}");
+        app
+    }
+
+    #[test]
+    fn each_look_setter_applies_and_keeps_what_another_program_wrote() {
+        let app = two_programs(
+            "theme",
+            |_| {},
+            "watch_interval = 30",
+            |app| app.set_theme(config::Theme::Dark),
+            &["theme = dark"],
+            &[],
+        );
+        assert_eq!(app.look().theme, config::Theme::Dark);
+
+        let app = two_programs(
+            "backdrop",
+            |_| {},
+            "theme = dark",
+            |app| app.set_backdrop("Time"),
+            &["backdrop = time"],
+            &[],
+        );
+        assert_eq!(app.look().backdrop, config::BACKDROP_BY_TIME);
+
+        let app = two_programs(
+            "blur",
+            |_| {},
+            "pull_requests = on",
+            |app| app.set_blur(false),
+            &["blur = off"],
+            &[],
+        );
+        assert!(!app.look().blur);
+
+        let app = two_programs(
+            "update-check",
+            |_| {},
+            "theme = light",
+            |app| app.set_update_check(true),
+            &[],
+            &["update_check = off"],
+        );
+        assert!(app.update_check());
+    }
+
+    #[test]
+    fn each_github_setter_applies_and_keeps_what_another_program_wrote() {
+        let app = two_programs(
+            "protocol",
+            |_| {},
+            "backdrop = night",
+            |app| app.set_protocol(gitops::Protocol::Ssh),
+            &["protocol = ssh"],
+            &["protocol = https"],
+        );
+        assert!(app.protocol == gitops::Protocol::Ssh);
+
+        let app = two_programs(
+            "pulls",
+            |_| {},
+            "title = Desk",
+            |app| app.set_pull_requests(true),
+            &["pull_requests = on"],
+            &[],
+        );
+        assert!(app.pull_requests);
+
+        // Another program's account and this one's are both kept.
+        let app = two_programs(
+            "add-owner",
+            |_| {},
+            "owner = bob",
+            |app| app.add_owner("ada"),
+            &["owner = ada"],
+            &[],
+        );
+        assert_eq!(app.owners, ["storytold", "ada"]);
+
+        // The last account removed is written as none.
+        let app = two_programs(
+            "remove-owner",
+            |_| {},
+            "watch_interval = 30",
+            |app| app.remove_owner("StoryTold"),
+            &["owners = none"],
+            &["owner = storytold"],
+        );
+        assert!(app.owners.is_empty());
+
+        let app = two_programs(
+            "add-pinned",
+            |_| {},
+            "repo = bob/lib",
+            |app| app.add_pinned("https://github.com/ada/tool"),
+            &["repo = ada/tool"],
+            &[],
+        );
+        assert_eq!(app.pinned[0].id(), "ada/tool");
+
+        let tool = github::parse_repo_spec("ada/tool").unwrap();
+        let pinned = tool.clone();
+        let app = two_programs(
+            "remove-pinned",
+            move |settings| settings.pinned = vec![pinned],
+            "theme = dark",
+            |app| app.remove_pinned(&tool),
+            &[],
+            &["repo = ada/tool"],
+        );
+        assert!(app.pinned.is_empty());
+    }
+
+    #[test]
+    fn the_interval_and_the_title_apply_and_keep_what_another_program_wrote() {
+        let before = Instant::now();
+        let app = two_programs(
+            "interval",
+            |_| {},
+            "repo = ada/tool",
+            |app| app.set_watch_interval_text(" 30 "),
+            &["watch_interval = 30"],
+            &[],
+        );
+        assert_eq!(app.watch_interval, 30);
+        // A new interval counts from now, as the settings dialog has it.
+        assert!(app.watch_due >= before + Duration::from_secs(30 * 60));
+
+        let app = two_programs(
+            "title",
+            |_| {},
+            "pull_requests = on",
+            |app| app.set_title_text("  Desk "),
+            &["title = Desk"],
+            &[],
+        );
+        assert_eq!(app.title, "Desk");
+        assert_eq!(app.custom_title.as_deref(), Some("Desk"));
+
+        // An empty title is the default, and is not written down.
+        let app = two_programs(
+            "no-title",
+            |settings| settings.custom_title = Some("Desk".into()),
+            "blur = off",
+            |app| app.set_title_text("  "),
+            &[],
+            &["title = Desk"],
+        );
+        assert_eq!(app.title, "DevAssist");
+        assert_eq!(app.custom_title, None);
+    }
+
+    #[test]
+    fn a_mistake_is_refused_with_the_terminals_sentence_and_writes_nothing() {
+        let folder = SettingsFolder(scratch("setter-mistakes"));
+        let mut app = settings_in(&folder, |_| {});
+        app.save_config();
+        let path = app.config_path.clone();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let stamp = app.settings_stamp();
+        type Change = fn(&mut Repos) -> Result<(), String>;
+        let cases: [(&str, Change, &str); 6] = [
+            (
+                "interval 0",
+                |app| app.set_watch_interval_text("0"),
+                "The interval is a number of minutes from 1 to 1440.",
+            ),
+            (
+                "interval 9999",
+                |app| app.set_watch_interval_text("9999"),
+                "The interval is a number of minutes from 1 to 1440.",
+            ),
+            (
+                "account with a slash",
+                |app| app.add_owner("ada/tool"),
+                "ada/tool is a repository. Put it under Pinned repos.",
+            ),
+            (
+                "account that is no name",
+                |app| app.add_owner("-ada-"),
+                "-ada- is not a GitHub account name.",
+            ),
+            (
+                "repository that is no repository",
+                |app| app.add_pinned("justaname"),
+                "justaname should look like owner/name.",
+            ),
+            (
+                "backdrop there is none of",
+                |app| app.set_backdrop("moon"),
+                "The backdrop is lake, midday, golden, dusk, night, forest or time.",
+            ),
+        ];
+        for (name, change, sentence) in cases {
+            assert_eq!(change(&mut app), Err(sentence.to_string()), "{name}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name}");
+            assert_eq!(app.settings_stamp(), stamp, "{name}");
+        }
+        assert_eq!(app.watch_interval, 5);
+        assert_eq!(app.owners, ["storytold"]);
+        assert!(app.pinned.is_empty());
+        assert_eq!(app.look().backdrop, "lake");
+    }
+
+    #[test]
+    fn held_work_changes_the_settings_in_memory_and_writes_nothing() {
+        let folder = SettingsFolder(scratch("setter-held"));
+        let mut app = settings_in(&folder, |_| {});
+        app.hold_work();
+        let path = app.config_path.clone();
+        let stamp = app.settings_stamp();
+        assert_eq!(app.set_theme(config::Theme::Dark), Ok(()));
+        assert_eq!(app.set_backdrop("night"), Ok(()));
+        assert_eq!(app.set_blur(false), Ok(()));
+        assert_eq!(app.set_update_check(true), Ok(()));
+        assert_eq!(app.set_protocol(gitops::Protocol::Ssh), Ok(()));
+        assert_eq!(app.set_pull_requests(true), Ok(()));
+        assert_eq!(app.set_watch_interval_text("30"), Ok(()));
+        assert_eq!(app.add_owner("ada"), Ok(()));
+        assert_eq!(app.remove_owner("storytold"), Ok(()));
+        assert_eq!(app.add_pinned("ada/tool"), Ok(()));
+        assert_eq!(app.set_title_text("Desk"), Ok(()));
+        assert!(!path.exists(), "nothing is written while work is held");
+        assert!(app.settings_stamp() > stamp);
+        assert_eq!(
+            app.look(),
+            &config::Look {
+                theme: config::Theme::Dark,
+                backdrop: "night".into(),
+                blur: false
+            }
+        );
+        assert!(app.update_check());
+        assert!(app.protocol == gitops::Protocol::Ssh);
+        assert!(app.pull_requests);
+        assert_eq!(app.watch_interval, 30);
+        assert_eq!(app.owners, ["ada"]);
+        assert_eq!(app.pinned[0].id(), "ada/tool");
+        assert_eq!(app.title, "Desk");
+        // Nothing asks GitHub either.
+        assert_eq!(app.remote_generation, 0);
+    }
+
+    #[test]
+    fn a_settings_file_broken_meanwhile_is_not_written_over() {
+        let folder = SettingsFolder(scratch("setter-broken"));
+        let mut app = settings_in(&folder, |_| {});
+        app.save_config();
+        let path = app.config_path.clone();
+        std::fs::write(&path, "theme = purple\n").unwrap();
+        let err = app.set_blur(false).unwrap_err();
+        assert!(
+            err.ends_with("line 1: theme is light, dark or system"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = purple\n");
+    }
+
+    #[test]
+    fn a_setting_that_does_not_change_writes_nothing() {
+        let folder = SettingsFolder(scratch("setter-same"));
+        let mut app = settings_in(&folder, |_| {});
+        let stamp = app.settings_stamp();
+        assert_eq!(app.add_owner("StoryTold"), Ok(()));
+        assert_eq!(app.remove_owner("nobody"), Ok(()));
+        assert_eq!(app.set_protocol(gitops::Protocol::Https), Ok(()));
+        assert_eq!(app.set_watch_interval_text("5"), Ok(()));
+        assert!(!app.config_path.exists());
+        assert_eq!(app.settings_stamp(), stamp);
+        assert_eq!(app.owners, ["storytold"]);
+    }
+
+    #[test]
+    fn the_settings_dialog_raises_the_settings_stamp() {
+        let folder = SettingsFolder(scratch("setter-dialog"));
+        let mut app = settings_in(&folder, |_| {});
+        let stamp = app.settings_stamp();
+        app.open_settings(false);
+        app.form.as_mut().unwrap().title = "Desk".into();
+        app.save_settings();
+        assert!(app.settings_stamp() > stamp);
+        // A mistake in the dialog saves nothing and raises nothing.
+        let stamp = app.settings_stamp();
+        app.open_settings(false);
+        app.form.as_mut().unwrap().interval = "0".into();
+        app.save_settings();
+        assert_eq!(app.settings_stamp(), stamp);
+    }
+
+    #[test]
+    fn the_file_only_settings_can_be_read() {
+        use crate::keys::KeyCombo;
+        let mut settings = test_settings();
+        settings.shell.palette_key = KeyCombo::parse("ctrl-k").unwrap();
+        settings.update_check = true;
+        settings.look.blur = false;
+        let app = Repos::empty(settings);
+        assert_eq!(app.palette_key(), &KeyCombo::parse("ctrl-k").unwrap());
+        assert!(app.update_check());
+        assert!(!app.look().blur);
     }
 
     #[test]

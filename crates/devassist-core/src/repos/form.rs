@@ -47,7 +47,7 @@ impl Field {
             Field::Protocol => "auto follows the clones already in this folder.",
             Field::Watch => "Minutes between pulls of the repositories watched with w.",
             Field::PullRequests => "on saves the commits of every pull request with each fetch.",
-            Field::Title => "Shown in the top left. Empty uses the folder name.",
+            Field::Title => "Shown in the top left. Empty uses DevAssist.",
         }
     }
 
@@ -236,6 +236,14 @@ mod tests {
             None,
             PathBuf::from("devassist.toml"),
         )
+    }
+
+    #[test]
+    fn the_title_hint_says_what_an_empty_title_shows() {
+        assert_eq!(
+            Field::Title.hint(),
+            "Shown in the top left. Empty uses DevAssist."
+        );
     }
 
     #[test]

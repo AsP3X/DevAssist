@@ -30,17 +30,63 @@ pub enum Theme {
 }
 
 impl Theme {
-    fn name(self) -> &'static str {
+    /// The theme's name as the settings file writes it.
+    pub fn name(self) -> &'static str {
         match self {
             Theme::Light => "light",
             Theme::Dark => "dark",
             Theme::System => "system",
         }
     }
+
+    /// The theme a settings file names, in any case. None for a name
+    /// there is no theme of.
+    pub fn from_name(name: &str) -> Option<Theme> {
+        match name.to_ascii_lowercase().as_str() {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            "system" => Some(Theme::System),
+            _ => None,
+        }
+    }
 }
 
 /// The picture behind the window, by name.
 pub const BACKDROPS: [&str; 6] = ["lake", "midday", "golden", "dusk", "night", "forest"];
+
+/// The backdrop that is no one picture: the window picks one by the
+/// clock (`backdrop_at`).
+pub const BACKDROP_BY_TIME: &str = "time";
+
+/// The picture for an hour of the day (0 to 23; later hours go round):
+/// sunrise from 5, midday from 10, golden hour from 16, blue hour from
+/// 19 and night from 22. The forest is only chosen by hand.
+pub fn backdrop_at(hour: u32) -> &'static str {
+    match hour % 24 {
+        5..=9 => "lake",
+        10..=15 => "midday",
+        16..=18 => "golden",
+        19..=21 => "dusk",
+        _ => "night",
+    }
+}
+
+/// Whether `name` is a backdrop the settings file may hold: one of
+/// `BACKDROPS` or `BACKDROP_BY_TIME`, in lowercase.
+fn known_backdrop(name: &str) -> bool {
+    BACKDROPS.contains(&name) || name == BACKDROP_BY_TIME
+}
+
+/// A backdrop as typed, in lowercase, or the sentence that says which
+/// there are.
+pub fn parse_backdrop(text: &str) -> Result<String, String> {
+    let name = text.trim().to_ascii_lowercase();
+    if known_backdrop(&name) {
+        Ok(name)
+    } else {
+        Err("The backdrop is lake, midday, golden, dusk, night, forest or time.".to_string())
+    }
+}
 
 /// How the window looks. The terminal app keeps these settings and does
 /// not use them.
@@ -749,6 +795,18 @@ pub fn save_changes(path: &Path, before: &Saved, after: &Saved) -> Result<(), St
     }
 }
 
+/// Whether the settings file can be read as it is now, before one setting
+/// is written into it: `save_changes` writes over a file it cannot read,
+/// and a file another program or a person broke since should not be lost
+/// that way. No file yet is no mistake. The mistake is the sentence the
+/// start of the program would give.
+pub fn check_file(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    read_config(path).map(|_| ())
+}
+
 /// `after` where it differs from `before`, otherwise `file`. Lists take
 /// over the entries this program added or removed, not the whole list.
 /// Watches and groups of checkouts that are not listed are dropped, as
@@ -817,7 +875,13 @@ fn merge(before: &Saved, after: &Saved, file: Saved) -> Saved {
         ),
         pull_requests: pick(&before.pull_requests, &after.pull_requests, pull_requests),
         shell: pick(&before.shell, &after.shell, shell),
-        look: pick(&before.look, &after.look, look),
+        // The window changes one of these at a time, and another program
+        // may have changed another meanwhile.
+        look: Look {
+            theme: pick(&before.look.theme, &after.look.theme, look.theme),
+            backdrop: pick(&before.look.backdrop, &after.look.backdrop, look.backdrop),
+            blur: pick(&before.look.blur, &after.look.blur, look.blur),
+        },
     };
     merged
         .watched
@@ -1164,17 +1228,12 @@ fn parse_config(text: &str) -> Result<ParsedConfig, String> {
                 parsed.start = Some(place);
             }
             "theme" => {
-                parsed.look.get_or_insert_with(Look::default).theme =
-                    match value.to_ascii_lowercase().as_str() {
-                        "light" => Theme::Light,
-                        "dark" => Theme::Dark,
-                        "system" => Theme::System,
-                        _ => return Err(format!("line {line_no}: theme is light, dark or system")),
-                    };
+                parsed.look.get_or_insert_with(Look::default).theme = Theme::from_name(value)
+                    .ok_or_else(|| format!("line {line_no}: theme is light, dark or system"))?;
             }
             "backdrop" => {
                 let name = value.to_ascii_lowercase();
-                if !BACKDROPS.contains(&name.as_str()) {
+                if !known_backdrop(&name) {
                     return Err(format!(
                         "line {line_no}: backdrop is lake, midday, golden, dusk, night or forest"
                     ));
@@ -1749,6 +1808,66 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_is_found_by_the_name_the_file_gives_it() {
+        for theme in [Theme::Light, Theme::Dark, Theme::System] {
+            assert_eq!(Theme::from_name(theme.name()), Some(theme));
+        }
+        assert_eq!(Theme::from_name("Dark"), Some(Theme::Dark));
+        assert_eq!(Theme::from_name("purple"), None);
+        assert_eq!(Theme::Light.name(), "light");
+    }
+
+    #[test]
+    fn the_backdrop_can_follow_the_time_of_day() {
+        assert_eq!(BACKDROP_BY_TIME, "time");
+        let parsed = parse_config("backdrop = Time\n").unwrap();
+        assert_eq!(parsed.look.map(|look| look.backdrop), Some("time".into()));
+        // It is written down as it is read.
+        let mut saved = saved_from(&ParsedConfig::default());
+        saved.look.backdrop = BACKDROP_BY_TIME.into();
+        let text = render(&saved);
+        assert!(text.contains("backdrop = time\n"), "{text}");
+        assert_eq!(
+            parse_config(&text).unwrap().look.map(|look| look.backdrop),
+            Some("time".into())
+        );
+    }
+
+    #[test]
+    fn the_clock_picks_the_backdrop() {
+        let by_hour: Vec<&str> = (0..24).map(backdrop_at).collect();
+        let mut expected = vec!["night"; 5];
+        expected.extend(["lake"; 5]);
+        expected.extend(["midday"; 6]);
+        expected.extend(["golden"; 3]);
+        expected.extend(["dusk"; 3]);
+        expected.extend(["night"; 2]);
+        assert_eq!(by_hour, expected);
+        // Every one is a picture there is; the forest is only chosen by hand.
+        assert!(by_hour.iter().all(|name| BACKDROPS.contains(name)));
+        assert!(!by_hour.contains(&"forest"));
+        // An hour past the day's end goes round.
+        assert_eq!(backdrop_at(29), "lake");
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_named_before_a_write() {
+        let path = temp_file("check");
+        let _ = fs::remove_file(&path);
+        // No file yet is no mistake.
+        assert_eq!(check_file(&path), Ok(()));
+        fs::write(&path, "theme = dark\n").unwrap();
+        assert_eq!(check_file(&path), Ok(()));
+        fs::write(&path, "theme = purple\n").unwrap();
+        let err = check_file(&path).unwrap_err();
+        let _ = fs::remove_file(&path);
+        assert!(
+            err.ends_with("line 1: theme is light, dark or system"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn the_look_settings_survive_a_save() {
         let look = Look {
             theme: Theme::Light,
@@ -1790,6 +1909,25 @@ mod tests {
         let text = render(&plain);
         assert!(!text.contains("theme") && !text.contains("backdrop") && !text.contains("blur"));
         assert_eq!(parse_config(&text).unwrap().look, None);
+    }
+
+    #[test]
+    fn each_part_of_the_look_is_merged_on_its_own() {
+        let before = saved_from(&ParsedConfig::default());
+        // This program changed the backdrop; another changed the theme.
+        let mut after = before.clone();
+        after.look.backdrop = "night".into();
+        let mut file = before.clone();
+        file.look.theme = Theme::Dark;
+        let merged = merge(&before, &after, file);
+        assert_eq!(
+            merged.look,
+            Look {
+                theme: Theme::Dark,
+                backdrop: "night".into(),
+                blur: true
+            }
+        );
     }
 
     /// A settings file of its own for one test.
