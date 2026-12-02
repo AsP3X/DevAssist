@@ -26,7 +26,8 @@ pub enum UpdateState {
     Failed(String),
 }
 
-/// What the threads report.
+/// What the threads report. Outside the core it is seen only by tests
+/// (`Updater::on_msg`).
 pub enum Msg {
     /// The answer to "is there a newer version?".
     Found(Result<Option<Release>, String>),
@@ -177,9 +178,11 @@ impl UpdateState {
 /// Looks for a newer version and installs it, each on a thread of its
 /// own, and keeps what is known (`state`).
 pub struct Updater {
-    /// What is known. Tests and demos may set it.
+    /// What is known. Public for tests only: a program reads it through
+    /// `state()`, and a demo sets it with `held`.
     pub state: UpdateState,
-    /// A failed look at startup stays quiet; one the user asked for says why.
+    /// A failed look at startup stays quiet; one the user asked for says
+    /// why. Public for tests only; `look(quiet)` sets it.
     pub quiet: bool,
     program: Program,
     /// Finds the GitHub token to ask with, if there is one.
@@ -285,13 +288,19 @@ impl Updater {
         let messages = self.worker.drain();
         let arrived = !messages.is_empty();
         for message in messages {
-            self.on_msg(message);
+            self.take(message);
         }
         arrived
     }
 
-    /// Takes in one report. `drain` calls it for each.
+    /// Takes in one report as if a thread had sent it. For tests only.
+    #[cfg(any(test, feature = "testing"))]
     pub fn on_msg(&mut self, message: Msg) {
+        self.take(message);
+    }
+
+    /// Takes in one report. `drain` calls it for each.
+    fn take(&mut self, message: Msg) {
         match message {
             Msg::Found(result) => {
                 self.state = match result {
@@ -314,10 +323,11 @@ impl Updater {
                 }
             }
             Msg::Done(result) => {
-                let version = match &self.state {
-                    UpdateState::Installing { release, .. } => release.version.clone(),
-                    _ => String::new(),
+                // Only an install under way can end.
+                let UpdateState::Installing { release, .. } = &self.state else {
+                    return;
                 };
+                let version = release.version.clone();
                 self.state = match result {
                     Ok(()) => UpdateState::Installed(version),
                     Err(err) => UpdateState::Failed(err),
@@ -347,10 +357,13 @@ impl Updater {
     }
 
     /// Whether the available version can be installed from here: the
-    /// release carries this program's file for this system.
+    /// release carries this program's file for this system and the
+    /// checksum file to check it with.
     pub fn offers_install(&self) -> bool {
         match &self.state {
-            UpdateState::Available(release) => release.download_for(self.program).is_some(),
+            UpdateState::Available(release) => {
+                release.download_for(self.program).is_some() && release.sums.is_some()
+            }
             _ => false,
         }
     }

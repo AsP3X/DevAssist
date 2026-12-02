@@ -22,8 +22,11 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::sys::http::{self, Profile};
+use crate::sys::paths::same_path;
 
-pub use state::{Action, Button, Mark, Msg, UpdateState, Updater, Words, megabytes};
+#[cfg(any(test, feature = "testing"))]
+pub use state::Msg;
+pub use state::{Action, Button, Mark, UpdateState, Updater, Words, megabytes};
 
 /// The repository whose releases are the updates.
 pub const REPOSITORY: &str = "AsP3X/DevAssist";
@@ -334,12 +337,23 @@ pub fn install_for(
 ) -> Result<(), String> {
     let exe = running_exe()?;
     let folder = exe.parent().unwrap_or(&exe);
-    let mut plan = plan(release, running, folder)?;
-    // The running program is replaced under the name it runs as.
-    if let Some(first) = plan.files.first_mut() {
-        first.target.clone_from(&exe);
-    }
+    let plan = run_as(plan(release, running, folder)?, &exe);
     install_plan(&plan, token, on_progress)
+}
+
+/// The plan with the running program replaced under the name it runs as,
+/// `exe`. If the other program's file is that same file (the running
+/// program was given the other's name), that entry is dropped: one file
+/// is never replaced twice.
+fn run_as(mut plan: Plan, exe: &Path) -> Plan {
+    let mut files = std::mem::take(&mut plan.files).into_iter();
+    if let Some(mut first) = files.next() {
+        first.target = exe.to_path_buf();
+        plan.files.push(first);
+    }
+    plan.files
+        .extend(files.filter(|file| !same_path(&file.target, exe)));
+    plan
 }
 
 fn running_exe() -> Result<PathBuf, String> {
@@ -410,7 +424,7 @@ fn install_plan_from(
     let fresh: Vec<PathBuf> = plan
         .files
         .iter()
-        .map(|file| sibling(&file.target, "new"))
+        .map(|file| fresh_for(&file.target))
         .collect();
     let total: u64 = plan.files.iter().map(|file| file.asset.size).sum();
 
@@ -440,7 +454,7 @@ fn install_plan_from(
             .zip(&plan.files)
             .map(|(fresh, file)| (fresh.as_path(), file.target.as_path()))
             .collect();
-        swap_all(&pairs)
+        swap_all(&pairs, &mut |from, to| fs::rename(from, to))
     };
     let result = fetch_and_check();
     if result.is_err() {
@@ -465,28 +479,49 @@ fn cannot_write(err: &std::io::Error, fresh: &Path, target: &Path, page: &str) -
     }
 }
 
-/// Puts each `(fresh, target)` in place in order. When one fails, the
-/// ones before it are put back as they were, last first.
-fn swap_all(pairs: &[(&Path, &Path)]) -> Result<(), String> {
+/// How a file is renamed: `fs::rename`, or a test's own.
+type Rename<'a> = &'a mut dyn FnMut(&Path, &Path) -> std::io::Result<()>;
+
+/// How many names an old copy may be moved aside under: `.old`, `.old1`
+/// up to `.old9`.
+const ASIDE_NAMES: usize = 10;
+
+/// Where this process downloads the new version of `target`:
+/// `devassist.exe.<pid>.new`, so two programs installing at once never
+/// write the same file.
+fn fresh_for(target: &Path) -> PathBuf {
+    sibling(target, &format!("{}.new", std::process::id()))
+}
+
+/// Puts each `(fresh, target)` in place in order; the first is the
+/// running program. When one fails, the ones before it are put back as
+/// they were, last first.
+fn swap_all(pairs: &[(&Path, &Path)], rename: Rename) -> Result<(), String> {
+    let mut asides: Vec<PathBuf> = Vec::new();
     for (index, (fresh, target)) in pairs.iter().enumerate() {
-        if let Err(err) = swap_in(fresh, target) {
-            let mut said = err;
-            for (_, done) in pairs[..index].iter().rev() {
-                if let Err(back) = fs::rename(sibling(done, "old"), done) {
-                    said.push_str(&format!(
-                        " {} could not be put back: {back}",
-                        done.display()
-                    ));
+        match swap_aside(fresh, target, index == 0, rename) {
+            Ok(aside) => asides.push(aside),
+            Err(err) => {
+                let mut said = err;
+                for (aside, (_, done)) in asides.iter().zip(pairs).rev() {
+                    if let Err(back) = rename(aside, done) {
+                        said.push_str(&format!(
+                            " and {} could not be put back: {back}",
+                            file_name(done)
+                        ));
+                    }
                 }
+                return Err(said);
             }
-            return Err(said);
         }
     }
     Ok(())
 }
 
-/// Removes what an earlier update left beside the program: its own
-/// `.old` and `.new`, and the `.old` of the other program beside it.
+/// Removes what an earlier update left beside the program: its own old
+/// copies and every unfinished download of both programs. Another
+/// program's old copies go only while that program's own file is there:
+/// otherwise an old copy may be the only one left.
 pub fn clean_up() {
     if let Ok(exe) = std::env::current_exe() {
         clean_up_beside(&exe);
@@ -494,12 +529,45 @@ pub fn clean_up() {
 }
 
 fn clean_up_beside(exe: &Path) {
-    let _ = fs::remove_file(sibling(exe, "old"));
-    let _ = fs::remove_file(sibling(exe, "new"));
-    // The other program's `.new` may be a download it is making right now.
-    if let Some(folder) = exe.parent() {
-        for program in Program::ALL {
-            let _ = fs::remove_file(sibling(&folder.join(program.file_name()), "old"));
+    let Some(folder) = exe.parent() else {
+        return;
+    };
+    let fold = |text: &str| {
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text.to_string()
+        }
+    };
+    let own = fold(&file_name(exe));
+    let mut bases = vec![own.clone()];
+    for program in Program::ALL {
+        let name = fold(program.file_name());
+        if !bases.contains(&name) {
+            bases.push(name);
+        }
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let digits = |text: &str| text.chars().all(|ch| ch.is_ascii_digit());
+    for entry in entries.flatten() {
+        let name = fold(&entry.file_name().to_string_lossy());
+        for base in &bases {
+            let Some(rest) = name
+                .strip_prefix(base.as_str())
+                .and_then(|rest| rest.strip_prefix('.'))
+            else {
+                continue;
+            };
+            let unfinished = rest == "new"
+                || rest
+                    .strip_suffix(".new")
+                    .is_some_and(|pid| !pid.is_empty() && digits(pid));
+            let old = rest.strip_prefix("old").is_some_and(digits);
+            if unfinished || (old && (*base == own || folder.join(base).is_file())) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -518,23 +586,65 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
+/// The file name of `path`, for a sentence.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The first name `exe` can be moved aside under: `.old`, `.old1`, … An
+/// old copy left there is removed first; one still running cannot be, and
+/// the next name is tried.
+fn free_aside(exe: &Path) -> Option<PathBuf> {
+    (0..ASIDE_NAMES).find_map(|number| {
+        let suffix = if number == 0 {
+            "old".to_string()
+        } else {
+            format!("old{number}")
+        };
+        let aside = sibling(exe, &suffix);
+        let _ = fs::remove_file(&aside);
+        fs::symlink_metadata(&aside).is_err().then_some(aside)
+    })
+}
+
 /// Puts `fresh` where `exe` is. `exe` is moved aside first, and moved back
 /// if the new file cannot take its place.
 pub fn swap_in(fresh: &Path, exe: &Path) -> Result<(), String> {
-    let old = sibling(exe, "old");
-    let _ = fs::remove_file(&old);
-    fs::rename(exe, &old)
-        .map_err(|err| format!("could not move the running program aside: {err}"))?;
-    if let Err(err) = fs::rename(fresh, exe) {
-        let _ = fs::rename(&old, exe);
-        return Err(format!("could not put the new version in place: {err}"));
+    swap_aside(fresh, exe, true, &mut |from, to| fs::rename(from, to)).map(|_| ())
+}
+
+/// `swap_in`, saying where the old file went. `running` is whether `exe`
+/// is the running program; another program's file is named when it
+/// cannot be moved aside.
+fn swap_aside(fresh: &Path, exe: &Path, running: bool, rename: Rename) -> Result<PathBuf, String> {
+    let aside_failed = |err: &dyn std::fmt::Display| {
+        if running {
+            format!("could not move the running program aside: {err}")
+        } else {
+            format!("could not move {} aside: {err}", file_name(exe))
+        }
+    };
+    let aside = free_aside(exe).ok_or_else(|| aside_failed(&"every name beside it is taken"))?;
+    rename(exe, &aside).map_err(|err| aside_failed(&err))?;
+    if let Err(err) = rename(fresh, exe) {
+        let mut said = format!("could not put the new version in place: {err}");
+        if let Err(back) = rename(&aside, exe) {
+            said.push_str(&format!(
+                " and {} could not be put back: {back}",
+                file_name(exe)
+            ));
+        }
+        return Err(said);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(exe, fs::Permissions::from_mode(0o755));
     }
-    Ok(())
+    Ok(aside)
 }
 
 /// The SHA-256 a checksum file lists for `name`. Lines read
@@ -1148,20 +1258,20 @@ mod tests {
         let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
         assert!(reaches_nothing(|| {
             let folder = both_programs();
-            // The terminal app cannot be moved aside: something that is no
-            // file has the name it would move to.
-            let blocker = sibling(&folder.program(Program::Terminal), "old");
-            fs::create_dir_all(&blocker).unwrap();
-            fs::write(blocker.join("inside"), "x").unwrap();
+            // The terminal app cannot be moved aside: every name it could
+            // move to is taken by something that cannot be removed.
+            let terminal = Program::Terminal.file_name();
+            let blockers = block_every_aside(&folder.program(Program::Terminal));
 
             let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
             let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
             let err = install_plan_from(&plan, &mut fake, |_, _| {}).unwrap_err();
-            assert!(
-                err.starts_with("could not move the running program aside"),
-                "{err}"
+            // The other program's file is named, not "the running program".
+            assert_eq!(
+                err,
+                format!("could not move {terminal} aside: every name beside it is taken")
             );
-            // Both programs are as they were, and only the blocker is new.
+            // Both programs are as they were, and only the blockers are new.
             assert_eq!(
                 fs::read_to_string(folder.program(Program::Window)).unwrap(),
                 "old window"
@@ -1170,15 +1280,164 @@ mod tests {
                 fs::read_to_string(folder.program(Program::Terminal)).unwrap(),
                 "old terminal"
             );
-            let terminal = Program::Terminal.file_name();
-            let mut expected = vec![
-                terminal.to_string(),
-                format!("{terminal}.old"),
-                Program::Window.file_name().to_string(),
-            ];
+            let mut expected = blockers;
+            expected.push(terminal.to_string());
+            expected.push(Program::Window.file_name().to_string());
             expected.sort();
             assert_eq!(folder.names(), expected);
         }));
+    }
+
+    /// Fills every name `exe` could be moved aside under with a folder
+    /// that has a file in it, so it cannot be removed. The names, sorted.
+    fn block_every_aside(exe: &Path) -> Vec<String> {
+        (0..ASIDE_NAMES)
+            .map(|number| {
+                let suffix = if number == 0 {
+                    "old".to_string()
+                } else {
+                    format!("old{number}")
+                };
+                let blocker = sibling(exe, &suffix);
+                fs::create_dir_all(&blocker).unwrap();
+                fs::write(blocker.join("inside"), "x").unwrap();
+                file_name(&blocker)
+            })
+            .collect()
+    }
+
+    /// A rename that fails for the moves listed as `(from, to)`, and
+    /// renames everything else.
+    fn failing(moves: Vec<(PathBuf, PathBuf)>) -> impl FnMut(&Path, &Path) -> std::io::Result<()> {
+        move |from, to| {
+            if moves.iter().any(|(a, b)| a == from && b == to) {
+                Err(std::io::Error::other("made up"))
+            } else {
+                fs::rename(from, to)
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_copy_still_in_use_does_not_block_the_update() {
+        let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        assert!(reaches_nothing(|| {
+            let folder = both_programs();
+            // An old terminal app still runs from `.old`: it cannot be
+            // removed. A folder with a file in it stands in for it.
+            let terminal = folder.program(Program::Terminal);
+            let in_use = sibling(&terminal, "old");
+            fs::create_dir_all(&in_use).unwrap();
+            fs::write(in_use.join("inside"), "x").unwrap();
+
+            let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+            let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
+            install_plan_from(&plan, &mut fake, |_, _| {}).unwrap();
+            assert_eq!(fs::read(&terminal).unwrap(), content(TERMINAL_FILE));
+            // The program that was replaced now waits under the next name.
+            assert_eq!(
+                fs::read_to_string(sibling(&terminal, "old1")).unwrap(),
+                "old terminal"
+            );
+            assert!(in_use.join("inside").is_file());
+        }));
+    }
+
+    #[test]
+    fn a_move_back_that_fails_is_said() {
+        let folder = both_programs();
+        let exe = folder.program(Program::Terminal);
+        let fresh = fresh_for(&exe);
+        fs::write(&fresh, "new terminal").unwrap();
+        let aside = sibling(&exe, "old");
+        // The new file cannot take the place, and the old one cannot go
+        // back either.
+        let mut rename = failing(vec![
+            (fresh.clone(), exe.clone()),
+            (aside.clone(), exe.clone()),
+        ]);
+        let err = swap_aside(&fresh, &exe, true, &mut rename).unwrap_err();
+        let name = Program::Terminal.file_name();
+        assert_eq!(
+            err,
+            format!(
+                "could not put the new version in place: made up and {name} could not be put \
+                 back: made up"
+            )
+        );
+        // The program now lies only under its old name, as the sentence says.
+        assert!(!exe.exists());
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "old terminal");
+    }
+
+    #[test]
+    fn a_rollback_that_fails_is_said() {
+        let folder = both_programs();
+        let window = folder.program(Program::Window);
+        let terminal = folder.program(Program::Terminal);
+        let (new_window, new_terminal) = (fresh_for(&window), fresh_for(&terminal));
+        fs::write(&new_window, "new window").unwrap();
+        fs::write(&new_terminal, "new terminal").unwrap();
+        // The window is swapped in; the terminal app cannot be moved aside;
+        // the window's old copy cannot be put back.
+        let mut rename = failing(vec![
+            (terminal.clone(), sibling(&terminal, "old")),
+            (sibling(&window, "old"), window.clone()),
+        ]);
+        let err = swap_all(
+            &[(&new_window, &window), (&new_terminal, &terminal)],
+            &mut rename,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "could not move {} aside: made up and {} could not be put back: made up",
+                Program::Terminal.file_name(),
+                Program::Window.file_name()
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(sibling(&window, "old")).unwrap(),
+            "old window"
+        );
+    }
+
+    #[test]
+    fn each_download_has_a_name_of_its_own_process() {
+        let target = Path::new("folder").join("devassist.exe");
+        assert_eq!(
+            fresh_for(&target),
+            Path::new("folder").join(format!("devassist.exe.{}.new", std::process::id()))
+        );
+    }
+
+    #[test]
+    fn a_program_given_the_others_name_is_replaced_once() {
+        let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        let folder = both_programs();
+        let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+        assert_eq!(plan.files.len(), 2);
+
+        // The window runs from a file named like the terminal app (in
+        // other letters on Windows): only that one file is replaced.
+        let terminal = folder.program(Program::Terminal);
+        let running_as = if cfg!(windows) {
+            PathBuf::from(terminal.to_string_lossy().to_uppercase())
+        } else {
+            terminal.clone()
+        };
+        let once = run_as(plan.clone(), &running_as);
+        assert_eq!(once.files.len(), 1);
+        assert_eq!(once.files[0].program, Program::Window);
+        assert_eq!(once.files[0].target, running_as);
+
+        // Run from its own file, both stay.
+        let window = folder.program(Program::Window);
+        let both = run_as(plan, &window);
+        assert_eq!(both.files.len(), 2);
+        assert_eq!(both.files[0].target, window);
+        assert_eq!(both.files[1].target, terminal);
     }
 
     #[test]
@@ -1255,20 +1514,48 @@ mod tests {
         let folder = both_programs();
         let window = folder.program(Program::Window);
         let terminal = folder.program(Program::Terminal);
-        for path in [
-            sibling(&window, "old"),
-            sibling(&window, "new"),
-            sibling(&terminal, "old"),
-            sibling(&terminal, "new"),
-        ] {
-            fs::write(path, "left").unwrap();
+        let left = |path: PathBuf| fs::write(path, "left").unwrap();
+        for exe in [&window, &terminal] {
+            for suffix in ["old", "old1", "old9", "new", "4242.new"] {
+                left(sibling(exe, suffix));
+            }
+            // Not what an update leaves: these stay.
+            left(sibling(exe, "older"));
+            left(sibling(exe, "x.new"));
         }
+        left(folder.0.join("notes.txt"));
         clean_up_beside(&window);
-        let terminal_name = Program::Terminal.file_name();
+        let (window_name, terminal_name) =
+            (Program::Window.file_name(), Program::Terminal.file_name());
         let mut expected = vec![
             terminal_name.to_string(),
-            // The terminal app may be downloading it right now.
-            format!("{terminal_name}.new"),
+            format!("{terminal_name}.older"),
+            format!("{terminal_name}.x.new"),
+            window_name.to_string(),
+            format!("{window_name}.older"),
+            format!("{window_name}.x.new"),
+            "notes.txt".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(folder.names(), expected);
+    }
+
+    #[test]
+    fn an_old_copy_that_may_be_the_only_one_stays() {
+        // The terminal app's file is gone: its old copy may be all there
+        // is of it. Its unfinished download still goes.
+        let folder = Folder::new();
+        let window = folder.program(Program::Window);
+        let terminal = folder.program(Program::Terminal);
+        fs::write(&window, "window").unwrap();
+        fs::write(sibling(&terminal, "old"), "the only terminal").unwrap();
+        fs::write(sibling(&terminal, "old2"), "an older terminal").unwrap();
+        fs::write(sibling(&terminal, "77.new"), "half").unwrap();
+        clean_up_beside(&window);
+        let name = Program::Terminal.file_name();
+        let mut expected = vec![
+            format!("{name}.old"),
+            format!("{name}.old2"),
             Program::Window.file_name().to_string(),
         ];
         expected.sort();
@@ -1388,6 +1675,20 @@ mod tests {
 
         updater.on_msg(Msg::Found(Ok(Some(made_up(&[TERMINAL_FILE, WINDOW_FILE])))));
         assert_eq!(updater.offers_install(), SYSTEM_HAS_DOWNLOADS);
+
+        // Without a checksum file the download could not be checked:
+        // the page is offered instead.
+        let mut unsummed = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        unsummed.sums = None;
+        updater.on_msg(Msg::Found(Ok(Some(unsummed))));
+        assert!(!updater.offers_install());
+
+        // An install that ends when none runs changes nothing.
+        let shown = updater.state().clone();
+        updater.on_msg(Msg::Done(Ok(())));
+        assert_eq!(updater.state(), &shown);
+        updater.on_msg(Msg::Done(Err("late".into())));
+        assert_eq!(updater.state(), &shown);
 
         updater.state = UpdateState::Installing {
             release: made_up(&[]),
