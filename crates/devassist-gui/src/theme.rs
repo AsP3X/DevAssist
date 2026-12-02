@@ -768,6 +768,61 @@ pub const SWITCH_KNOB: f32 = 14.0;
 /// The strength of the text colour a switch that is off is filled with.
 pub const SWITCH_OFF_OPACITY: f32 = 0.28;
 
+/// The height of a heading row of Settings' detail (the drawing's `heading`: "Theme", "Backdrop").
+pub const APPEARANCE_HEADING: f32 = 24.0;
+/// The gap under a heading, before its tiles, and between two tiles of a row (the drawing's `gap: 12`).
+pub const APPEARANCE_GAP: f32 = 12.0;
+/// The height of a theme tile's picture (the drawing's `TILE_H`).
+pub const APPEARANCE_THEME_HEIGHT: f32 = 136.0;
+/// The height of a backdrop tile's picture (the drawing's `thumb`).
+pub const APPEARANCE_BACKDROP_HEIGHT: f32 = 68.0;
+/// The round of a tile's picture.
+pub const APPEARANCE_TILE_RADIUS: f32 = 12.0;
+/// The gap between a tile's picture and its words.
+pub const APPEARANCE_TEXT_GAP: f32 = 8.0;
+/// The height of a tile's first line (its name, 14 point), as the drawing lays it out (`09-settings.png`).
+pub const APPEARANCE_LABEL_LINE: f32 = 17.0;
+/// The gap between a tile's two lines.
+pub const APPEARANCE_LINE_GAP: f32 = 2.0;
+/// The height of a tile's second line (12 point, quiet), as the drawing lays it out.
+pub const APPEARANCE_ABOUT_LINE: f32 = 14.0;
+/// The width of the accent's ring around the chosen tile, inside its edge.
+pub const APPEARANCE_RING: f32 = 2.0;
+/// The chosen theme's tick: a round of the accent this wide, in its picture's top right corner.
+pub const APPEARANCE_TICK: f32 = 20.0;
+/// How far the tick stands in from its picture's top and right edge.
+pub const APPEARANCE_TICK_INSET: f32 = 8.0;
+/// The size of the check in the tick.
+pub const APPEARANCE_TICK_ICON: f32 = 12.0;
+/// The height of the foot row ("Blur the backdrop" and its switch).
+pub const APPEARANCE_FOOT: f32 = 32.0;
+/// The room beside a switch (its hit area is the switch with this much more at each side).
+pub const APPEARANCE_SWITCH_ROOM: f32 = 4.0;
+/// The mock window in a theme tile: how far its parts stand in from the picture's edge.
+pub const MOCK_INSET: f32 = 8.0;
+/// The mock window's sidebar: its width.
+pub const MOCK_SIDEBAR: f32 = 48.0;
+/// Where the mock window's bar and panel start, from the picture's left edge.
+pub const MOCK_CONTENT_LEFT: f32 = 64.0;
+/// The mock window's bar: its width and height.
+pub const MOCK_BAR: [f32; 2] = [72.0, 12.0];
+/// Where the mock window's panel starts, from the picture's top.
+pub const MOCK_PANEL_TOP: f32 = 28.0;
+/// The round of the mock window's parts.
+pub const MOCK_RADIUS: f32 = 4.0;
+/// The mock window's fills in the light theme (`$mock-light`, #ffffffd9).
+pub const MOCK_LIGHT: Color32 = Color32::from_rgba_unmultiplied_const(0xff, 0xff, 0xff, 0xd9);
+/// The mock window's fills in the dark theme (`$mock-dark`, #111a2bd9).
+pub const MOCK_DARK: Color32 = Color32::from_rgba_unmultiplied_const(0x11, 0x1a, 0x2b, 0xd9);
+/// What dims the picture of the dark theme (`$mock-night`, #060d1899).
+pub const MOCK_NIGHT: Color32 = Color32::from_rgba_unmultiplied_const(0x06, 0x0d, 0x18, 0x99);
+/// The size, in pixels, of the small picture of each backdrop the tiles show (a third of the photo's 1440 by 900):
+/// sharp enough for a theme tile at twice the points. Tuning, not design.
+pub const TILE_PICTURE: [u32; 2] = [480, 300];
+/// How long a frame of Appearance waits before it looks again whether the tiles' pictures are made (only while the
+/// thread that makes them, once, is at work). Tuning, not design.
+pub const TILE_PICTURE_POLL: Duration = Duration::from_millis(100);
+
 /// The words that report a failure on a selected task's row (the progress dialog's and the Last update page's) in the
 /// dark mode: the danger colour [`Palette::danger`] (#ffc8c1, HSL about 7 degrees, 100 percent, 88 percent) with its
 /// lightness raised to about 99 percent, hue and saturation kept: the least step that holds 4.5 on the selection's

@@ -78,6 +78,20 @@ pub fn notice_kept(notice: Option<String>, session: &Session) -> Option<String> 
     notice.filter(|_| !matches!(session, Session::Live(_)))
 }
 
+/// The look of this frame: the settings of `session` (the default look while nothing is loaded), with `overrides` (the
+/// command line's) over them, the computer's theme as `ctx` hears it now (it may change at any time, at sunset say), and
+/// the hour of `clock`. Worked out at every frame, so a setting changed in Settings, a settings file read again or a
+/// change of the computer's theme shows in the next frame, through one bake. While the backdrop follows the time,
+/// asks for one frame when the hour changes, and for no other.
+pub(crate) fn look_now(ctx: &egui::Context, session: &Session, overrides: &launch::Overrides, clock: launch::Clock) -> launch::Shown {
+    let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
+    let shown = launch::look(session.repos().map(Repos::look), overrides, system_dark, clock.hour);
+    if shown.by_time {
+        ctx.request_repaint_after(clock.to_next);
+    }
+    shown
+}
+
 /// Whether the built-in files are usable ([`assets::check`]): known already, or being found out on a thread.
 pub enum Checked {
     /// The answer.
@@ -125,8 +139,8 @@ pub fn run(launch: Launch, settings: Result<Settings, String>, checked: Checked)
     }
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
     // The backdrops the window can open on are decoded while the window is made.
-    let looks = [launch::look(settings.clone(), &launch, false), launch::look(settings.clone(), &launch, true)];
-    let baker = Baker::decoding(&[looks[0].1.as_str(), looks[1].1.as_str()]);
+    let [light, dark] = launch::first_looks(&settings, &launch.overrides(), launch::Clock::now());
+    let baker = Baker::decoding(&[light.backdrop.as_str(), dark.backdrop.as_str()]);
     bench::mark("the backdrops' decoding is started");
     // What the check said, when it is why no window opened: eframe's own error would wrap the sentence in its words.
     let failed = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -154,8 +168,6 @@ pub fn run(launch: Launch, settings: Result<Settings, String>, checked: Checked)
 
 /// The open window.
 pub struct App {
-    /// The look while the system asks for light, and while it asks for dark: mode, backdrop key and blur.
-    looks: [(Mode, String, bool); 2],
     /// The glass's pictures.
     baker: Baker,
     /// The mode egui's own visuals were last set for.
@@ -190,12 +202,10 @@ impl App {
         if let Some(state) = &cc.wgpu_render_state {
             gpu::install(state.device.clone(), state.queue.clone());
         }
-        let looks = [launch::look(settings.clone(), launch, false), launch::look(settings.clone(), launch, true)];
         let notice = window_warning(&settings);
         let session = Session::start(settings, launch);
         bench::mark("the session is started");
         App {
-            looks,
             baker,
             visuals: None,
             shot: launch.screenshot.clone().map(screenshot::Job::new),
@@ -247,9 +257,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         resize_edges(&ctx);
-        // The system can change its look at any time (at sunset, say), so it is asked every frame.
-        let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
-        let (mode, backdrop, blur) = self.looks[usize::from(system_dark)].clone();
+        let shown = look_now(&ctx, &self.session, self.pages.panels.overrides(), launch::Clock::now());
+        let mode = shown.mode;
         if self.visuals != Some(mode) {
             self.visuals = Some(mode);
             // egui follows the system's theme by default; pinned to the window's mode, its own defaults match
@@ -277,7 +286,7 @@ impl eframe::App for App {
         for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
             wants.add(want);
         }
-        let scene = Scene { size: size.into(), pixels_per_point: ctx.pixels_per_point(), mode, backdrop, blur };
+        let scene = Scene { size: size.into(), pixels_per_point: ctx.pixels_per_point(), mode, backdrop: shown.backdrop.clone(), blur: shown.blur };
         // The wallpaper first, stretched over the window, then each glass pane; each shows only its own part of
         // its texture (`uv`), or the backdrop behind a pane would sit shifted against the wallpaper. A dialog's or a
         // menu's pane is not painted here, under the screen, but on its overlay, over the scrim (`overlay::glass`).
@@ -299,7 +308,7 @@ impl eframe::App for App {
         });
         // Over everything but the window's own top row: the window's panel or the dialog, also one the screen asked for
         // in this frame. The dialogs' end fades out what went from the overlay, so they come last.
-        panels::after(&ctx, panel, &mut self.session, &drawn, mode, &mut self.pages.panels);
+        panels::after(&ctx, panel, &mut self.session, &drawn, &shown, &mut self.pages.panels);
         // A settings file read again without its mistake ("Read it again") ends the warning about it.
         self.notice = notice_kept(self.notice.take(), &self.session);
         dialogs::after(&ctx, dialog, self.session.repos_mut(), &drawn, mode, &mut self.dialogs);
@@ -848,6 +857,12 @@ pub(crate) mod tests {
         clips: Vec<(String, egui::Rect)>,
         /// Where the last frame painted its panes: each shape with a picture of its own (glass, the frosted sheet).
         panes: Vec<egui::Rect>,
+        /// What the computer says its theme is, in every frame (none: it says nothing, which is light).
+        pub(crate) system: Option<egui::Theme>,
+        /// The clock the frames read the hour from.
+        pub(crate) clock: launch::Clock,
+        /// The look the last frame showed.
+        pub(crate) look: launch::Shown,
     }
 
     /// How long one frame of a [`Running`] window took: its egui pass (the bake in it included), the bake alone, and the
@@ -882,6 +897,10 @@ pub(crate) mod tests {
                 inks: Vec::new(),
                 clips: Vec::new(),
                 panes: Vec::new(),
+                system: None,
+                // Noon, half an hour before one.
+                clock: launch::Clock::at(std::time::Duration::from_mins(12 * 60 + 30), 0),
+                look: launch::look(None, &launch::Overrides::default(), false, 12),
             }
         }
 
@@ -889,15 +908,18 @@ pub(crate) mod tests {
         pub(crate) fn frame(&mut self, after: f64, events: Vec<egui::Event>) {
             self.time += after;
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
-            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
-            let made = self.baker.counts();
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, system_theme: self.system, ..Default::default() };
+            let counted = self.baker.counts();
             let (pages, session, dialogs, baker) = (&mut self.pages, &mut self.session, &mut self.dialogs, &mut self.baker);
-            let (size, time) = (self.size, self.time);
+            let (size, time, clock) = (self.size, self.time, self.clock);
             let mut wanted = Vec::new();
+            let mut look = self.look.clone();
             let mut bake = std::time::Duration::ZERO;
             let start = Instant::now();
             let mut output = self.ctx.clone().run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
+                let shown = look_now(&ctx, session, pages.panels.overrides(), clock);
+                let mode = shown.mode;
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
                 let dialog = dialogs::before(&ctx, session.repos(), pages.menu_anchor(), dialogs);
@@ -906,7 +928,7 @@ pub(crate) mod tests {
                 for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
                     wants.add(want);
                 }
-                let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
+                let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode, backdrop: shown.backdrop.clone(), blur: shown.blur };
                 let baking = Instant::now();
                 let drawn = baker.frame(&ctx, &scene, wants.as_slice(), std::time::Duration::from_secs_f64(time));
                 bake = baking.elapsed();
@@ -916,13 +938,13 @@ pub(crate) mod tests {
                     painter.add(mesh);
                 }
                 let sheet = baker.sheet(Surface::Panel);
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new())
-                    .show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), Mode::Light, None));
-                panels::after(&ctx, panel, session, &drawn, Mode::Light, &mut pages.panels);
-                dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, Mode::Light, dialogs);
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), mode, None));
+                panels::after(&ctx, panel, session, &drawn, &shown, &mut pages.panels);
+                dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, mode, dialogs);
                 wanted = wants.as_slice().to_vec();
+                look = shown;
             });
+            self.look = look;
             let pass = start.elapsed();
             self.delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
             self.repaint = self.delay.is_zero();
@@ -930,7 +952,7 @@ pub(crate) mod tests {
             if self.measure {
                 let start = Instant::now();
                 let primitives = self.ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
-                self.took = Took { pass, bake, tessellate: start.elapsed(), baked: self.baker.counts() != made };
+                self.took = Took { pass, bake, tessellate: start.elapsed(), baked: self.baker.counts() != counted };
                 drop(primitives);
                 output.drop_without_applying_deltas();
                 return;
@@ -1536,6 +1558,8 @@ pub(crate) mod tests {
     /// The window's own overlays, as `--show` opens them (Settings over the demo, and over a broken settings file), at
     /// rest: each asks for no frame.
     fn panel_shows_at_rest() {
+        // Appearance's tiles once their pictures are made: until then a frame looks again a little later.
+        crate::baker::wait_for_tile_pictures();
         for name in demo::PANEL_SHOWS {
             let launch = Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
             let mut window = Running::new(true, true, Session::start(Err("ignored in a demo".into()), &launch));

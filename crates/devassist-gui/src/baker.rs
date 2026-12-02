@@ -165,6 +165,68 @@ pub(crate) fn decode(key: &str) -> Option<RgbaImage> {
     }
 }
 
+/// The small pictures of the backdrops Settings' tiles show, in the order of `devassist_core::config::BACKDROPS` (`None`
+/// for one that did not decode): made once in the process, on a thread of their own ([`tile_pictures`]).
+static TILE_PICTURES: std::sync::OnceLock<Vec<Option<egui::ColorImage>>> = std::sync::OnceLock::new();
+/// Starts the thread that makes [`TILE_PICTURES`], once.
+static TILE_PICTURES_STARTED: std::sync::Once = std::sync::Once::new();
+
+/// The small picture of the backdrop `key`: its photo decoded as the wallpaper's is ([`decode`]) and scaled to
+/// [`theme::TILE_PICTURE`].
+fn tile_picture(key: &str) -> Option<egui::ColorImage> {
+    let photo = decode(key)?;
+    let [w, h] = theme::TILE_PICTURE;
+    let small = imageops::resize(&photo, w, h, FilterType::Triangle);
+    let size = [usize::try_from(w).ok()?, usize::try_from(h).ok()?];
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()))
+}
+
+/// Makes the tiles' pictures on a thread of its own, the first time it is called; later calls do nothing. A thread
+/// the system does not give leaves the tiles without pictures (they show their plain fill).
+fn start_tile_pictures() {
+    TILE_PICTURES_STARTED.call_once(|| {
+        let made = std::thread::Builder::new().spawn(|| {
+            let _ = TILE_PICTURES.set(devassist_core::config::BACKDROPS.iter().map(|key| tile_picture(key)).collect());
+        });
+        if made.is_err() {
+            let _ = TILE_PICTURES.set(Vec::new());
+        }
+    });
+}
+
+/// The textures of the tiles' pictures on `ctx`, by backdrop in the order of `devassist_core::config::BACKDROPS`, once
+/// they are made: the pictures are made once in the process on a thread of their own (asked for here the first time),
+/// and each context loads them into textures once, when they are there, and keeps them. Never decodes in the frame:
+/// until they are made it gives `None` and asks for a frame a little later ([`theme::TILE_PICTURE_POLL`]).
+#[must_use]
+pub fn tile_textures(ctx: &Context) -> Option<std::sync::Arc<Vec<Option<TextureHandle>>>> {
+    let id = egui::Id::unique("baker-tile-textures");
+    if let Some(kept) = ctx.data(|data| data.get_temp::<std::sync::Arc<Vec<Option<TextureHandle>>>>(id)) {
+        return Some(kept);
+    }
+    start_tile_pictures();
+    let Some(pictures) = TILE_PICTURES.get() else {
+        ctx.request_repaint_after(theme::TILE_PICTURE_POLL);
+        return None;
+    };
+    let textures: Vec<Option<TextureHandle>> = pictures
+        .iter()
+        .zip(devassist_core::config::BACKDROPS)
+        .map(|(picture, key)| picture.clone().map(|picture| ctx.load_texture(format!("tile-{key}"), picture, TextureOptions::LINEAR)))
+        .collect();
+    let kept = std::sync::Arc::new(textures);
+    ctx.data_mut(|data| data.insert_temp(id, std::sync::Arc::clone(&kept)));
+    Some(kept)
+}
+
+/// Waits until the tiles' pictures are made (starting their thread if no one has): for the tests and pictures that
+/// draw Appearance as a person sees it once they are there.
+#[cfg(test)]
+pub(crate) fn wait_for_tile_pictures() {
+    start_tile_pictures();
+    TILE_PICTURES.wait();
+}
+
 /// `photo` scaled to cover `w` by `h` pixels and cut to them about its middle, in display colours.
 fn cover(photo: &RgbaImage, w: usize, h: usize) -> Option<Bitmap> {
     let (photo_w, photo_h) = photo.dimensions();

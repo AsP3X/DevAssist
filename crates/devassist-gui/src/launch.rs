@@ -1,8 +1,9 @@
 //! What the window is started with: its command line, and the look it opens in.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use devassist_core::config::{BACKDROPS, Look, Settings};
+use devassist_core::config::{BACKDROP_BY_TIME, BACKDROPS, Look, Settings, backdrop_at};
 
 use crate::demo;
 use crate::shell::Page;
@@ -127,16 +128,103 @@ impl Launch {
     }
 }
 
-/// The mode, backdrop key and blur the window opens in: the settings' look (the default one when they could
-/// not be read), with what `launch` asks for over it. `system_dark` is whether the system asks for dark. A
-/// backdrop key that names no backdrop gives the default backdrop.
+/// What the command line sets of the look, over whatever the settings say: `--light` or `--dark`, `--backdrop`,
+/// `--no-blur`. A control of Settings that one of them sets is off, and says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// Light or dark (`--light`, `--dark`).
+    pub mode: Option<Mode>,
+    /// The backdrop's key (`--backdrop`).
+    pub backdrop: Option<String>,
+    /// The backdrop is not blurred (`--no-blur`).
+    pub no_blur: bool,
+}
+
+impl Launch {
+    /// What this command line sets of the look.
+    #[must_use]
+    pub fn overrides(&self) -> Overrides {
+        Overrides { mode: self.mode, backdrop: self.backdrop.clone(), no_blur: self.no_blur }
+    }
+}
+
+/// The hour of the day on the computer's clock, as the backdrop that follows the time needs it: the hour (0 to 23),
+/// and how long until the next hour starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// The hour, 0 to 23.
+    pub hour: u32,
+    /// How long until the next hour starts.
+    pub to_next: Duration,
+}
+
+impl Clock {
+    /// The clock at `since_epoch` (time since 1970), `offset` seconds ahead of UTC.
+    #[must_use]
+    pub fn at(since_epoch: Duration, offset: i64) -> Clock {
+        let seconds = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX).saturating_add(offset).rem_euclid(SECONDS_A_DAY);
+        let into_hour = seconds % SECONDS_AN_HOUR;
+        let hour = u32::try_from(seconds / SECONDS_AN_HOUR).unwrap_or_default();
+        let left = Duration::from_secs(u64::try_from(SECONDS_AN_HOUR - into_hour).unwrap_or_default());
+        let to_next = left.saturating_sub(Duration::from_nanos(u64::from(since_epoch.subsec_nanos()))).max(Duration::from_millis(1));
+        Clock { hour, to_next }
+    }
+
+    /// The clock now. The hour is the computer's in UTC: nothing the window may use without a new dependency or
+    /// `unsafe` tells it the computer's time zone (see the plan's Task 4 report).
+    #[must_use]
+    pub fn now() -> Clock {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        Clock::at(since, 0)
+    }
+}
+
+/// Seconds in an hour.
+const SECONDS_AN_HOUR: i64 = 3_600;
+/// Seconds in a day.
+const SECONDS_A_DAY: i64 = 24 * SECONDS_AN_HOUR;
+
+/// The look the window shows in a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// Light or dark.
+    pub mode: Mode,
+    /// The key of the backdrop picture: one of `BACKDROPS`, never `time`.
+    pub backdrop: String,
+    /// Whether the backdrop is blurred.
+    pub blur: bool,
+    /// Whether the backdrop follows the clock (the settings, or `--backdrop`, say `time`): the window then asks for a
+    /// frame when the hour changes.
+    pub by_time: bool,
+}
+
+/// The look the window shows: `look` (the settings' own, the default one when nothing is loaded), with what the
+/// command line sets over it (`overrides`). `system_dark` is whether the computer asks for dark now, `hour` the hour
+/// of its clock: a backdrop that follows the time is the picture for that hour (`config::backdrop_at`). A backdrop key
+/// that names no backdrop gives the default backdrop.
 #[must_use]
-pub fn look(settings: Result<Settings, String>, launch: &Launch, system_dark: bool) -> (Mode, String, bool) {
-    let look = settings.map_or_default(|settings| settings.look);
-    let mode = launch.mode.unwrap_or_else(|| Mode::of(look.theme, system_dark));
-    let backdrop = launch.backdrop.clone().unwrap_or(look.backdrop);
-    let backdrop = if BACKDROPS.contains(&backdrop.as_str()) { backdrop } else { Look::default().backdrop };
-    (mode, backdrop, look.blur && !launch.no_blur)
+pub fn look(look: Option<&Look>, overrides: &Overrides, system_dark: bool, hour: u32) -> Shown {
+    let fallback = Look::default();
+    let look = look.unwrap_or(&fallback);
+    let mode = overrides.mode.unwrap_or_else(|| Mode::of(look.theme, system_dark));
+    let asked = overrides.backdrop.as_deref().unwrap_or(&look.backdrop);
+    let by_time = asked == BACKDROP_BY_TIME;
+    let backdrop = if by_time {
+        backdrop_at(hour).to_owned()
+    } else if BACKDROPS.contains(&asked) {
+        asked.to_owned()
+    } else {
+        fallback.backdrop.clone()
+    };
+    Shown { mode, backdrop, blur: look.blur && !overrides.no_blur, by_time }
+}
+
+/// The look of `settings` (the default one when they could not be read) with `overrides` over it, at `clock`: the
+/// window's look in its first frame, for each answer the computer may give (light, dark).
+#[must_use]
+pub fn first_looks(settings: &Result<Settings, String>, overrides: &Overrides, clock: Clock) -> [Shown; 2] {
+    let read = settings.as_ref().ok().map(|settings| &settings.look);
+    [look(read, overrides, false, clock.hour), look(read, overrides, true, clock.hour)]
 }
 
 #[cfg(test)]
@@ -248,25 +336,66 @@ mod tests {
         assert!(!USAGE.contains("--bench"));
     }
 
+    /// The look as a tuple: mode, backdrop, blur.
+    fn seen(shown: &Shown) -> (Mode, String, bool) {
+        (shown.mode, shown.backdrop.clone(), shown.blur)
+    }
+
     #[test]
     fn a_broken_or_missing_settings_file_gives_the_default_look() {
-        let none = Launch::default();
-        assert_eq!(look(Err("line 1: theme is light, dark or system".into()), &none, false), (Mode::Light, "lake".to_string(), true));
-        assert_eq!(look(Err("x".into()), &none, true), (Mode::Dark, "lake".to_string(), true));
+        let none = Overrides::default();
+        let broken: Result<Settings, String> = Err("line 1: theme is light, dark or system".into());
+        let [light, dark] = first_looks(&broken, &none, Clock::at(Duration::ZERO, 0));
+        assert_eq!(seen(&light), (Mode::Light, "lake".to_string(), true));
+        assert_eq!(seen(&dark), (Mode::Dark, "lake".to_string(), true));
+        assert_eq!(seen(&look(None, &none, true, 3)), (Mode::Dark, "lake".to_string(), true));
     }
 
     #[test]
     fn the_settings_look_is_used_and_options_win_over_it() {
-        let mut settings = Settings::for_folder(Vec::new(), PathBuf::from("devassist.toml"));
-        settings.look = Look { theme: Theme::Dark, backdrop: "golden".to_owned(), blur: false };
-        assert_eq!(look(Ok(settings.clone()), &Launch::default(), false), (Mode::Dark, "golden".to_owned(), false));
-        let asked = Launch { mode: Some(Mode::Light), backdrop: Some("night".to_owned()), ..Launch::default() };
-        assert_eq!(look(Ok(settings.clone()), &asked, false), (Mode::Light, "night".to_owned(), false));
-        let unknown = Launch { backdrop: Some("moon".to_owned()), ..Launch::default() };
-        assert_eq!(look(Ok(settings.clone()), &unknown, false).1, "lake");
+        let mut settings = Look { theme: Theme::Dark, backdrop: "golden".to_owned(), blur: false };
+        assert_eq!(seen(&look(Some(&settings), &Overrides::default(), false, 12)), (Mode::Dark, "golden".to_owned(), false));
+        let asked = Launch { mode: Some(Mode::Light), backdrop: Some("night".to_owned()), ..Launch::default() }.overrides();
+        assert_eq!(seen(&look(Some(&settings), &asked, false, 12)), (Mode::Light, "night".to_owned(), false));
+        let unknown = Overrides { backdrop: Some("moon".to_owned()), ..Overrides::default() };
+        assert_eq!(look(Some(&settings), &unknown, false, 12).backdrop, "lake");
         // `--no-blur` turns a blurring look's blur off.
-        settings.look.blur = true;
-        let sharp = Launch { no_blur: true, ..Launch::default() };
-        assert_eq!(look(Ok(settings), &sharp, true), (Mode::Dark, "golden".to_owned(), false));
+        settings.blur = true;
+        let sharp = Overrides { no_blur: true, ..Overrides::default() };
+        assert_eq!(seen(&look(Some(&settings), &sharp, true, 12)), (Mode::Dark, "golden".to_owned(), false));
+        // System follows what the computer asks for now.
+        settings.theme = Theme::System;
+        assert_eq!(look(Some(&settings), &Overrides::default(), false, 12).mode, Mode::Light);
+        assert_eq!(look(Some(&settings), &Overrides::default(), true, 12).mode, Mode::Dark);
+    }
+
+    #[test]
+    fn a_backdrop_that_follows_the_time_is_the_clocks_picture_for_each_hour() {
+        let by_time = Look { backdrop: BACKDROP_BY_TIME.to_owned(), ..Look::default() };
+        for hour in 0..24 {
+            let shown = look(Some(&by_time), &Overrides::default(), false, hour);
+            assert_eq!((shown.backdrop.as_str(), shown.by_time), (backdrop_at(hour), true), "{hour}");
+        }
+        // `--backdrop time` follows it too; a picture named on the command line wins over `time` in the file.
+        let asked = Overrides { backdrop: Some(BACKDROP_BY_TIME.to_owned()), ..Overrides::default() };
+        assert_eq!(look(None, &asked, false, 20).backdrop, "dusk");
+        let picture = Overrides { backdrop: Some("forest".to_owned()), ..Overrides::default() };
+        let shown = look(Some(&by_time), &picture, false, 20);
+        assert_eq!((shown.backdrop.as_str(), shown.by_time), ("forest", false));
+        assert!(!look(None, &Overrides::default(), false, 20).by_time);
+    }
+
+    #[test]
+    fn the_clock_gives_the_hour_and_the_wait_until_the_next() {
+        let at = |seconds: u64| Clock::at(Duration::from_secs(seconds), 0);
+        assert_eq!(at(0), Clock { hour: 0, to_next: Duration::from_secs(3_600) });
+        assert_eq!(at(3_599), Clock { hour: 0, to_next: Duration::from_secs(1) });
+        assert_eq!(at(13 * 3_600 + 600), Clock { hour: 13, to_next: Duration::from_mins(50) });
+        assert_eq!(at(3 * 86_400 + 23 * 3_600).hour, 23);
+        // Part of a second counts: the frame comes at the hour, not a moment after.
+        assert_eq!(Clock::at(Duration::from_millis(1_500), 0).to_next, Duration::from_millis(3_598_500));
+        // An offset ahead of UTC moves the hour, round the day.
+        assert_eq!(Clock::at(Duration::from_hours(23), 2 * 3_600).hour, 1);
+        assert_eq!(Clock::at(Duration::from_secs(3_600), -2 * 3_600).hour, 23);
     }
 }

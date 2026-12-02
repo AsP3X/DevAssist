@@ -18,10 +18,11 @@
 //! panel closes and the dialog has the overlay. Under an open panel the screen hears no key, so no dialog opens under
 //! it.
 //!
-//! In this step only Settings is drawn, with its categories and an empty detail (the later steps fill them). Go to a
-//! tool and Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
+//! In this step only Settings is drawn, with its categories, Appearance ([`appearance`]) and the other categories' empty
+//! details (the later steps fill them). Go to a tool and Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
 //! (Tasks 7 and 8 of the plan build them).
 
+pub mod appearance;
 mod settings;
 
 use egui::{Context, Event, Id, LayerId, Modifiers};
@@ -30,9 +31,10 @@ pub use self::settings::{Places, places};
 use crate::assets::Icon;
 use crate::baker::{Drawn, Want};
 use crate::dialogs;
+use crate::launch::{Overrides, Shown};
 use crate::overlay;
 use crate::session::{Reload, Session};
-use crate::theme::{self, Mode};
+use crate::theme;
 
 /// A category of Settings, in the order its column lists them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -113,8 +115,13 @@ pub struct Panels {
     category: Category,
     /// Where "Read it again" reads the settings file, and which file "Open the settings file" opens.
     reload: Reload,
-    /// What the last press of "Open the settings file" could not do, said under the detail until Settings closes.
+    /// What the last press of "Open the settings file" or of a setting could not do (the core's sentence), said under
+    /// the detail until Settings closes.
     said: Option<String>,
+    /// What the command line set of the look: those controls of Appearance are off.
+    overrides: Overrides,
+    /// How far the detail is scrolled down, in points: back at the top when the category changes or Settings closes.
+    scroll: f32,
 }
 
 impl Panels {
@@ -128,7 +135,7 @@ impl Panels {
     /// `--show settings-broken`; reading and opening the file `--config` names (else the usual one), nothing in a demo.
     #[must_use]
     pub fn for_launch(launch: &crate::launch::Launch) -> Panels {
-        let mut panels = Panels::new(Reload::of(launch));
+        let mut panels = Panels { overrides: launch.overrides(), ..Panels::new(Reload::of(launch)) };
         if launch.demo && launch.show.as_deref().is_some_and(|name| crate::demo::PANEL_SHOWS.contains(&name)) {
             panels.ask(Panel::Settings(Category::Appearance));
         }
@@ -151,6 +158,9 @@ impl Panels {
     pub fn ask(&mut self, panel: Panel) {
         match panel {
             Panel::Settings(category) => {
+                if category != self.category || self.open.is_none() {
+                    self.scroll = 0.0;
+                }
                 self.category = category;
                 self.open = Some(panel);
             }
@@ -162,6 +172,19 @@ impl Panels {
     pub fn close(&mut self) {
         self.open = None;
         self.said = None;
+        self.scroll = 0.0;
+    }
+
+    /// What the command line set of the look (`--light`, `--dark`, `--backdrop`, `--no-blur`).
+    #[must_use]
+    pub fn overrides(&self) -> &Overrides {
+        &self.overrides
+    }
+
+    /// How far the detail is scrolled down.
+    #[must_use]
+    pub fn scroll(&self) -> f32 {
+        self.scroll
     }
 
     /// Where "Read it again" reads the settings file.
@@ -262,11 +285,11 @@ pub fn plan(painter: &egui::Painter, window: egui::Rect, session: &Session, pane
 }
 
 /// After the screen, before `dialogs::after` (whose end fades out what went from the overlay): brings the overlay in
-/// line with what the screen asked ([`sync`]), then draws the open panel over everything, with `drawn` (the baker's
-/// pictures of this frame) for its glass, and does what a person did in it. `planned` is what [`before`] gave. A panel
+/// line with what the screen asked ([`sync`]), then draws the open panel over everything, in the frame's look `shown`,
+/// with `drawn` (the baker's pictures of this frame) for its glass, and does what a person did in it. `planned` is what [`before`] gave. A panel
 /// the screen opened in this frame has no glass baked yet: this frame has its shield only, painting nothing, and the
 /// next frame, asked for now, draws it whole.
-pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn: &[Drawn], mode: Mode, panels: &mut Panels) {
+pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn: &[Drawn], shown: &Shown, panels: &mut Panels) {
     sync(ctx, panels);
     let Some(open) = panels.open else { return };
     let window = ctx.content_rect();
@@ -279,8 +302,15 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
     };
     plan.category = category;
     let plan = Plan(plan);
-    let palette = theme::palette(mode);
+    let palette = theme::palette(shown.mode);
     let pane = plan.0.places.pane;
+    // Appearance, while something is loaded: the settings' look as the core has it, and the look the window shows.
+    let state = session.repos().filter(|_| category == Category::Appearance).map(|repos| appearance::State {
+        look: repos.look().clone(),
+        shown: shown.clone(),
+        overrides: panels.overrides.clone(),
+    });
+    let textures = state.as_ref().and_then(|_| crate::baker::tile_textures(ctx));
     let mut asked = Vec::new();
     overlay::show(ctx, |ui| {
         let scrim = overlay::shield(ui, window, shield_id());
@@ -290,11 +320,17 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
             overlay::glass(ui, drawn);
             overlay::pane(ui, pane, Id::unique("panel-pane"));
             ui.set_clip_rect(pane);
-            asked = settings::show(ui, &plan.0, palette, panels.said.as_deref(), scrim);
+            let appearance = state.as_ref().map(|state| settings::Appearance { state, textures: textures.as_deref().map(Vec::as_slice) });
+            asked = settings::show(ui, &plan.0, palette, (panels.said.as_deref(), scrim), appearance, &mut panels.scroll);
         });
     });
+    let set = asked.iter().any(|did| matches!(did, settings::Asked::Set(_)));
     for did in asked {
         do_asked(did, session, panels);
+    }
+    if set {
+        // The look changed: the next frame, at once, is the new look whole, through one bake.
+        ctx.request_repaint();
     }
     if panels.open != Some(open) {
         // It went, or shows another category: the next frame comes at once.
@@ -314,6 +350,24 @@ fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
             }
         }
         settings::Asked::ReadAgain => session.read_again(&panels.reload),
+        settings::Asked::Set(setting) => {
+            if let Some(repos) = session.repos_mut() {
+                panels.said = set(repos, setting).err();
+            }
+        }
+    }
+}
+
+/// Calls the core's setter `setting` asks for, once: in a demo (the core holds its work) it changes the look in memory
+/// only and writes nothing.
+///
+/// # Errors
+/// The core's sentence when the setting could not be saved; the core then still has the old value.
+fn set(repos: &mut devassist_core::repos::state::Repos, setting: appearance::Asked) -> Result<(), String> {
+    match setting {
+        appearance::Asked::Theme(theme) => repos.set_theme(theme),
+        appearance::Asked::Backdrop(name) => repos.set_backdrop(name),
+        appearance::Asked::Blur(blur) => repos.set_blur(blur),
     }
 }
 

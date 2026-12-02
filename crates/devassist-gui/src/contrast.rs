@@ -31,7 +31,7 @@ use devassist_core::task::job::JobEvent;
 use devassist_glass::raster::{self, Bitmap, Pixel};
 use egui::epaint::text::LayoutSection;
 use egui::epaint::{ClippedShape, Mesh, RectShape, Shape, TessellationOptions, Tessellator, TextShape};
-use egui::{Color32, ColorImage, Context, FontFamily, FontId, Pos2, RawInput, Rect, StrokeKind, TextureId, pos2, vec2};
+use egui::{Color32, ColorImage, Context, FontFamily, FontId, Pos2, RawInput, Rect, StrokeKind, TextureId, Vec2, pos2, vec2};
 
 use crate::assets::{self, Icon};
 use crate::baker::{Drawn, Scene, Sheet, SheetPicture, Wallpaper, Want, frosted_pane_picture, pane_picture, sheet_picture};
@@ -610,9 +610,10 @@ fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories
     // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
     // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses), and
     // Settings' two over the table.
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 86);
-    assert!(SHOTS[..86].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[86..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // Appearance's second shot (Task 4 of the settings plan) is the 87th.
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 87);
+    assert!(SHOTS[..87].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[87..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -872,7 +873,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 100] = [
+const SHOTS: [Shot; 101] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1368,6 +1369,18 @@ const SHOTS: [Shot; 100] = [
     // mistake (`--show settings-broken`): the mistake and its two buttons in the detail.
     Shot { page: Page::Repositories, name: SETTINGS_SHOT, over: Over::Settings(false), set_up: |_| {} },
     Shot { page: Page::Repositories, name: "settings broken", over: Over::Settings(true), set_up: |_| {} },
+    // Appearance with the other look of each control: the dark theme chosen, the clock choosing the picture (its
+    // switch on, the golden hour ringed), the blur off (its switch off).
+    Shot {
+        page: Page::Repositories,
+        name: "settings appearance by time",
+        over: Over::Settings(false),
+        set_up: |repos| {
+            repos.set_theme(devassist_core::config::Theme::Dark).unwrap();
+            repos.set_backdrop(devassist_core::config::BACKDROP_BY_TIME).unwrap();
+            repos.set_blur(false).unwrap();
+        },
+    },
     // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
@@ -1453,6 +1466,8 @@ const SHOTS: [Shot; 100] = [
 const FETCH_FINISHED: &str = "forks fetching finished";
 /// The shot of Settings over the demo.
 const SETTINGS_SHOT: &str = "settings";
+/// The hour of the clock in the shots: a backdrop that follows the time shows the golden hour's picture.
+const SHOT_HOUR: u32 = 17;
 
 /// The demo's forks of api open, with a held fetch of them into a folder so deep that the line under the dialog's title
 /// cuts it, paused as `--show forks-fetching` has it.
@@ -1814,6 +1829,24 @@ fn graphic(shape: &RectShape, palette: Palette) -> Option<(&'static str, f64, Co
     if bar && shape.fill == palette.on_glass.gamma_multiply(PROGRESS_TRACK_OPACITY) {
         return Some(("graphic: progress bar's track on the field (reported, not held)", 1.0, shape.fill, shape.rect, Box::new(|_| true)));
     }
+    if shape.stroke.color == palette.accent && (shape.stroke.width - theme::APPEARANCE_RING).abs() < 1e-3 && shape.stroke_kind == StrokeKind::Inside {
+        // Appearance's chosen tile: the ring's straight runs, inside the picture's edge, against the picture under it.
+        let (outer, round) = (shape.rect, f32::from(shape.corner_radius.nw));
+        let inner = outer.shrink(theme::APPEARANCE_RING);
+        let inside = move |at: Pos2| {
+            let across = at.x > outer.left() + round && at.x < outer.right() - round && (at.y < inner.top() || at.y > inner.bottom());
+            let down = at.y > outer.top() + round && at.y < outer.bottom() - round && (at.x < inner.left() || at.x > inner.right());
+            outer.contains(at) && (across || down)
+        };
+        return Some(("graphic: the chosen tile's ring on its picture", LEAST_GRAPHIC, shape.stroke.color, outer, Box::new(inside)));
+    }
+    let switch = (shape.rect.size() - vec2(theme::SWITCH[0], theme::SWITCH[1])).length() < 1e-3;
+    if switch && shape.fill == palette.accent {
+        return Some(("graphic: a switch that is on, its track on the glass", LEAST_GRAPHIC, shape.fill, shape.rect, Box::new(|_| true)));
+    }
+    if switch && shape.fill == palette.on_glass.gamma_multiply(theme::SWITCH_OFF_OPACITY) {
+        return Some(("graphic: a switch that is off, its track on the glass", LEAST_GRAPHIC, shape.fill, shape.rect, Box::new(|_| true)));
+    }
     if shape.stroke.color == palette.focus && (shape.stroke.width - FOCUS_RING).abs() < 1e-3 && shape.stroke_kind == StrokeKind::Outside {
         // The ring's straight runs, outside the rectangle; its round corners are antialiased thin.
         let (inner, round) = (shape.rect, f32::from(shape.corner_radius.nw));
@@ -1826,6 +1859,29 @@ fn graphic(shape: &RectShape, palette: Palette) -> Option<(&'static str, f64, Co
         return Some(("graphic: focus ring on the glass", LEAST_GRAPHIC, shape.stroke.color, outer, Box::new(inside)));
     }
     None
+}
+
+/// A round of Appearance that is measured, held to 3.0: the chosen theme's tick (the accent) on its picture, and a
+/// switch's knob (white) on its track. Gives its name and its colour.
+fn round_graphic(circle: &egui::epaint::CircleShape, palette: Palette) -> Option<(&'static str, Color32)> {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    if circle.fill == palette.accent && near(circle.radius, theme::APPEARANCE_TICK / 2.0) {
+        Some(("graphic: the chosen theme's tick on its picture", circle.fill))
+    } else if circle.fill == palette.on_dark_glass && near(circle.radius, theme::SWITCH_KNOB / 2.0) {
+        Some(("graphic: a switch's knob on its track", circle.fill))
+    } else {
+        None
+    }
+}
+
+/// A round of Appearance's ([`round_graphic`]) measured on `bitmap` at the pixels well inside it (its edge is
+/// antialiased thin), as a probe named after `place` (the shot and what lies under it).
+fn measured_round(bitmap: &Bitmap, circle: &egui::epaint::CircleShape, palette: Palette, place: &str) -> Option<Probe> {
+    let (name, ink) = round_graphic(circle, palette)?;
+    let (centre, radius) = (circle.center, circle.radius - 1.0);
+    let area = Rect::from_center_size(centre, Vec2::splat(2.0 * circle.radius));
+    let (found, all) = measured(bitmap, area, ink, &move |at: Pos2| at.distance(centre) < radius);
+    Some(Probe { name: format!("{place}: {name}"), least: LEAST_GRAPHIC, what: name.to_owned(), found, all })
 }
 
 /// The rule the row's menu draws between its blocks (the forks' three, Migrate, Remove): a hairline the menu's row
@@ -2141,7 +2197,10 @@ fn overlays_after(
     (glass, mode): (&[Drawn], Mode),
     (panels, dialogs): (&mut Panels, &mut Dialogs),
 ) {
-    panels::after(ctx, panel, session, glass, mode, panels);
+    // The look of the demo's settings at the shots' hour, in the stage's mode.
+    let read = session.repos().map(Repos::look);
+    let shown = crate::launch::Shown { mode, ..crate::launch::look(read, panels.overrides(), mode == Mode::Dark, SHOT_HOUR) };
+    panels::after(ctx, panel, session, glass, &shown, panels);
     dialogs::after(ctx, planned, session.repos_mut(), glass, mode, dialogs);
 }
 
@@ -2155,6 +2214,8 @@ fn shot_session(shot: &Shot) -> (Session, Panels) {
     }
     let mut panels = Panels::default();
     if let Over::Settings(_) = shot.over {
+        // Appearance's tiles show their pictures, as a person sees them once they are made.
+        crate::baker::wait_for_tile_pictures();
         panels.ask(Panel::Settings(Category::Appearance));
     }
     (session, panels)
@@ -2874,6 +2935,9 @@ fn measure_shot(shot: &Shot, stage: &Stage, tag: &str) -> Vec<Probe> {
                     fills.push((rect.rect.intersect(clipped.clip_rect), name, on_overlay));
                 }
             }
+            Shape::Circle(circle) if on_overlay => {
+                probes.extend(measured_round(&bitmap, circle, palette, &format!("{}{tag}: {}", shot.name, stack(circle.center, &fills))));
+            }
             Shape::Mesh(mesh) if GLASS_TEXTURES.contains(&mesh.texture_id) => {
                 let glass = if shot.over.is_menu() { "menu glass" } else { "dialog glass" };
                 fills.push((mesh.calc_bounds(), glass.to_owned(), on_overlay));
@@ -3132,6 +3196,16 @@ fn the_progress_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "Settings' shots alone; the whole sweep measures them too"]
 fn the_settings_frame_holds_its_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("Settings", |shot| matches!(shot.over, Over::Settings(_)));
+}
+
+/// Not one of the two whole sweeps: Appearance's shots alone (Settings over the demo, on Appearance: at rest, and with
+/// the dark theme, the clock's picture and no blur), with its graphics: the chosen tile's ring and the theme's tick on
+/// their pictures, the switches' tracks on the glass and their knobs on the tracks. For a task that changes Appearance:
+/// run by hand with `--ignored`.
+#[test]
+#[ignore = "Appearance's shots alone; the whole sweep measures them too"]
+fn the_appearance_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("Appearance", |shot| shot.over == Over::Settings(false));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

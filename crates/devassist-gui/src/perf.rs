@@ -638,3 +638,73 @@ fn perf_bake() {
     }
     rows.print();
 }
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_settings_appearance() {
+    use crate::panels::{Category, Panel, appearance};
+    head("Settings on Appearance: at rest, hovered, and one change of the look");
+    baker::wait_for_tile_pictures();
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = Running::new(true, true, Session::demo(demo::many(count)));
+        window.pages.panels.ask(Panel::Settings(Category::Appearance));
+        for _ in 0..WARM {
+            window.frame(STEP, Vec::new());
+        }
+        window.measure = true;
+        // At rest: a frame asked for, with nothing changed.
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("Appearance at rest", count), took);
+        }
+        // The pointer over the tiles, from one to the next, so the hovered tile changes every few frames.
+        let content = crate::panels::places(Rect::from_min_size(Pos2::ZERO, window.size)).content;
+        let at = appearance::places(content, 0.0);
+        let tiles: Vec<Pos2> = at.themes.iter().chain(&at.backdrops).map(|tile| tile.picture.center()).collect();
+        for index in 0..FRAMES {
+            let took = frame(&mut window, vec![Event::PointerMoved(tiles[(index / 4) % tiles.len()])]);
+            rows.add_apart(&named("Appearance, the pointer over the tiles", count), took);
+        }
+        // One change of the look: the dark theme and the light one in turn, each by a click on its tile; the frames
+        // of the click, the frame that bakes the new look, and the frames until the window is at rest.
+        for round in 0..ROUNDS / 4 {
+            let tile = at.themes[usize::from(round % 2 == 0)].picture.center();
+            for events in clicked(tile) {
+                let took = frame(&mut window, events);
+                rows.add_apart(&named("a change of theme: the frames of its click", count), took);
+            }
+            until_rest(
+                &mut window,
+                &mut rows,
+                (&named("a change of theme: the frame that bakes", count), &named("a change of theme: after it", count)),
+            );
+        }
+        // The same for the backdrop: the golden hour and the sunrise in turn.
+        for round in 0..ROUNDS / 4 {
+            let tile = at.backdrops[2 * usize::from(round % 2 == 0)].picture.center();
+            for events in clicked(tile) {
+                let took = frame(&mut window, events);
+                rows.add_apart(&named("a change of backdrop: the frames of its click", count), took);
+            }
+            until_rest(
+                &mut window,
+                &mut rows,
+                (&named("a change of backdrop: the frame that bakes", count), &named("a change of backdrop: after it", count)),
+            );
+        }
+        // And the blur, off and on in turn.
+        for _ in 0..ROUNDS / 4 {
+            for events in clicked(at.blur_switch.center()) {
+                let took = frame(&mut window, events);
+                rows.add_apart(&named("a change of blur: the frames of its click", count), took);
+            }
+            until_rest(
+                &mut window,
+                &mut rows,
+                (&named("a change of blur: the frame that bakes", count), &named("a change of blur: after it", count)),
+            );
+        }
+        rows.print();
+    }
+}

@@ -1,7 +1,8 @@
 //! Settings ([`super::Panel::Settings`]): a dialog over the window, as the drawing has it (`settingsDialog`). Its header
 //! says "Settings" and that changes are saved at once, with a round close button; a column at its left lists the four
 //! categories ([`Category`]), the open one filled, with "Open the settings file" at its foot; the open category's
-//! settings are at its right (empty in this step: the later steps fill them).
+//! settings are at its right: Appearance ([`super::appearance`]); the others empty in this step (the later steps fill
+//! them). The detail scrolls when its settings do not fit.
 //!
 //! When the settings file has a mistake (nothing is loaded), the detail shows the mistake instead, with "Open the
 //! settings file" and "Read it again", and no control that would write.
@@ -12,16 +13,16 @@
 
 use egui::{Align2, Color32, Event, FontFamily, Id, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use super::Category;
+use super::{Category, appearance};
 use crate::assets::{self, Icon};
 use crate::dialogs::Header;
 use crate::overlay::{self, Kind};
 use crate::session::Session;
 use crate::theme::{
-    BAR_HEIGHT, BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_MARGIN, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE, HOVER_OPACITY, ICON,
-    ICON_GAP, INSET, LINE_OPACITY, Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD, SETTINGS_CATEGORY_ROW,
-    SETTINGS_CATEGORY_ROW_PAD, SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD, SETTINGS_SIZE, TEXT,
-    TEXT_SMALL,
+    APPEARANCE_GAP, BAR_HEIGHT, BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_MARGIN, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE,
+    HOVER_OPACITY, ICON, ICON_GAP, INSET, LINE_OPACITY, Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD,
+    SETTINGS_CATEGORY_ROW, SETTINGS_CATEGORY_ROW_PAD, SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD,
+    SETTINGS_SIZE, TEXT, TEXT_SMALL,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -47,6 +48,17 @@ pub(super) enum Asked {
     OpenFile,
     /// Read the settings file again.
     ReadAgain,
+    /// Change a setting of Appearance (one setter of the core).
+    Set(appearance::Asked),
+}
+
+/// What Settings draws of Appearance: its state, and the tiles' pictures (by backdrop; `None` until they are made).
+#[derive(Clone, Copy)]
+pub(super) struct Appearance<'a> {
+    /// What Appearance shows.
+    pub(super) state: &'a appearance::State,
+    /// The tiles' pictures on this context.
+    pub(super) textures: Option<&'a [Option<egui::TextureHandle>]>,
 }
 
 /// Where the parts of Settings are.
@@ -215,21 +227,39 @@ fn category_keys(ui: &Ui) -> Vec<(isize, bool)> {
 }
 
 /// Draws Settings as `plan` places it on the overlay in `ui`, in `palette`, with `said` (what the last "Open the
-/// settings file" could not do) under the detail; `scrim` is whether the scrim was clicked in this frame. Gives what a
-/// person asked for, in order.
-pub(super) fn show(ui: &mut Ui, plan: &Plan, palette: Palette, said: Option<&str>, scrim: bool) -> Vec<Asked> {
+/// settings file" or setting could not do) under the detail; `scrim` is whether the scrim was clicked in this frame;
+/// `appearance` is what Appearance shows when it is the open category and something is loaded, and `scroll` how far
+/// its detail is scrolled. Gives what a person asked for, in order.
+pub(super) fn show(
+    ui: &mut Ui,
+    plan: &Plan,
+    palette: Palette,
+    (said, scrim): (Option<&str>, bool),
+    appearance: Option<Appearance<'_>>,
+    scroll: &mut f32,
+) -> Vec<Asked> {
     let places = &plan.places;
     let mut asked = Vec::new();
     let mut category = plan.category;
     for (by, round) in category_keys(ui) {
         category = category.step(by, round);
     }
+    // Appearance is drawn only on its category, over a session that has something loaded.
+    let appearance = appearance.filter(|_| category == Category::Appearance && plan.category == Category::Appearance && plan.broken.is_none());
     let mut ids = vec![close_id(), file_id()];
     if plan.broken.is_some() {
         ids.extend([open_id(), read_id()]);
     }
+    if let Some(shown) = &appearance {
+        ids.extend(appearance::ids(shown.state));
+    }
     overlay::walk(ui, &ids);
     let painter = ui.painter().clone();
+    // What the last press could not do, under the detail; Appearance keeps clear of it.
+    let said = said.map(|said| painter.layout(said.to_owned(), font(TEXT_SMALL, FontFamily::Proportional), palette.danger, places.content.width()));
+    let room = said.as_ref().map_or(places.content, |galley| {
+        Rect::from_min_max(places.content.min, pos2(places.content.right(), places.content.bottom() - galley.size().y - APPEARANCE_GAP))
+    });
     let line = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));
     painter.hline(places.pane.x_range(), places.header.bottom() - HAIRLINE / 2.0, line);
     painter.vline(places.categories.right() - HAIRLINE / 2.0, places.categories.y_range(), line);
@@ -264,7 +294,7 @@ pub(super) fn show(ui: &mut Ui, plan: &Plan, palette: Palette, said: Option<&str
         asked.push(Asked::OpenFile);
     }
 
-    // The detail: the mistake of a broken file, or (in this step) nothing yet.
+    // The detail: the mistake of a broken file, or Appearance (the other categories are empty in this step).
     if let Some(broken) = &plan.broken {
         broken.header.draw(ui, broken.words, palette);
         if widgets::button(ui, broken.open, OPEN_FILE, Kind::Plain, palette, open_id()) {
@@ -274,8 +304,18 @@ pub(super) fn show(ui: &mut Ui, plan: &Plan, palette: Palette, said: Option<&str
             asked.push(Asked::ReadAgain);
         }
     }
-    if let Some(said) = said {
-        let galley = painter.layout(said.to_owned(), font(TEXT_SMALL, FontFamily::Proportional), palette.danger, places.content.width());
+    if let Some(shown) = appearance {
+        // The detail's room under the header's line: what scrolls is cut to it, and only what lies in it is drawn.
+        // With a sentence under it, the room ends above the sentence.
+        let bottom = if said.is_some() { room.bottom() } else { places.detail.bottom() };
+        let view = Rect::from_min_max(pos2(places.detail.left(), places.detail.top() + HAIRLINE), pos2(places.detail.right(), bottom))
+            .intersect(ui.clip_rect());
+        let at = appearance::steer(ui, shown.state, room, view, scroll);
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
+        inner.set_clip_rect(view);
+        asked.extend(appearance::show(&mut inner, &at, view, shown.state, shown.textures, palette).into_iter().map(Asked::Set));
+    }
+    if let Some(galley) = said {
         let at = pos2(places.content.left(), places.content.bottom() - galley.size().y);
         painter.with_clip_rect(places.content).galley(at, galley, palette.danger);
     }

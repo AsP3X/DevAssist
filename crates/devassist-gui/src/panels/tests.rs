@@ -296,6 +296,8 @@ fn a_dialog_of_the_core_takes_the_overlay_from_settings_and_shuts_it() {
 
 #[test]
 fn an_idle_window_with_settings_open_asks_for_no_frame() {
+    // Appearance's tiles once their pictures are made: until then a frame looks again a little later.
+    crate::baker::wait_for_tile_pictures();
     for session in [Session::demo(demo::repos()), Session::Broken(demo::BROKEN_SETTINGS.to_owned())] {
         let mut window = Running::new(true, true, session);
         window.pages.panels.ask(Panel::Settings(Category::Appearance));
@@ -529,4 +531,383 @@ fn a_double_click_opens_or_closes_settings_once_and_never_reaches_the_table() {
         window.frame(0.5, Vec::new());
         assert_ne!(page_state(&window), before, "{at:?}: a fresh click on the table did nothing");
     }
+}
+
+// Appearance (Task 4 of the settings plan).
+
+use super::appearance::{self, BLUR, BY_COMMAND_LINE, THEME};
+use crate::launch::{Clock, Launch};
+use crate::theme::Mode;
+use devassist_core::config::{BACKDROP_BY_TIME, Theme, backdrop_at};
+
+/// Where Appearance's parts are in `window`, at its scroll.
+fn appearance_places(window: &Running) -> appearance::Places {
+    appearance::places(settings_places(window).content, window.pages.panels.scroll())
+}
+
+/// The demo's window at rest with Settings open on Appearance, its tiles' pictures made, motion off.
+fn appearance_window() -> Running {
+    crate::baker::wait_for_tile_pictures();
+    let mut window = demo_window();
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(shows_settings(&window) && window.ink(THEME).is_some(), "Appearance is not shown");
+    window
+}
+
+/// The core's settings stamp in `window`.
+fn stamp(window: &Running) -> u64 {
+    window.session.repos().unwrap().settings_stamp()
+}
+
+#[test]
+fn appearances_places_stay_in_the_detail_and_apart_and_scroll_when_they_do_not_fit() {
+    for size in [WINDOW, MIN_WINDOW] {
+        let content = places(window_of(size)).content;
+        let at = appearance::places(content, 0.0);
+        let what = format!("{size:?}");
+        let mut parts: Vec<Rect> = at.themes.iter().chain(&at.backdrops).map(appearance::Tile::whole).collect();
+        parts.extend([at.theme_heading, at.backdrop_heading, at.foot]);
+        for (index, part) in parts.iter().enumerate() {
+            assert!(part.left() >= content.left() - 1e-3 && part.right() <= content.right() + 1e-3, "{what}: part {index} leaves the detail");
+            for other in &parts[index + 1..] {
+                assert!(!part.intersects(*other), "{what}: part {index} overlaps another");
+            }
+        }
+        assert_eq!(at.themes[0].picture.height(), crate::theme::APPEARANCE_THEME_HEIGHT, "{what}");
+        assert_eq!(at.backdrops[0].picture.height(), crate::theme::APPEARANCE_BACKDROP_HEIGHT, "{what}");
+        assert!(
+            at.backdrop_heading.contains(at.time_switch.center()) && at.foot.contains(at.blur_switch.center()),
+            "{what}: a switch is not in its row"
+        );
+        let most = appearance::most_scroll(content);
+        if size == WINDOW {
+            // The drawing's window: all fits, the foot at the detail's bottom.
+            assert!(most.abs() < 1e-3, "{what}: it scrolls by {most}");
+            assert!((at.foot.bottom() - content.bottom()).abs() < 1e-3, "{what}: the foot is not at the bottom");
+        } else {
+            // 960 by 600: it does not fit; scrolled all the way, the foot ends at the bottom.
+            assert!(most > 0.0, "{what}: nothing to scroll");
+            let end = appearance::places(content, most);
+            assert!((end.foot.bottom() - content.bottom()).abs() < 1e-3, "{what}: scrolled to the end, the foot is not at the bottom");
+        }
+    }
+    // The tiles' pictures are cut about their middle to their shape.
+    let wide = appearance::uv_for([480, 300], Rect::from_min_size(Pos2::ZERO, vec2(320.0, 100.0)));
+    assert!((wide.width() - 1.0).abs() < 1e-6 && (wide.height() - 0.5).abs() < 1e-6 && (wide.center().y - 0.5).abs() < 1e-6);
+    let tall = appearance::uv_for([480, 300], Rect::from_min_size(Pos2::ZERO, vec2(80.0, 100.0)));
+    assert!((tall.height() - 1.0).abs() < 1e-6 && (tall.width() - 0.5).abs() < 1e-6);
+    // The mock window: the drawing's sidebar, bar and panel in a tile of 232 by 136.
+    let [sidebar, bar, panel] = appearance::mock(Rect::from_min_size(Pos2::ZERO, vec2(232.0, 136.0)));
+    assert_eq!((sidebar.min, sidebar.size()), (pos2(8.0, 8.0), vec2(48.0, 120.0)));
+    assert_eq!((bar.min, bar.size()), (pos2(64.0, 8.0), vec2(72.0, 12.0)));
+    assert_eq!((panel.min, panel.size()), (pos2(64.0, 28.0), vec2(160.0, 100.0)));
+    // A control out of view is brought just into it.
+    let view = Rect::from_min_max(pos2(0.0, 100.0), pos2(100.0, 300.0));
+    let below = Rect::from_min_max(pos2(0.0, 280.0), pos2(10.0, 320.0));
+    assert!((appearance::scroll_to_show(below, view, 50.0) - 70.0).abs() < 1e-3);
+    let above = Rect::from_min_max(pos2(0.0, 80.0), pos2(10.0, 90.0));
+    assert!((appearance::scroll_to_show(above, view, 50.0) - 30.0).abs() < 1e-3);
+    assert!((appearance::scroll_to_show(view.shrink(10.0), view, 50.0) - 50.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_press_on_each_tile_and_switch_calls_its_setter_once_and_the_next_frame_shows_it() {
+    let mut window = appearance_window();
+    let path = window.session.repos().unwrap().config_path.clone();
+    // The themes: the demo starts on System.
+    for (at, theme) in [(1, Theme::Dark), (0, Theme::Light), (2, Theme::System)] {
+        let was = (stamp(&window), window.look.clone());
+        window.click(appearance_places(&window).themes[at].picture.center(), 0.6);
+        assert_eq!(stamp(&window), was.0 + 1, "{theme:?}: not one setter call");
+        assert_eq!(window.session.repos().unwrap().look().theme, theme);
+        assert_eq!(window.look, was.1, "{theme:?}: the frame of the press showed part of a new look");
+        window.frame(0.01, Vec::new());
+        let mode = if theme == Theme::Dark { Mode::Dark } else { Mode::Light };
+        assert_eq!(window.look.mode, mode, "{theme:?}: the next frame is not in the new look");
+    }
+    // The pictures, the chosen one (the lake) last.
+    for (at, key) in [(1, "midday"), (2, "golden"), (3, "dusk"), (4, "night"), (5, "forest"), (0, "lake")] {
+        let was = stamp(&window);
+        window.click(appearance_places(&window).backdrops[at].picture.center(), 0.6);
+        assert_eq!(stamp(&window), was + 1, "{key}: not one setter call");
+        window.frame(0.01, Vec::new());
+        assert_eq!((window.session.repos().unwrap().look().backdrop.as_str(), window.look.backdrop.as_str()), (key, key));
+    }
+    // The blur's switch, off and on again.
+    for blur in [false, true] {
+        let was = stamp(&window);
+        window.click(appearance_places(&window).blur_switch.center(), 0.6);
+        assert_eq!(stamp(&window), was + 1);
+        window.frame(0.01, Vec::new());
+        assert_eq!((window.session.repos().unwrap().look().blur, window.look.blur), (blur, blur));
+    }
+    // The clock's switch: on, the clock's picture is shown (noon: midday); a press on a tile turns it off.
+    window.click(appearance_places(&window).time_switch.center(), 0.6);
+    assert_eq!(window.session.repos().unwrap().look().backdrop, BACKDROP_BY_TIME);
+    window.frame(0.01, Vec::new());
+    assert!(window.look.by_time && window.look.backdrop == backdrop_at(12));
+    window.click(appearance_places(&window).backdrops[4].picture.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!((window.session.repos().unwrap().look().backdrop.as_str(), window.look.by_time), ("night", false));
+    // On, then off by its switch: the clock's picture stays.
+    window.click(appearance_places(&window).time_switch.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    window.click(appearance_places(&window).time_switch.center(), 0.6);
+    assert_eq!(window.session.repos().unwrap().look().backdrop, backdrop_at(12));
+    // A demo writes nothing.
+    assert!(!path.exists(), "the demo wrote its settings");
+    assert!(window.pages.panels.said.is_none());
+}
+
+#[test]
+fn a_look_change_costs_one_bake_and_nothing_else_bakes() {
+    let mut window = appearance_window();
+    for _ in 0..3 {
+        window.frame(0.1, Vec::new());
+    }
+    let dark = appearance_places(&window).themes[1].picture.center();
+    let mut counts = vec![window.baker.counts()];
+    for events in crate::app::tests::clicked(dark) {
+        window.frame(0.1, events);
+        counts.push(window.baker.counts());
+    }
+    for _ in 0..5 {
+        window.frame(0.1, Vec::new());
+        counts.push(window.baker.counts());
+    }
+    let baking = counts.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let wallpapers = counts[counts.len() - 1].1 - counts[0].1;
+    assert_eq!((baking, wallpapers), (1, 1), "the change of theme baked in {baking} frames, {wallpapers} wallpapers: {counts:?}");
+    assert_eq!(window.look.mode, Mode::Dark);
+}
+
+#[test]
+fn system_follows_the_computers_theme_while_the_window_runs() {
+    let mut window = appearance_window();
+    assert_eq!(window.look.mode, Mode::Light);
+    let wallpapers = window.baker.counts().1;
+    window.system = Some(egui::Theme::Dark);
+    window.frame(0.1, Vec::new());
+    assert_eq!(window.look.mode, Mode::Dark, "System did not follow the computer to dark");
+    assert_eq!(window.baker.counts().1, wallpapers + 1, "the change was not baked");
+    window.system = Some(egui::Theme::Light);
+    window.frame(0.1, Vec::new());
+    assert_eq!(window.look.mode, Mode::Light);
+    // A chosen theme does not follow it.
+    window.click(appearance_places(&window).themes[1].picture.center(), 0.6);
+    window.frame(0.1, Vec::new());
+    assert_eq!(window.look.mode, Mode::Dark);
+}
+
+#[test]
+fn the_command_line_wins_and_its_controls_are_off_and_say_so() {
+    crate::baker::wait_for_tile_pictures();
+    let launch = Launch { mode: Some(Mode::Dark), backdrop: Some("night".to_owned()), no_blur: true, ..Launch::default() };
+    let mut window = Running::new(false, true, Session::demo(demo::repos()));
+    window.pages.panels = Panels::for_launch(&launch);
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert_eq!((window.look.mode, window.look.backdrop.as_str(), window.look.blur), (Mode::Dark, "night", false));
+    assert!(window.ink(BY_COMMAND_LINE).is_some(), "the controls do not say the command line set them");
+    let before = (stamp(&window), window.session.repos().unwrap().look().clone());
+    let at = appearance_places(&window);
+    for point in [at.themes[0].picture.center(), at.backdrops[1].picture.center(), at.time_switch.center(), at.blur_switch.center()] {
+        window.click(point, 0.6);
+    }
+    window.frame(0.01, Vec::new());
+    assert_eq!((stamp(&window), window.session.repos().unwrap().look().clone()), before, "a control the command line set took a press");
+    assert_eq!((window.look.mode, window.look.backdrop.as_str(), window.look.blur), (Mode::Dark, "night", false));
+    // Tab walks the close button and the file's row only: the off controls take no keyboard.
+    for _ in 0..3 {
+        press(&mut window, Key::Tab, None);
+        let focused = window.ctx.memory(egui::Memory::focused);
+        assert!(focused == Some(super::settings::close_id()) || focused == Some(super::settings::file_id()), "Tab reached {focused:?}");
+    }
+}
+
+#[test]
+fn with_the_clock_choosing_the_window_asks_for_one_frame_at_the_next_hour() {
+    let mut window = appearance_window();
+    for _ in 0..3 {
+        window.frame(0.5, Vec::new());
+    }
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "Appearance at rest asks for a frame: {:?}", window.delay);
+    window.session.repos_mut().unwrap().set_backdrop(BACKDROP_BY_TIME).unwrap();
+    for _ in 0..3 {
+        window.frame(0.5, Vec::new());
+    }
+    assert_eq!(window.look.backdrop, backdrop_at(12));
+    assert!(!window.repaint && window.delay == window.clock.to_next, "not one frame at the next hour: {:?}", window.delay);
+    // The hour comes: the next picture, and again one frame at the hour after.
+    window.clock = Clock::at(std::time::Duration::from_hours(20), 0);
+    for _ in 0..3 {
+        window.frame(0.5, Vec::new());
+    }
+    assert_eq!(window.look.backdrop, "dusk");
+    assert_eq!(window.delay, std::time::Duration::from_secs(3_600));
+    // Without Settings too.
+    press(&mut window, Key::Escape, None);
+    for _ in 0..3 {
+        window.frame(0.5, Vec::new());
+    }
+    assert!(window.pages.panels.open().is_none() && window.delay == window.clock.to_next && !window.repaint);
+}
+
+#[test]
+fn arrows_move_among_the_tiles_of_a_row_and_enter_or_space_chooses_once() {
+    let mut window = appearance_window();
+    let before = page_state(&window);
+    let focused = |window: &Running| window.ctx.memory(egui::Memory::focused);
+    for _ in 0..3 {
+        press(&mut window, Key::Tab, None);
+    }
+    assert_eq!(focused(&window), Some(appearance::theme_id(0)), "Tab does not reach the first tile after the close button and the file");
+    press(&mut window, Key::ArrowRight, None);
+    assert_eq!(focused(&window), Some(appearance::theme_id(1)));
+    press(&mut window, Key::ArrowRight, None);
+    press(&mut window, Key::ArrowRight, None);
+    assert_eq!(focused(&window), Some(appearance::theme_id(2)), "Right went past the row's end");
+    press(&mut window, Key::ArrowLeft, None);
+    assert_eq!(focused(&window), Some(appearance::theme_id(1)));
+    // Space chooses, once while held.
+    let was = stamp(&window);
+    let space = |pressed, repeat| Event::Key { key: Key::Space, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+    window.frame(0.01, vec![space(true, false), Event::Text(" ".to_owned())]);
+    for _ in 0..5 {
+        window.frame(0.03, vec![space(true, true), Event::Text(" ".to_owned())]);
+    }
+    window.frame(0.01, vec![space(false, false)]);
+    assert_eq!((stamp(&window), window.session.repos().unwrap().look().theme), (was + 1, Theme::Dark), "Space did not choose once");
+    // Tab to the clock's switch, then the first picture; Right to the last, Enter chooses it.
+    press(&mut window, Key::Tab, None);
+    press(&mut window, Key::Tab, None);
+    press(&mut window, Key::Tab, None);
+    assert_eq!(focused(&window), Some(appearance::backdrop_id(0)));
+    for _ in 0..8 {
+        press(&mut window, Key::ArrowRight, None);
+    }
+    assert_eq!(focused(&window), Some(appearance::backdrop_id(5)));
+    press(&mut window, Key::Enter, None);
+    assert_eq!(window.session.repos().unwrap().look().backdrop, "forest");
+    // Tab to the blur's switch, Space turns it off.
+    press(&mut window, Key::Tab, None);
+    assert_eq!(focused(&window), Some(appearance::blur_id()));
+    press(&mut window, Key::Space, Some(" "));
+    assert!(!window.session.repos().unwrap().look().blur);
+    assert_eq!(page_state(&window), before, "a key reached the page under Settings");
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::Appearance)), "an arrow changed the category");
+}
+
+#[test]
+fn the_page_beneath_gets_no_key_and_no_wheel() {
+    let mut window = appearance_window();
+    let before = (page_state(&window), window.pages.repos_screen().scroll());
+    let over = settings_places(&window).content.center();
+    let wheel = crate::dialogs::testing::wheel(-200.0);
+    for _ in 0..5 {
+        window.frame(0.05, vec![Event::PointerMoved(over), wheel.clone()]);
+    }
+    for key in [Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Space, Key::PageDown, Key::End] {
+        press(&mut window, key, None);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    assert_eq!((page_state(&window), window.pages.repos_screen().scroll()), before, "a key or the wheel reached the table");
+    assert!(window.pages.panels.scroll().abs() < 1e-3, "the detail scrolled where all fits");
+}
+
+#[test]
+fn the_detail_scrolls_when_it_does_not_fit_and_draws_only_what_is_in_view() {
+    crate::baker::wait_for_tile_pictures();
+    let mut window = Running::new(false, true, Session::demo(demo::repos()));
+    window.size = vec2(960.0, 400.0);
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    let content = settings_places(&window).content;
+    let most = appearance::most_scroll(content);
+    assert!(most > 0.0);
+    assert!(window.ink(THEME).is_some() && window.ink(BLUR).is_none(), "at the top, the foot out of view is drawn");
+    // The wheel over the detail scrolls it to its end, no further.
+    let wheel = crate::dialogs::testing::wheel(-400.0);
+    for _ in 0..20 {
+        window.frame(0.05, vec![Event::PointerMoved(content.center()), wheel.clone()]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    assert!((window.pages.panels.scroll() - most).abs() < 1e-3, "scrolled {} of {most}", window.pages.panels.scroll());
+    assert!(window.ink(THEME).is_none() && window.ink(BLUR).is_some(), "at the end, the heading out of view is drawn");
+    // Tab round to the first tile brings it into view.
+    for _ in 0..3 {
+        press(&mut window, Key::Tab, None);
+    }
+    assert_eq!(window.ctx.memory(egui::Memory::focused), Some(appearance::theme_id(0)));
+    let view_top = settings_places(&window).detail.top();
+    assert!(appearance_places(&window).themes[0].picture.top() >= view_top, "the tile with the keyboard is out of view");
+    // Another category starts at the top.
+    press(&mut window, Key::ArrowDown, None);
+    assert!(window.pages.panels.scroll().abs() < 1e-3);
+}
+
+#[test]
+fn the_cores_sentence_is_said_in_the_danger_colour_and_the_control_keeps_the_cores_value() {
+    crate::baker::wait_for_tile_pictures();
+    let root = Temp(std::env::temp_dir().join(format!("devassist-gui-appearance-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let blocker = root.0.join("a-file");
+    std::fs::write(&blocker, "").unwrap();
+    let mut settings = devassist_core::repos::state::testing::test_settings();
+    // The settings file's folder would lie under a file: the write fails.
+    settings.config_path = blocker.join("devassist.toml");
+    let mut window = Running::new(false, true, Session::Live(Box::new(devassist_core::repos::state::Repos::offline(settings))));
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    window.click(appearance_places(&window).themes[1].picture.center(), 0.6);
+    let said = window.pages.panels.said.clone().expect("the failed write is not said");
+    window.frame(0.01, Vec::new());
+    let (_, colour) = window.ink(&said).expect("the core's sentence is not drawn");
+    assert_eq!(colour, crate::theme::palette(Mode::Light).danger);
+    assert_eq!(window.session.repos().unwrap().look().theme, Theme::System, "the core did not keep its value");
+    assert_eq!(window.look.mode, Mode::Light, "the look changed although nothing was saved");
+    window.session.close();
+}
+
+#[test]
+fn a_broken_file_shows_no_appearance_and_a_file_read_again_gives_its_look() {
+    let _live = crate::session::tests::live_git();
+    let mut window = Running::new(false, true, Session::Broken(demo::BROKEN_SETTINGS.to_owned()));
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    for after in [0.0, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(shows_settings(&window) && window.ink(THEME).is_none() && window.ink(BLUR).is_none(), "Appearance shown over a broken file");
+    // Read again, the look is the file's.
+    let root = Temp(std::env::temp_dir().join(format!("devassist-gui-appearance-read-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let file = root.0.join("devassist.toml");
+    std::fs::write(&file, "owners = none\nupdate_check = false\ntheme = dark\nbackdrop = night\nblur = false\n").unwrap();
+    window.pages.panels = Panels::new(Reload::file(file));
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    window.frame(0.1, Vec::new());
+    window.frame(0.1, Vec::new());
+    let (_, read) = super::settings::broken_buttons(&broken_plan(&window)).unwrap();
+    window.click(read.center(), 0.6);
+    assert!(matches!(&window.session, Session::Live(_)), "the file was not loaded");
+    window.frame(0.01, Vec::new());
+    assert_eq!((window.look.mode, window.look.backdrop.as_str(), window.look.blur), (Mode::Dark, "night", false));
+    window.frame(0.01, Vec::new());
+    assert!(window.ink(THEME).is_some(), "Appearance is not shown once the file is read");
+    window.session.close();
 }
