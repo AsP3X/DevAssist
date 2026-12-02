@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -335,10 +336,35 @@ pub fn install_for(
     token: Option<&str>,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
+    install_for_marking(
+        release,
+        running,
+        token,
+        &AtomicBool::new(false),
+        on_progress,
+    )
+}
+
+/// `install_for`, with `swapping` set for as long as files are being
+/// moved into place (or put back after a failure). While it is set, the
+/// program's file may be missing for a moment: a program must not end
+/// then (`Updater::swapping`).
+pub fn install_for_marking(
+    release: &Release,
+    running: Program,
+    token: Option<&str>,
+    swapping: &AtomicBool,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
     let exe = running_exe()?;
     let folder = exe.parent().unwrap_or(&exe);
     let plan = run_as(plan(release, running, folder)?, &exe);
-    install_plan(&plan, token, on_progress)
+    install_plan_with(
+        &plan,
+        &mut Network { token },
+        (swapping, &mut |from, to| fs::rename(from, to)),
+        on_progress,
+    )
 }
 
 /// The plan with the running program replaced under the name it runs as,
@@ -410,6 +436,33 @@ impl Source for Network<'_> {
 fn install_plan_from(
     plan: &Plan,
     source: &mut dyn Source,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    install_plan_with(
+        plan,
+        source,
+        (&AtomicBool::new(false), &mut |from, to| {
+            fs::rename(from, to)
+        }),
+        on_progress,
+    )
+}
+
+/// Clears the swap's flag when the swap ends, however it ends.
+struct SwapMark<'a>(&'a AtomicBool);
+
+impl Drop for SwapMark<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// `install_plan_from`, with `swapping` set for the whole swap (putting
+/// files back after a failure included), and `rename` doing each move.
+fn install_plan_with(
+    plan: &Plan,
+    source: &mut dyn Source,
+    (swapping, rename): (&AtomicBool, Rename),
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let listed = source.text(&plan.sums)?;
@@ -454,7 +507,9 @@ fn install_plan_from(
             .zip(&plan.files)
             .map(|(fresh, file)| (fresh.as_path(), file.target.as_path()))
             .collect();
-        swap_all(&pairs, &mut |from, to| fs::rename(from, to))
+        swapping.store(true, Ordering::SeqCst);
+        let _mark = SwapMark(swapping);
+        swap_all(&pairs, &mut *rename)
     };
     let result = fetch_and_check();
     if result.is_err() {
@@ -1251,6 +1306,55 @@ mod tests {
         assert_eq!(seen.first(), Some(&(0, total)));
         assert_eq!(seen.last(), Some(&(total, total)));
         assert!(seen.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    }
+
+    #[test]
+    fn the_whole_swap_is_marked_and_the_mark_clears_however_it_ends() {
+        let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        let terminal = Program::Terminal.file_name();
+        assert!(reaches_nothing(|| {
+            for fails in [false, true] {
+                let folder = both_programs();
+                let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+                let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
+                let swapping = AtomicBool::new(false);
+                // Each move, with whether the mark was set when it was made.
+                let mut moves: Vec<(String, bool)> = Vec::new();
+                let mut rename = |from: &Path, to: &Path| {
+                    moves.push((to.display().to_string(), swapping.load(Ordering::SeqCst)));
+                    // The terminal app cannot be moved aside when asked to fail.
+                    if fails && from.file_name() == Some(std::ffi::OsStr::new(terminal)) {
+                        return Err(std::io::Error::other("in use"));
+                    }
+                    fs::rename(from, to)
+                };
+                let result =
+                    install_plan_with(&plan, &mut fake, (&swapping, &mut rename), |_, _| {
+                        // The download is no part of the swap.
+                        assert!(!swapping.load(Ordering::SeqCst));
+                    });
+                assert_eq!(result.is_err(), fails);
+                assert!(!moves.is_empty(), "nothing was moved");
+                assert!(
+                    moves.iter().all(|(_, marked)| *marked),
+                    "a move outside the mark: {moves:?}"
+                );
+                assert!(
+                    !swapping.load(Ordering::SeqCst),
+                    "the mark stays after the swap"
+                );
+                if fails {
+                    // The window was put back under the mark too.
+                    assert_eq!(
+                        fs::read_to_string(folder.program(Program::Window)).unwrap(),
+                        "old window"
+                    );
+                }
+            }
+        }));
+        // An updater that installs nothing marks nothing.
+        assert!(!Updater::new(Program::Window, || None).swapping());
+        assert!(!Updater::held(Program::Window, UpdateState::Unknown).swapping());
     }
 
     #[test]

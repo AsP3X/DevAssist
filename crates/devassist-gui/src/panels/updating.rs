@@ -140,7 +140,7 @@ pub(super) fn show(ui: &mut Ui, places: &Places, view: View, draft: &mut Draft, 
     let at = places.watched;
     draw_icon(&painter, pos2(at.left() + ICON / 2.0, at.center().y), Icon::Eye, ICON, palette.quiet);
     let words = pos2(at.left() + ICON + ICON_GAP, at.center().y);
-    painter.text(words, Align2::LEFT_CENTER, watching_words(view.watched), font(TEXT_SMALL, FontFamily::Proportional), palette.quiet);
+    painter.text(words, Align2::LEFT_CENTER, watching_words(view.watched), font(TEXT_SMALL, FontFamily::Proportional), palette.quiet_small);
 }
 
 /// Does what the field asked of `repos`, once: saved, the field follows the core again; a mistake stays in it with the

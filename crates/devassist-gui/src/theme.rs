@@ -45,6 +45,13 @@ pub const QUIET_OPACITY_LIGHT: f32 = 0.74;
 /// so that it holds its contrast on the table's fills (the user's choice of 2026-11-25).
 pub const QUIET_OPACITY_DARK: f32 = 0.89;
 
+/// How strong the quiet 12-point text of Settings' panes is in the dark mode, of the full text colour
+/// (`Palette::quiet_small`): for now the quiet strength, so nothing changes. The controller's ruling of 2026-12-02 asks
+/// for the smallest lighter value that holds 6.0 with one step of margin, but no lighter value does: at the bottom of the
+/// pane, where it lies over the status bar at 960 by 600 (dark, glass), the path measured 4.73 at 0.89, 5.11 at 0.95 and
+/// 5.46 at 1.0 (full white). Left to a new ruling.
+pub const QUIET_SMALL_OPACITY_DARK: f32 = QUIET_OPACITY_DARK;
+
 /// How strong the quiet text colour is in `mode`, of the full text colour.
 #[must_use]
 pub fn quiet_opacity(mode: Mode) -> f32 {
@@ -653,6 +660,14 @@ pub const TICK_BUSY: Duration = Duration::from_millis(50);
 /// How long the window may sleep between two looks at the core while it is idle (the core's own timers, such as
 /// the automatic pull of watched repositories, still run on these looks).
 pub const TICK_IDLE: Duration = Duration::from_secs(1);
+/// How long a closing window waits at most for an update that is moving files into place (the controller's ruling S3
+/// of the Task 6 review: about five seconds).
+pub const SWAP_WAIT_MOST: Duration = Duration::from_secs(5);
+/// How often a closing window looks again whether that move is done.
+pub const SWAP_WAIT_STEP: Duration = Duration::from_millis(20);
+/// How long after a live start the window clears away what an update left once more: the old program may still have
+/// held its file at the start (the controller's ruling N2 of the Task 6 review: about five seconds).
+pub const CLEAN_UP_AGAIN: Duration = Duration::from_secs(5);
 /// How long apart the steps of a run the demo plays are (`demo_play`): a repository's fetch, each of its branches
 /// and its end, so one repository takes about two seconds.
 pub const PLAY_STEP: Duration = Duration::from_millis(450);
@@ -957,6 +972,9 @@ pub struct Palette {
     pub on_dark_glass: Color32,
     /// Secondary text on glass: `on_glass` at [`quiet_opacity`].
     pub quiet: Color32,
+    /// Secondary 12-point text on a pane of Settings: `quiet` in the light mode, `on_glass` at
+    /// [`QUIET_SMALL_OPACITY_DARK`] in the dark one.
+    pub quiet_small: Color32,
     /// The count on the chosen segment of a segmented control: `on_glass` at [`chosen_count_opacity`].
     pub chosen_count: Color32,
     /// The fill of a selected row.
@@ -1016,6 +1034,7 @@ pub fn palette(mode: Mode) -> Palette {
             on_glass: rgb(0x00, 0x00, 0x00),
             on_dark_glass: Color32::WHITE,
             quiet: rgb(0x00, 0x00, 0x00).gamma_multiply(quiet_opacity(mode)),
+            quiet_small: rgb(0x00, 0x00, 0x00).gamma_multiply(quiet_opacity(mode)),
             chosen_count: rgb(0x00, 0x00, 0x00).gamma_multiply(chosen_count_opacity(mode)),
             selection: rgba(0, 0, 0, 0x1f),
             accent: rgb(0x0a, 0x47, 0xa3),
@@ -1042,6 +1061,7 @@ pub fn palette(mode: Mode) -> Palette {
             on_glass: rgb(0xff, 0xff, 0xff),
             on_dark_glass: Color32::WHITE,
             quiet: rgb(0xff, 0xff, 0xff).gamma_multiply(quiet_opacity(mode)),
+            quiet_small: rgb(0xff, 0xff, 0xff).gamma_multiply(QUIET_SMALL_OPACITY_DARK),
             chosen_count: rgb(0xff, 0xff, 0xff).gamma_multiply(chosen_count_opacity(mode)),
             selection: rgba(255, 255, 255, 0x24),
             accent: rgb(0x2a, 0x66, 0xd6),

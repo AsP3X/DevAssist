@@ -668,7 +668,7 @@ pub fn show(
     // A hidden run says how it goes in the status bar; a click there shows its dialog again, as `l` does.
     if presses && let Some(repos) = session.repos_mut().filter(|repos| repos.job.is_some()) {
         let response = ui.interact(layout.status, Id::unique("status-bar"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
-        if response.clicked() {
+        if response.clicked() && !crate::shell::on_news(ui.ctx()) {
             repos.show_job();
         }
     }
@@ -1566,7 +1566,13 @@ mod tests {
         let layout = shell::layout(vec2(WINDOW[0], WINDOW[1]), true, true);
         let output = ctx.run_ui(input, |ui| {
             let (mut sidebar, mut page) = (true, shell::Page::Repositories);
-            shell::draw(ui, &layout, &mut sidebar, &mut page, shell::Shown { mode, listed: 0, status: Some(&shown_status), back: None, news: None });
+            shell::draw(
+                ui,
+                &layout,
+                &mut sidebar,
+                &mut page,
+                shell::Shown { mode, listed: 0, status: Some(&shown_status), back: None, news: None, title: None },
+            );
         });
         let colour = output.shapes.iter().find_map(|clipped| match &clipped.shape {
             egui::Shape::Text(text) if text.galley.text() == shown_status.text => Some(text.fallback_color),

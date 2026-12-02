@@ -222,6 +222,13 @@ impl Panels {
         self.version.tick()
     }
 
+    /// For a window that closes: waits until an update no longer moves files into place, at most a few seconds
+    /// (`version::Version::wait_for_swap`). Gives whether the move is done.
+    #[must_use]
+    pub fn wait_for_swap(&self) -> bool {
+        self.version.wait_for_swap()
+    }
+
     /// The panel the window shows, if any.
     #[must_use]
     pub fn open(&self) -> Option<Panel> {
@@ -595,7 +602,11 @@ fn do_asked(ctx: &Context, did: settings::Asked, session: &mut Session, panels: 
                 panels.said = devassist::apply(&asked, repos, &mut panels.devassist.draft).err();
             }
         }
-        settings::Asked::ReadAgain => session.read_again(&panels.reload),
+        settings::Asked::ReadAgain => {
+            session.read_again(&panels.reload);
+            // Made live in a window that has not looked yet: the quiet look of the start happens now.
+            panels.version.read_again(session);
+        }
         settings::Asked::Set(setting) => {
             if let Some(repos) = session.repos_mut() {
                 panels.said = set(repos, setting).err();
@@ -624,8 +635,9 @@ fn open_file(session: &Session, panels: &mut Panels) {
 
 /// Does what a button of the version card asked: looks, installs or opens the release page (`version::Version::apply`);
 /// "Restart now" only while no work runs or waits and the updater is the core's own and has installed a version: then
-/// the fields are settled, the session closes as on a normal close, the new version starts with this one's options
-/// (`update::restart_command`) and this window closes. What could not be done is said in the card, and the window stays.
+/// the fields are settled and the new version starts with this one's options (`update::restart_command`); only once it
+/// started does the session close, as on a normal close, and this window with it. A start that failed changes nothing
+/// else: the card says why, and the window and its session go on.
 fn card_asked(ctx: &Context, asked: version::Asked, session: &mut Session, panels: &mut Panels) {
     if asked != version::Asked::Restart {
         panels.version.apply(asked);
@@ -638,8 +650,8 @@ fn card_asked(ctx: &Context, asked: version::Asked, session: &mut Session, panel
         return;
     }
     panels.settle_now(session);
-    session.close();
     if panels.version.restart(devassist_core::update::restart_command()).is_ok() {
+        session.close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }

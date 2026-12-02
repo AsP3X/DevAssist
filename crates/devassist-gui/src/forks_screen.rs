@@ -877,7 +877,7 @@ pub fn status_bar(ui: &Ui, layout: &Layout, repos: &mut Repos, keys: bool) {
         return;
     }
     let response = ui.interact(layout.status, Id::unique("forks-status-bar"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
+    if response.clicked() && !crate::shell::on_news(ui.ctx()) {
         repos.show_job();
     }
 }
@@ -1196,7 +1196,8 @@ pub(crate) mod tests {
             // As the app draws it: the title as the forks' plan shows it.
             let planned = repos.forks.as_ref().map(|view| plan(view, &layout, ui.painter()));
             let status = status(repos);
-            let shown = Shown { mode: Mode::Light, listed: 0, status: status.as_ref(), back: planned.as_ref().map(Plan::title), news: None };
+            let shown =
+                Shown { mode: Mode::Light, listed: 0, status: status.as_ref(), back: planned.as_ref().map(Plan::title), news: None, title: None };
             let (mut sidebar, mut page) = (true, Page::Repositories);
             back = shell::draw(ui, &layout, &mut sidebar, &mut page, shown).back;
             if let Some(plan) = &planned {

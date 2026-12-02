@@ -1758,6 +1758,7 @@ fn colour_name(colour: Color32, mode: Mode) -> String {
         (p.on_glass, "on-glass"),
         (p.on_dark_glass, "white"),
         (p.quiet, "quiet"),
+        (p.quiet_small, "quiet small"),
         (p.chosen_count, "chosen count"),
         (p.danger, "danger"),
         (p.danger_selected, "danger on selection"),
@@ -2354,7 +2355,14 @@ fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &
     let news = (shot.name == VERSION_NEWS_SHOT)
         .then(|| crate::panels::version::Version::held(devassist_core::update::UpdateState::Available(demo::release())).notice())
         .flatten();
-    let shown = ShellShown { mode, listed, status: status.as_ref(), back: forks.map(forks_screen::Plan::title), news: news.as_deref() };
+    let shown = ShellShown {
+        mode,
+        listed,
+        status: status.as_ref(),
+        back: forks.map(forks_screen::Plan::title),
+        news: news.as_deref(),
+        title: session.repos().map(|repos| repos.title.as_str()),
+    };
     let mut page = shot.page;
     shell::draw(ui, layout, &mut true, &mut page, shown);
 }

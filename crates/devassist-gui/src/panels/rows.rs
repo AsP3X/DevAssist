@@ -83,7 +83,7 @@ impl Line {
     pub fn draw(&self, painter: &Painter, palette: Palette, last: bool) {
         painter.galley(self.words.min, self.title.clone(), palette.on_glass);
         let about_at = pos2(self.words.left(), self.words.top() + self.title.size().y + SETTING_TEXT_GAP);
-        painter.galley(about_at, self.about.clone(), palette.quiet);
+        painter.galley(about_at, self.about.clone(), palette.quiet_small);
         if let Some((galley, place)) = &self.under {
             painter.galley(place.min, galley.clone(), palette.danger_small);
         }

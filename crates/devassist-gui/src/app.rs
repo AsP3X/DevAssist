@@ -92,6 +92,22 @@ pub(crate) fn look_now(ctx: &egui::Context, session: &Session, overrides: &launc
     shown
 }
 
+/// The title the window shows for `session`: the settings' title (`Repos::title`, `DevAssist` unless the person chose
+/// another), or `DevAssist` while nothing is loaded.
+#[must_use]
+pub(crate) fn window_title(session: &Session) -> &str {
+    session.repos().map_or(shell::APP_TITLE, |repos| repos.title.as_str())
+}
+
+/// The command that gives the system's window the title `now`, when it is not `shown` (the title it has), which then
+/// becomes `now`; nothing when it is the same, so the title is sent only when it changes.
+pub(crate) fn title_change(shown: &mut String, now: &str) -> Option<egui::ViewportCommand> {
+    (shown != now).then(|| {
+        now.clone_into(shown);
+        egui::ViewportCommand::Title(now.to_owned())
+    })
+}
+
 /// Whether the built-in files are usable ([`assets::check`]): known already, or being found out on a thread.
 pub enum Checked {
     /// The answer.
@@ -190,6 +206,8 @@ pub struct App {
     folder_focus: bool,
     /// The frame log of a demo started with `--bench`.
     bench: Option<bench::Log>,
+    /// The title the system's window has now ([`title_change`]).
+    window_title: String,
 }
 
 impl App {
@@ -219,6 +237,7 @@ impl App {
             notice,
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
             bench: launch.bench.clone().filter(|_| launch.demo).map(bench::Log::new),
+            window_title: TITLE.to_owned(),
         }
     }
 }
@@ -262,12 +281,21 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // A value typed in Settings and not saved yet: saved when it is right, dropped when it is not.
         self.pages.panels.settle_now(&mut self.session);
+        // An update that is moving files into place is let finish (a few seconds at most): ended half way, it could
+        // leave no program to start.
+        if !self.pages.panels.wait_for_swap() {
+            log::warn!("an update was still moving files into place as the window closed");
+        }
         self.session.close();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         resize_edges(&ctx);
+        // The system's window title follows the settings' title, sent only when it changes.
+        if let Some(command) = title_change(&mut self.window_title, window_title(&self.session)) {
+            ctx.send_viewport_cmd(command);
+        }
         let shown = look_now(&ctx, &self.session, self.pages.panels.overrides(), launch::Clock::now());
         let mode = shown.mode;
         if self.visuals != Some(mode) {
@@ -467,7 +495,14 @@ impl Pages {
         // The queue's badge counts the whole list: what runs, with or without a job, and what waits.
         let listed = session.repos().map_or(0, Repos::running_len);
         let news = self.panels.version_notice();
-        let shown = Shown { mode, listed, status: status.as_ref(), back: planned.title.as_deref(), news: news.as_deref() };
+        let shown = Shown {
+            mode,
+            listed,
+            status: status.as_ref(),
+            back: planned.title.as_deref(),
+            news: news.as_deref(),
+            title: session.repos().map(|repos| repos.title.as_str()),
+        };
         let pressed = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         let back = pressed.back;
         let foot = match pressed.foot {
@@ -877,7 +912,7 @@ pub(crate) mod tests {
         /// The glass the last frame wanted baked.
         wanted: Vec<crate::baker::Want>,
         /// The texts the last frame painted: their words, where, and in what colour (their fade in its alpha).
-        inks: Vec<(String, egui::Pos2, Color32)>,
+        pub(crate) inks: Vec<(String, egui::Pos2, Color32)>,
         /// What each of those texts was cut to, in the same order.
         clips: Vec<(String, egui::Rect)>,
         /// Where the last frame painted its panes: each shape with a picture of its own (glass, the frosted sheet).

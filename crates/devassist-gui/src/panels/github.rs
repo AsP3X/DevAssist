@@ -458,7 +458,7 @@ fn draw_panel(painter: &Painter, panel: &Panel, signed_in: &SignedIn, palette: P
         (None, _) => draw_icon(painter, panel.avatar.center(), Icon::User, ICON, palette.on_glass),
     }
     painter.galley(panel.words, panel.headline.clone(), palette.on_glass);
-    painter.galley(pos2(panel.words.x, panel.words.y + panel.headline.size().y + SETTING_TEXT_GAP), panel.line.clone(), palette.quiet);
+    painter.galley(pos2(panel.words.x, panel.words.y + panel.headline.size().y + SETTING_TEXT_GAP), panel.line.clone(), palette.quiet_small);
     if let Some(state) = panel.state {
         draw_icon(painter, pos2(state.left() + ICON / 2.0, state.center().y), Icon::CircleCheck, ICON, palette.on_glass);
         let at = pos2(state.left() + ICON + SIGNED_IN_STATE_GAP, state.center().y);

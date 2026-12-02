@@ -148,7 +148,7 @@ pub(crate) fn run_asked(ui: &Ui, status: Rect, run: bool, keys: bool) -> Vec<Com
     }
     if run && !overlay::stale_click(ui.ctx()) {
         let response = ui.interact(status, Id::unique("page-status-bar"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
+        if response.clicked() && !on_news(ui.ctx()) {
             asked.push(Command::ShowRun);
         }
     }
@@ -325,6 +325,9 @@ pub struct Shown<'a> {
     /// The news about a newer version ("Version 9.0.0 is out"), at the status bar's right end while there is one: a
     /// click on it opens Settings on `DevAssist` ([`Pressed::news`]).
     pub news: Option<&'a str>,
+    /// The title the settings give (`Repos::title`), in the sidebar's top row in place of `DevAssist`; `None` while
+    /// nothing is loaded, which shows `DevAssist`.
+    pub title: Option<&'a str>,
 }
 
 /// What the round button back to the page says on hover.
@@ -369,7 +372,8 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
     };
     let mut foot = None;
     if layout.sidebar.is_positive()
-        && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, *page, shown.listed, palette))
+        && let Some(chosen) =
+            widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, (*page, shown.listed, shown.title), palette))
         && !stale
     {
         match chosen {
@@ -533,6 +537,7 @@ fn draw_status(ui: &Ui, status: Rect, (shown, news): (Option<&Status>, Option<&s
     // The news first, at the right end: the notes and the message keep to the room left of it.
     let mut end = status.right() - STATUS_PADDING;
     let mut clicked = false;
+    let mut news_place = None;
     if let Some(news) = news {
         let drawn = painter.text(pos2(end, y), Align2::RIGHT_CENTER, news, small.clone(), palette.on_glass);
         let icon_centre = pos2(drawn.left() - STATUS_ICON_GAP - STATUS_ICON / 2.0, y);
@@ -540,9 +545,14 @@ fn draw_status(ui: &Ui, status: Rect, (shown, news): (Option<&Status>, Option<&s
         let place = Rect::from_min_max(pos2(icon_centre.x - STATUS_ICON / 2.0, status.top()), pos2(drawn.right(), status.bottom())).intersect(status);
         let response = ui.interact(place, Id::unique("status-news"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, news));
-        clicked = response.clicked();
+        // Its own press, also while a run makes the whole bar a button (placed after this one, it would take the click):
+        // a click let go on the news is the news's, and that bar's handler leaves it alone (`on_news`).
+        let let_go_here = ui.input(|input| input.pointer.primary_clicked() && input.pointer.interact_pos().is_some_and(|at| place.contains(at)));
+        clicked = response.clicked() || let_go_here;
+        news_place = Some(place);
         end = place.left() - STATUS_GAP;
     }
+    ui.ctx().data_mut(|data| data.insert_temp(news_place_id(), news_place));
     let (text, colour) = match shown {
         Some(status) => (status.text.clone(), if status.error { palette.danger } else { palette.quiet }),
         None => (idle_status(), palette.quiet),
@@ -579,6 +589,19 @@ fn draw_status(ui: &Ui, status: Rect, (shown, news): (Option<&Status>, Option<&s
     let colour = if shown < 1.0 { colour.gamma_multiply(shown) } else { colour };
     painter.text(pos2(left, y), Align2::LEFT_CENTER, said, small, colour);
     clicked
+}
+
+/// Where this frame's status bar placed the news about a newer version, in egui's memory.
+fn news_place_id() -> Id {
+    Id::unique("status-news-place")
+}
+
+/// Whether this frame's pointer is on the news at the status bar's right end ([`draw`] placed it earlier in the frame):
+/// a screen whose whole status bar is a button (a hidden run) leaves such a click to the news.
+#[must_use]
+pub(crate) fn on_news(ctx: &egui::Context) -> bool {
+    let place = ctx.data(|data| data.get_temp::<Option<Rect>>(news_place_id())).flatten();
+    place.is_some_and(|place| ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| place.contains(at))))
 }
 
 /// The status bar's message as drawn: the words given (`text`, in `colour`), and the words painted (cut to their
@@ -763,11 +786,12 @@ fn row_at(sidebar: Rect, top: f32, height: f32) -> Rect {
     Rect::from_min_max(pos2(sidebar.left() + SIDEBAR_PADDING, top), pos2(sidebar.right() - SIDEBAR_PADDING, top + height))
 }
 
-/// Draws the sidebar's rows into the pane at `sidebar`, `page` chosen and `listed` rows in the queue's list; gives
-/// back the row that was pressed: a page's, or one at the foot that takes a press ([`Foot::takes_press`]).
-fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, listed: usize, palette: Palette) -> Option<Chosen> {
+/// Draws the sidebar's rows into the pane at `sidebar`, `page` chosen, `listed` rows in the queue's list and `title`
+/// in its top row; gives back the row that was pressed: a page's, or one at the foot that takes a press
+/// ([`Foot::takes_press`]).
+fn draw_sidebar(ui: &Ui, sidebar: Rect, (page, listed, title): (Page, usize, Option<&str>), palette: Palette) -> Option<Chosen> {
     let painter = ui.painter().with_clip_rect(sidebar);
-    draw_workspace(&painter, row_at(sidebar, sidebar.top() + SIDEBAR_TOP, WORKSPACE_MARK), palette);
+    draw_workspace(&painter, row_at(sidebar, sidebar.top() + SIDEBAR_TOP, WORKSPACE_MARK), title.unwrap_or(APP_TITLE), palette);
     let mut pressed = None;
     let rows = placed_rows(sidebar);
     let gliding = chosen_mark(ui, &painter, &rows, page, palette);
@@ -839,14 +863,19 @@ fn chosen_mark(ui: &Ui, painter: &Painter, rows: &[(&'static Row, Rect)], page: 
     gliding
 }
 
-/// Draws the workspace row: the wrench on an accent square, the app's name and its version.
-fn draw_workspace(painter: &Painter, row: Rect, palette: Palette) {
+/// What the sidebar's top row and the system's window title say while nothing gives another title.
+pub const APP_TITLE: &str = "DevAssist";
+
+/// Draws the workspace row: the wrench on an accent square, `title` (cut with an ellipsis to the row) and the version.
+fn draw_workspace(painter: &Painter, row: Rect, title: &str, palette: Palette) {
     let mark = Rect::from_min_size(pos2(row.left() + ROW_PADDING, row.top()), Vec2::splat(WORKSPACE_MARK));
     painter.rect_filled(mark, RADIUS_SMALL, palette.accent);
     draw_icon(painter, mark.center(), Icon::Wrench, ICON, palette.on_dark_glass);
-    let name = painter.layout_no_wrap("DevAssist".to_owned(), font(TEXT, assets::medium_family()), palette.on_glass);
-    let version = painter.layout_no_wrap(format!("Version {VERSION}"), font(TEXT_SMALL, FontFamily::Proportional), palette.quiet);
     let x = mark.right() + ICON_GAP;
+    let medium = font(TEXT, assets::medium_family());
+    let title = widgets::ellipsis_in(painter, title, &medium, (row.right() - ROW_PADDING - x).max(0.0));
+    let name = painter.layout_no_wrap(title, medium, palette.on_glass);
+    let version = painter.layout_no_wrap(format!("Version {VERSION}"), font(TEXT_SMALL, FontFamily::Proportional), palette.quiet);
     let top = mark.center().y - f32::midpoint(name.size().y, version.size().y);
     let below = top + name.size().y;
     painter.galley(pos2(x, top), name, palette.on_glass);
@@ -905,7 +934,13 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: None, back: None, news: None });
+                let _ = draw(
+                    ui,
+                    &layout,
+                    &mut shown,
+                    &mut page,
+                    Shown { mode: Mode::Light, listed: 0, status: None, back: None, news: None, title: None },
+                );
                 if dialog {
                     overlay::show(ui.ctx(), |ui| {
                         let window = ui.ctx().content_rect();
@@ -1089,7 +1124,13 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: None, back: None, news: None });
+                let _ = draw(
+                    ui,
+                    &layout,
+                    &mut shown,
+                    &mut page,
+                    Shown { mode: Mode::Light, listed: 0, status: None, back: None, news: None, title: None },
+                );
                 // The first click's release opens the dialog, after the shell is drawn, as the screen's button does.
                 if index == 3 {
                     overlay::open(ui.ctx(), None);
@@ -1156,8 +1197,13 @@ mod tests {
             };
             let output = ctx.run_ui(input, |ui| {
                 let (mut shown, mut page) = (true, Page::Repositories);
-                let _ =
-                    draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status: Some(&status), back: None, news: None });
+                let _ = draw(
+                    ui,
+                    &layout,
+                    &mut shown,
+                    &mut page,
+                    Shown { mode: Mode::Light, listed: 0, status: Some(&status), back: None, news: None, title: None },
+                );
             });
             let said = texts(&output);
             output.drop_without_applying_deltas();
@@ -1322,7 +1368,7 @@ mod tests {
         moving
             .frame_with(after, Vec::new(), |ui| {
                 let (mut shown, mut page) = (true, page);
-                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status, back: None, news: None });
+                let _ = draw(ui, &layout, &mut shown, &mut page, Shown { mode: Mode::Light, listed: 0, status, back: None, news: None, title: None });
             })
             .1
     }

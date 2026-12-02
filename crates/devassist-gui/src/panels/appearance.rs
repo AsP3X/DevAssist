@@ -407,7 +407,7 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, id: Id, words: (&str, &str), how: TileLo
     let (ink, quiet) = if how.off {
         (palette.on_glass.gamma_multiply(BUTTON_OFF_OPACITY), palette.on_glass.gamma_multiply(BUTTON_OFF_OPACITY))
     } else {
-        (palette.on_glass, palette.quiet)
+        (palette.on_glass, palette.quiet_small)
     };
     let family = if how.chosen { assets::medium_family() } else { FontFamily::Proportional };
     let label_font = font(TEXT, family);
@@ -473,7 +473,7 @@ pub(super) fn show(
         let y = places.theme_heading.center().y;
         painter.text(places.theme_heading.left_center(), Align2::LEFT_CENTER, THEME, heading.clone(), palette.on_glass);
         if theme_off {
-            words_left_of(&painter, places.theme_heading.right(), y, BY_COMMAND_LINE, small.clone(), palette.quiet);
+            words_left_of(&painter, places.theme_heading.right(), y, BY_COMMAND_LINE, small.clone(), palette.quiet_small);
         }
     }
     let chosen_theme = state.theme();
@@ -507,7 +507,7 @@ pub(super) fn show(
             ink,
         );
         if backdrop_off {
-            words_left_of(&painter, words - APPEARANCE_GAP, y, BY_COMMAND_LINE, small.clone(), palette.quiet);
+            words_left_of(&painter, words - APPEARANCE_GAP, y, BY_COMMAND_LINE, small.clone(), palette.quiet_small);
         }
         if a_switch(ui, (places.time_switch, BY_TIME), state.by_time(), backdrop_off, palette, time_id()) {
             // Off, the picture the clock chose now stays.
@@ -540,7 +540,7 @@ pub(super) fn show(
             ink,
         );
         if blur_off {
-            painter.text(places.foot.left_center(), Align2::LEFT_CENTER, BY_COMMAND_LINE, small, palette.quiet);
+            painter.text(places.foot.left_center(), Align2::LEFT_CENTER, BY_COMMAND_LINE, small, palette.quiet_small);
         }
         if a_switch(ui, (places.blur_switch, BLUR), state.shown.blur, blur_off, palette, blur_id()) {
             asked.push(Asked::Blur(!state.shown.blur));

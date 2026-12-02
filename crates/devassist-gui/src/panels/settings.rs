@@ -321,7 +321,7 @@ pub(super) fn show(
         Align2::RIGHT_CENTER,
         SAVED,
         font(TEXT_SMALL, FontFamily::Proportional),
-        palette.quiet,
+        palette.quiet_small,
     );
     if close_button(ui, places.close, palette) {
         asked.push(Asked::Close);

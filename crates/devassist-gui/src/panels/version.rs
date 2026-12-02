@@ -16,7 +16,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use devassist_core::update::{Action, Button, Mark, UpdateState, Updater, VERSION, Words};
 use egui::{Color32, Galley, Id, Painter, Pos2, Rect, Ui, pos2, vec2};
@@ -30,6 +30,7 @@ use crate::theme::{
     BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, ICON, ICON_GAP, PROGRESS_HEIGHT, Palette, SETTING_TEXT_GAP, SIGNED_IN_GAP, SIGNED_IN_PAD,
     SIGNED_IN_RADIUS, TEXT, TICK_BUSY, VERSION_NOTES_MOST,
 };
+use crate::theme::{CLEAN_UP_AGAIN, SWAP_WAIT_MOST, SWAP_WAIT_STEP};
 use crate::widgets::{self, draw_icon, font};
 
 /// What "Restart now" says while the core's work runs or waits: it is off then.
@@ -135,6 +136,7 @@ impl Asked {
 
 /// What the window keeps of the update: the core's updater for the window, whether it is the core's own (`live`) or
 /// held, what it does outside the window, and what the last press could not do.
+#[expect(clippy::struct_excessive_bools, reason = "each bool is one plain fact of this start: live, shown, told not to look, looked")]
 pub struct Version {
     /// The core's updater for `Program::Window`.
     updater: Updater,
@@ -146,9 +148,20 @@ pub struct Version {
     said: Option<String>,
     /// `DevAssist` was shown in the last frame.
     shown: bool,
+    /// The command line said not to look at this start (`--no-update-check`).
+    no_update_check: bool,
+    /// The quiet look of this start was made (at the start, or when "Read it again" made the session live).
+    looked: bool,
+    /// When to clear away once more what an update left beside the program: a while after a live start, because the
+    /// old program may still have held its file at the start.
+    clean_again: Option<Instant>,
     /// What the card's buttons asked, in order: the tests read it.
     #[cfg(test)]
     pub(crate) done: Vec<Asked>,
+    /// Each look the window itself asked for, by why ("start", "read again", "shown"): the tests read it (a test
+    /// build's updater is held, so the look itself does nothing).
+    #[cfg(test)]
+    pub(crate) looks: Vec<&'static str>,
 }
 
 impl Default for Version {
@@ -174,26 +187,70 @@ impl Version {
             outside: Outside::default(),
             said: None,
             shown: false,
+            no_update_check: false,
+            looked: false,
+            clean_again: None,
             #[cfg(test)]
             done: Vec::new(),
+            #[cfg(test)]
+            looks: Vec::new(),
         }
     }
 
     /// The updater of a window started with `launch` over `session` ([`start_for`]): held, or the core's own, which
-    /// first clears away what an update left beside the program and looks quietly when it should.
+    /// clears away what an update left beside the program (now, and once more [`CLEAN_UP_AGAIN`] later) and looks
+    /// quietly when it should.
     #[must_use]
     pub fn start(launch: &Launch, session: &Session) -> Version {
         match start_for(launch, session) {
             Start::Held => Version::default(),
             Start::Live { look } => {
                 clean_up();
-                let mut version = Version { updater: live_updater(), live: true, ..Version::default() };
+                let mut version = Version {
+                    updater: live_updater(),
+                    live: true,
+                    no_update_check: launch.no_update_check,
+                    clean_again: Some(Instant::now() + CLEAN_UP_AGAIN),
+                    ..Version::default()
+                };
                 if look {
-                    version.updater.look(true);
+                    version.look_quietly("start");
                 }
                 version
             }
         }
+    }
+
+    /// The quiet look of this start (a failure says nothing), asked for `why`.
+    fn look_quietly(&mut self, why: &'static str) {
+        self.looked = true;
+        self.updater.look(true);
+        #[cfg(test)]
+        self.looks.push(why);
+        #[cfg(not(test))]
+        let _ = why;
+    }
+
+    /// "Read it again" made `session` live: in a live window that has not looked yet (it started over a broken settings
+    /// file), the quiet look of the start is made now, on the same conditions (the settings' "look at start" on, no
+    /// `--no-update-check`).
+    pub fn read_again(&mut self, session: &Session) {
+        let wanted = session.repos().is_some_and(|repos| !repos.work_held() && repos.update_check());
+        if self.live && !self.looked && !self.no_update_check && wanted {
+            self.look_quietly("read again");
+        }
+    }
+
+    /// When the second clear-away is due, for the tests.
+    #[cfg(test)]
+    pub(crate) fn clean_again(&self) -> Option<Instant> {
+        self.clean_again
+    }
+
+    /// Makes the second clear-away due now, for the tests.
+    #[cfg(test)]
+    pub(crate) fn clean_again_now(&mut self) {
+        self.clean_again = self.clean_again.map(|_| Instant::now());
     }
 
     /// The core's updater.
@@ -238,21 +295,39 @@ impl Version {
     /// Takes in what the updater's threads sent. Gives whether something changed (the window then draws it at once),
     /// and how soon to look again: [`TICK_BUSY`] while a live download runs, its numbers changing; none otherwise. A
     /// look under way is no reason to look sooner: one that never answers must not keep the window awake, and its answer
-    /// is taken in at the window's idle look a moment later.
+    /// is taken in at the window's idle look a moment later. The second clear-away of a live start is made on the first
+    /// tick after it is due: it asks for no frame of its own.
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
+        if self.clean_again.is_some_and(|at| Instant::now() >= at) {
+            self.clean_again = None;
+            clean_up();
+        }
         let changed = self.updater.drain();
         let downloading = self.live && matches!(self.updater.state(), UpdateState::Installing { .. });
         (changed, downloading.then_some(TICK_BUSY))
     }
 
     /// `DevAssist` is shown in this frame (`now`) or not: in the frame it comes, the updater looks unless an update is
-    /// known or under way (`Updater::opened`, as the terminal's version dialog does when it opens). A held one does not.
+    /// known or under way (`Updater::opened`, as the terminal's version dialog does when it opens). While it stays
+    /// shown and nothing is known with nothing under way (a quiet look failed meanwhile, which says nothing), it looks
+    /// again, not quietly: the card never sits on "Looking…" without a button. A held one does not look.
     pub fn showing(&mut self, now: bool) {
         if now && !self.shown {
             self.updater.opened();
             self.said = None;
+        } else if now && matches!(self.updater.state(), UpdateState::Unknown) {
+            self.updater.look(false);
+            #[cfg(test)]
+            self.looks.push("shown");
         }
         self.shown = now;
+    }
+
+    /// Waits until the updater no longer moves files into place (`Updater::swapping`), at most [`SWAP_WAIT_MOST`]: a
+    /// window that ends half way through could leave no program to start. Gives whether the move is done.
+    #[must_use]
+    pub fn wait_for_swap(&self) -> bool {
+        wait_while(|| self.updater.swapping(), SWAP_WAIT_MOST)
     }
 
     /// What the card shows now, with "Restart now" off while work runs (`working`).
@@ -317,10 +392,26 @@ fn live_updater() -> Updater {
     }
 }
 
-/// Clears away what an update left beside the program (`update::clean_up`); nothing in a test build.
+/// Clears away what an update left beside the program (`update::clean_up`); in a test build it only counts the asking
+/// ([`tests::cleaned`]).
 fn clean_up() {
     #[cfg(not(test))]
     devassist_core::update::clean_up();
+    #[cfg(test)]
+    tests::count_clean_up();
+}
+
+/// Waits while `busy` says so, looking again every [`SWAP_WAIT_STEP`], at most `most`. Gives whether it stopped being
+/// busy in time.
+pub fn wait_while(busy: impl Fn() -> bool, most: Duration) -> bool {
+    let until = Instant::now() + most;
+    while busy() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(SWAP_WAIT_STEP);
+    }
+    true
 }
 
 /// What the card shows: the core's words (less the buttons that close), how far a download is, whether "Restart now"
@@ -456,12 +547,12 @@ pub fn draw(ui: &mut Ui, card: &Card, scroll: f32, palette: Palette) -> Option<A
         draw_icon(&painter, at, icon, ICON, palette.on_glass);
     }
     painter.galley(card.headline.1, card.headline.0.clone(), palette.on_glass);
-    painter.galley(card.running.1, card.running.0.clone(), palette.quiet);
+    painter.galley(card.running.1, card.running.0.clone(), palette.quiet_small);
     if let Some((rect, fraction)) = card.bar {
         crate::dialogs::progress::draw_bar(&painter, rect.min, rect.width(), fraction, palette);
     }
     if let Some(lines) = &card.lines {
-        let ink = if card.failed { palette.danger_small } else { palette.quiet };
+        let ink = if card.failed { palette.danger_small } else { palette.quiet_small };
         let seen = painter.with_clip_rect(lines.view.intersect(painter.clip_rect()));
         seen.galley(pos2(lines.view.left(), lines.view.top() - scroll.clamp(0.0, lines.most)), lines.galley.clone(), ink);
     }
@@ -493,6 +584,18 @@ pub(crate) mod tests {
         static TRIED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
         /// What the last stand-in that starts was asked to start.
         static STARTED: std::cell::RefCell<Option<(std::path::PathBuf, Vec<OsString>)>> = const { std::cell::RefCell::new(None) };
+        /// How often this thread asked to clear away what an update left (a test build clears nothing).
+        static CLEANED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts one asking to clear away what an update left, on this thread.
+    pub(crate) fn count_clean_up() {
+        CLEANED.with(|cleaned| cleaned.set(cleaned.get() + 1));
+    }
+
+    /// How often this thread asked to clear away what an update left so far.
+    pub(crate) fn cleaned() -> usize {
+        CLEANED.with(Cell::get)
     }
 
     /// The sentence of the stand-ins that refuse.

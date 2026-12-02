@@ -2,6 +2,9 @@
 //! installs it, and what each state says. The programs add their own keys
 //! and drawing on top.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::{Program, Release};
 use crate::task::worker::Worker;
 
@@ -189,6 +192,9 @@ pub struct Updater {
     token: fn() -> Option<String>,
     /// Never looks or installs: the state stays what it was given.
     held: bool,
+    /// Set by the install thread while it moves files into place (or puts
+    /// them back): a program must not end then (`swapping`).
+    swapping: Arc<AtomicBool>,
     worker: Worker<Msg>,
 }
 
@@ -201,8 +207,16 @@ impl Updater {
             program,
             token,
             held: false,
+            swapping: Arc::new(AtomicBool::new(false)),
             worker: Worker::default(),
         }
+    }
+
+    /// True while an install moves files into place, or puts them back
+    /// after a failure. During that short time a program's file may be
+    /// missing, so the program must wait for this to clear before it ends.
+    pub fn swapping(&self) -> bool {
+        self.swapping.load(Ordering::SeqCst)
     }
 
     /// An updater that stays in `state`: it never looks or installs. For
@@ -274,11 +288,17 @@ impl Updater {
             total,
         };
         let (token, program) = (self.token, self.program);
+        let swapping = Arc::clone(&self.swapping);
         self.worker.spawn(move |tx| {
-            let result =
-                super::install_for(&release, program, token().as_deref(), |done, total| {
+            let result = super::install_for_marking(
+                &release,
+                program,
+                token().as_deref(),
+                &swapping,
+                |done, total| {
                     let _ = tx.send(Msg::Progress(done, total));
-                });
+                },
+            );
             let _ = tx.send(Msg::Done(result));
         });
     }

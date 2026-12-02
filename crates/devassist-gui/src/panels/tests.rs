@@ -1995,6 +1995,8 @@ fn restart_waits_for_the_running_work_then_settles_closes_the_session_and_starts
     window.frame(0.01, Vec::new());
     assert!(window.ink(version::tests::REFUSED).is_some(), "the failed start is not said");
     assert!(!closed(&window), "the window closed");
+    // A start that failed closed nothing: the session goes on as it was.
+    assert!(!window.session.repos().unwrap().should_quit, "the session was closed for a start that failed");
     // A held updater (a demo) never restarts.
     let before = version::tests::tried();
     let mut window = devassist_window(installed());
@@ -2341,4 +2343,206 @@ fn the_demo_walks_devassist_and_nothing_is_reached() {
     assert!(!repos.config_path.exists(), "the demo wrote its settings");
     assert_eq!(version::tests::tried(), tried, "a program was started or a page opened");
     assert_eq!(demo::tests::reached_now(), before, "a program ran, the network was asked, or the disk read");
+}
+
+// The fix round of Task 6 (its review: S1, S2, S3, N1, N2, N4, N6, and the ruling on the news's click).
+
+#[test]
+fn a_quiet_look_that_failed_while_the_card_is_shown_is_made_again_out_loud() {
+    // The quiet look of the start is under way when the person opens DevAssist: nothing more is asked then.
+    let mut window = devassist_window(UpdateState::Checking);
+    window.pages.panels.version_mut().updater_mut().quiet = true;
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.version().looks.is_empty(), "a look was asked while one ran");
+    // It fails, quietly: the state goes back to "nothing known", which would show "Looking…" with no button.
+    let failed = devassist_core::update::Msg::Found(Err("could not reach GitHub: connection refused".to_owned()));
+    window.pages.panels.version_mut().updater_mut().on_msg(failed);
+    assert_eq!(window.pages.panels.version().updater().state(), &UpdateState::Unknown);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.version().looks, ["shown"], "the card did not look again while shown");
+    // A card that is not shown does not look.
+    press(&mut window, Key::Escape, None);
+    window.pages.panels.version_mut().looks.clear();
+    for _ in 0..3 {
+        window.frame(0.1, Vec::new());
+    }
+    assert!(window.pages.panels.version().looks.is_empty(), "a look was asked with DevAssist not shown");
+}
+
+#[test]
+fn a_live_start_clears_away_once_more_a_while_later_and_a_held_one_never() {
+    use crate::launch::Launch;
+    let live = || {
+        let settings = devassist_core::repos::state::testing::test_settings();
+        Session::Live(Box::new(devassist_core::repos::state::Repos::offline(settings)))
+    };
+    // Live: once at the start, once more about five seconds later, on a tick, and no more.
+    let before = version::tests::cleaned();
+    let mut started = Version::start(&Launch::default(), &live());
+    assert_eq!(version::tests::cleaned(), before + 1, "not cleared at the start");
+    let due = started.clean_again().expect("no second clear-away");
+    let wait = due.saturating_duration_since(std::time::Instant::now());
+    let soonest = crate::theme::CLEAN_UP_AGAIN.saturating_sub(std::time::Duration::from_secs(1));
+    assert!(wait > soonest && wait <= crate::theme::CLEAN_UP_AGAIN, "{wait:?}");
+    assert_eq!(started.tick(), (false, None), "the second clear-away asks for frames");
+    assert_eq!(version::tests::cleaned(), before + 1, "cleared again too soon");
+    started.clean_again_now();
+    assert_eq!(started.tick(), (false, None));
+    assert_eq!(version::tests::cleaned(), before + 2, "not cleared once more");
+    assert!(started.clean_again().is_none());
+    started.tick();
+    assert_eq!(version::tests::cleaned(), before + 2, "cleared a third time");
+    // Held (a demo, a picture, a frame log): never.
+    let picture = Launch { screenshot: Some(std::env::temp_dir().join("devassist-gui-never-written.png")), ..Launch::default() };
+    for launch in [Launch { demo: true, ..Launch::default() }, picture] {
+        let session = if launch.demo { Session::demo(demo::repos()) } else { live() };
+        let mut held = Version::start(&launch, &session);
+        held.tick();
+        assert!(held.clean_again().is_none(), "{launch:?}");
+    }
+    assert_eq!(version::tests::cleaned(), before + 2, "a held start cleared something");
+}
+
+#[test]
+fn read_again_makes_the_look_of_the_start_once_in_a_window_that_has_not_looked() {
+    use crate::launch::Launch;
+    let live = |update_check: bool| {
+        let settings = devassist_core::config::Settings { update_check, ..devassist_core::repos::state::testing::test_settings() };
+        Session::Live(Box::new(devassist_core::repos::state::Repos::offline(settings)))
+    };
+    let broken = || Session::Broken("line 1: theme is light, dark or system".to_owned());
+    // Started over a broken file: no look; made live with "look at start" on: the look, once.
+    let mut version = Version::start(&Launch::default(), &broken());
+    assert!(version.live() && version.looks.is_empty());
+    version.read_again(&live(true));
+    version.read_again(&live(true));
+    assert_eq!(version.looks, ["read again"]);
+    // A window that looked at its start does not look again.
+    let mut version = Version::start(&Launch::default(), &live(true));
+    version.read_again(&live(true));
+    assert_eq!(version.looks, ["start"]);
+    // Not with "look at start" off, not with --no-update-check, not in a held window.
+    let no_check = Launch { no_update_check: true, ..Launch::default() };
+    for (launch, session) in [(Launch::default(), live(false)), (no_check, live(true))] {
+        let mut version = Version::start(&launch, &broken());
+        version.read_again(&session);
+        assert!(version.looks.is_empty(), "{launch:?}");
+    }
+    let mut held = Version::default();
+    held.read_again(&live(true));
+    assert_eq!(held.looks, Vec::<&str>::new());
+}
+
+#[test]
+fn a_closing_window_waits_for_a_swap_at_most_a_while() {
+    // A move that ends after a few looks: waited for.
+    let looks = std::cell::Cell::new(0);
+    let busy = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 4
+    };
+    assert!(version::wait_while(busy, std::time::Duration::from_secs(5)));
+    assert_eq!(looks.get(), 4);
+    // One that never ends: given up after the time.
+    let start = std::time::Instant::now();
+    assert!(!version::wait_while(|| true, std::time::Duration::from_millis(60)));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(60));
+    // No install under way: nothing to wait for.
+    let start = std::time::Instant::now();
+    assert!(Panels::default().wait_for_swap());
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
+}
+
+#[test]
+fn the_sidebar_and_the_window_title_show_the_settings_title() {
+    // Any painting of `words` in the sidebar (a page may paint the same words elsewhere later).
+    let in_sidebar = |window: &Running, words: &str| window.inks.iter().any(|(said, at, _)| said == words && window.layout().sidebar.contains(*at));
+    // The demo's title is the default one.
+    let window = demo_window();
+    assert!(in_sidebar(&window, "DevAssist"), "the default title is not in the sidebar");
+    assert_eq!(crate::app::window_title(&window.session), "DevAssist");
+    // Typed in DevAssist and saved with Enter: the frame after shows it, in the sidebar and as the window's title.
+    let mut window = devassist_window(UpdateState::Current);
+    into_title(&mut window);
+    type_text(&mut window, "Desk");
+    press(&mut window, Key::Enter, None);
+    assert!(in_sidebar(&window, "Desk"), "the new title is not in the sidebar");
+    assert_eq!(crate::app::window_title(&window.session), "Desk");
+    // A long one is cut with an ellipsis to the sidebar's room; the version line stays.
+    window.session.repos_mut().unwrap().set_title_text("A title far too long for the sidebar's top row of the window").unwrap();
+    window.frame(0.01, Vec::new());
+    let cut =
+        window.inks.iter().find(|(words, at, _)| words.ends_with('…') && window.layout().sidebar.contains(*at)).map(|(words, ..)| words.clone());
+    assert!(cut.is_some_and(|cut| cut.starts_with("A title")), "the long title is not cut");
+    assert!(in_sidebar(&window, &format!("Version {}", devassist_core::update::VERSION)), "the version line went");
+    // Nothing loaded: DevAssist.
+    let mut window = Running::new(false, true, Session::Broken(demo::BROKEN_SETTINGS.to_owned()));
+    window.frame(0.0, Vec::new());
+    assert!(in_sidebar(&window, "DevAssist"));
+    assert_eq!(crate::app::window_title(&window.session), "DevAssist");
+    // The system's title is sent only when it changes.
+    let mut shown = "DevAssist".to_owned();
+    assert!(crate::app::title_change(&mut shown, "DevAssist").is_none());
+    assert!(matches!(crate::app::title_change(&mut shown, "Desk"), Some(egui::ViewportCommand::Title(title)) if title == "Desk"));
+    assert_eq!(shown, "Desk");
+    assert!(crate::app::title_change(&mut shown, "Desk").is_none());
+}
+
+#[test]
+fn a_click_on_the_news_opens_devassist_also_while_a_run_makes_the_bar_a_button() {
+    for page in [Page::Repositories, Page::Home] {
+        let mut repos = demo::repos();
+        demo::show(&mut repos, demo::PROGRESS_HIDDEN).unwrap();
+        let mut window = Running::new(false, true, Session::demo(repos));
+        window.pages.page = page;
+        window.pages.panels.hold_version(UpdateState::Available(demo::release()));
+        for after in [0.0, 0.1, 0.1] {
+            window.frame(after, Vec::new());
+        }
+        let (at, _) = window.ink("Version 0.7.0 is out").unwrap_or_else(|| panic!("{page:?}: no news"));
+        window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "{page:?}: the news was not pressed");
+        assert!(dialogs::which(window.session.repos().unwrap()).is_none(), "{page:?}: the run's dialog came too");
+        // The rest of the bar still shows the run.
+        press(&mut window, Key::Escape, None);
+        window.frame(0.6, Vec::new());
+        window.click(pos2(window.layout().status.left() + 40.0, window.layout().status.center().y), 0.6);
+        window.frame(0.01, Vec::new());
+        assert!(dialogs::which(window.session.repos().unwrap()).is_some(), "{page:?}: the bar no longer shows the run");
+    }
+}
+
+#[test]
+fn a_settings_path_that_is_a_folder_gives_the_cores_sentence() {
+    let folder = Temp(std::env::temp_dir().join(format!("devassist-gui-folder-settings-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let mut window = Running::new(false, true, Session::Broken(demo::BROKEN_SETTINGS.to_owned()));
+    window.pages.panels = Panels::new(Reload::file(folder.0.clone()));
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    window.frame(0.0, Vec::new());
+    window.frame(0.1, Vec::new());
+    window.click(settings_places(&window).file.center(), 0.6);
+    assert_eq!(window.pages.panels.said, Some(format!("{} is not a file", folder.0.display())));
+}
+
+#[test]
+fn restart_is_off_with_work_without_a_job_and_with_a_hidden_run() {
+    type SetUp = (&'static str, fn(&mut devassist_core::repos::state::Repos));
+    let installed = || UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    let set_ups: [SetUp; 2] = [
+        ("work without a job", |repos| devassist_core::repos::state::testing::works_without_a_job(repos, "Deleting old-tool")),
+        ("a hidden run", |repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap()),
+    ];
+    for (what, set_up) in set_ups {
+        let mut repos = demo::repos();
+        set_up(&mut repos);
+        let live = Version::held(installed()).live_with(version::tests::agreeing());
+        let mut window = devassist_window_over(Session::demo(repos), live);
+        let before = version::tests::tried();
+        assert!(window.ink(version::WAITS).is_some() && window.ink("Restart now").is_none(), "{what}: the button does not wait");
+        window.click(card_button(&window, "Restart now").center(), 0.6);
+        assert_eq!(version::tests::tried(), before, "{what}: a program was started");
+        assert!(!window.session.repos().unwrap().should_quit && !closed(&window), "{what}");
+    }
 }
