@@ -736,7 +736,7 @@ fn perf_settings_appearance() {
 #[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
 fn perf_palette() {
     use crate::panels::Panel;
-    head("Go to a tool: at rest, and typing in its field (never a bake)");
+    head("Go to a tool: at rest, a row hovered, and typing in its field (never a bake)");
     for count in SIZES {
         let mut rows = Rows::new();
         let mut window = Running::new(true, true, Session::demo(demo::many(count)));
@@ -750,6 +750,15 @@ fn perf_palette() {
             let took = frame(&mut window, Vec::new());
             rows.add(&named("the palette at rest", count), took);
         }
+        // A row hovered: the pointer over the third row, then the fourth, in turn every few frames, so the hover's
+        // fill moves from one to the other.
+        let places = crate::panels::palette::places(Rect::from_min_size(Pos2::ZERO, window.size));
+        let hovered = [places.rows[2].center(), places.rows[3].center()];
+        for index in 0..FRAMES {
+            let took = frame(&mut window, vec![Event::PointerMoved(hovered[(index / 4) % hovered.len()])]);
+            rows.add_apart(&named("a row of the palette hovered", count), took);
+        }
+        window.frame(STEP, vec![Event::PointerGone]);
         // Typing: a letter a frame ("settings", then each letter taken back), the list narrowing and widening; a frame
         // that bakes would be printed in a row of its own.
         let word = "settings";

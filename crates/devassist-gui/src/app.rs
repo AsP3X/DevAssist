@@ -298,16 +298,7 @@ impl eframe::App for App {
         }
         let shown = look_now(&ctx, &self.session, self.pages.panels.overrides(), launch::Clock::now());
         let mode = shown.mode;
-        if self.visuals != Some(mode) {
-            self.visuals = Some(mode);
-            // egui follows the system's theme by default; pinned to the window's mode, its own defaults match
-            // what the window draws, whatever the system does. Pinned first, as the visuals are set for it.
-            ctx.set_theme(if mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
-            let mut visuals = if mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-            // The baked pictures are the window's background; egui's panels must not cover them.
-            visuals.panel_fill = Color32::TRANSPARENT;
-            ctx.set_visuals(visuals);
-        }
+        pin_visuals(&ctx, mode, &mut self.visuals);
 
         let size = ctx.content_rect().size();
         // A dialog of the table is on the Repositories screen: one the core's workers opened brings its page back. The
@@ -591,6 +582,28 @@ impl Pages {
             };
             apply(asked, session, &mut self.page, &mut self.panels);
         }
+    }
+}
+
+/// egui's own visuals in the window's `mode`: its defaults for that mode, with no fill on its panels (the baked
+/// pictures are the window's background, which they must not cover) and a text caret that does not blink (a blinking
+/// caret asks for a frame every half second: a focused field at rest would never let the window rest).
+#[must_use]
+pub(crate) fn window_visuals(mode: Mode) -> egui::Visuals {
+    let mut visuals = if mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.text_cursor.blink = false;
+    visuals
+}
+
+/// Pins egui to the window's `mode` when it is not `pinned` to it yet: egui follows the system's theme by default;
+/// pinned to the window's mode, its own defaults match what the window draws, whatever the system does. The theme is
+/// pinned first, as the visuals ([`window_visuals`]) are set for it.
+pub(crate) fn pin_visuals(ctx: &egui::Context, mode: Mode, pinned: &mut Option<Mode>) {
+    if *pinned != Some(mode) {
+        *pinned = Some(mode);
+        ctx.set_theme(if mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
+        ctx.set_visuals(window_visuals(mode));
     }
 }
 
@@ -925,6 +938,8 @@ pub(crate) mod tests {
         pub(crate) look: launch::Shown,
         /// What the frames so far asked of the window itself (close it, say), in order.
         pub(crate) commands: Vec<egui::ViewportCommand>,
+        /// The mode egui's own visuals were last set for, as the window sets them ([`pin_visuals`]).
+        visuals: Option<Mode>,
     }
 
     /// How long one frame of a [`Running`] window took: its egui pass (the bake in it included), the bake alone, and the
@@ -964,6 +979,7 @@ pub(crate) mod tests {
                 clock: launch::Clock::at(std::time::Duration::from_mins(12 * 60 + 30), 0),
                 look: launch::look(None, &launch::Overrides::default(), false, 12),
                 commands: Vec::new(),
+                visuals: None,
             }
         }
 
@@ -975,6 +991,7 @@ pub(crate) mod tests {
             let counted = self.baker.counts();
             let (pages, session, dialogs, baker) = (&mut self.pages, &mut self.session, &mut self.dialogs, &mut self.baker);
             let (size, time, clock) = (self.size, self.time, self.clock);
+            let pinned = &mut self.visuals;
             let mut wanted = Vec::new();
             let mut look = self.look.clone();
             let mut bake = std::time::Duration::ZERO;
@@ -983,6 +1000,7 @@ pub(crate) mod tests {
                 let ctx = ui.ctx().clone();
                 let shown = look_now(&ctx, session, pages.panels.overrides(), clock);
                 let mode = shown.mode;
+                pin_visuals(&ctx, mode, pinned);
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
                 let dialog = dialogs::before(&ctx, session.repos(), pages.menu_anchor(), dialogs);

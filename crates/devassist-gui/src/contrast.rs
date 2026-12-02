@@ -2094,10 +2094,7 @@ fn lay_panes(bitmap: &mut Bitmap, stage: &Stage, wants: &[Want]) {
 /// A context with the window's faces and the visuals the window sets in `mode`.
 fn shot_context(mode: Mode) -> Context {
     let ctx = widgets::tests::context();
-    ctx.set_theme(if mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
-    let mut visuals = if mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    visuals.panel_fill = Color32::TRANSPARENT;
-    ctx.set_visuals(visuals);
+    crate::app::pin_visuals(&ctx, mode, &mut None);
     ctx
 }
 

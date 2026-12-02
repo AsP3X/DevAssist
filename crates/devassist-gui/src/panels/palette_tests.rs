@@ -308,6 +308,31 @@ fn homes_field_is_the_drawings_at_the_top_rows_right_end() {
 }
 
 #[test]
+fn in_a_narrow_field_long_key_caps_take_the_words_room_then_the_icons() {
+    use crate::theme::{FIELD_MIN_WIDTH, FIELD_WIDTH, GO_FIELD_GAP, GO_FIELD_PAD, ICON};
+    let parts_in = |width: f32, caps: &[f32]| {
+        let rect = Rect::from_min_size(Pos2::new(100.0, 10.0), vec2(width, BAR_HEIGHT));
+        (rect, home_screen::go_field_parts(rect, rect.center().y, caps))
+    };
+    // Ctrl-P at the drawing's width: the icon, the words, then the caps at the right end, nothing overlapping.
+    let (rect, parts) = parts_in(FIELD_WIDTH, &[34.0, 19.0]);
+    let (icon, words) = (parts.icon.expect("no icon"), parts.words.expect("no words"));
+    assert_eq!(icon.x, rect.left() + GO_FIELD_PAD[0] + ICON / 2.0);
+    assert_eq!(parts.caps.last().unwrap().right(), rect.right() - GO_FIELD_PAD[1]);
+    assert_eq!(parts.caps[1].left() - parts.caps[0].right(), GO_FIELD_GAP);
+    assert!(words.left() > icon.x + ICON / 2.0 && words.right() + GO_FIELD_GAP <= parts.caps[0].left() + 1e-3);
+    // Ctrl-Alt-Shift-F12 in the narrowest field: the caps reach past the words and the icon, so neither is drawn, and
+    // every cap stays inside the field.
+    let (rect, parts) = parts_in(FIELD_MIN_WIDTH, &[34.0, 30.0, 40.0, 30.0]);
+    assert_eq!((parts.icon, parts.words), (None, None), "the words or the icon lie under the caps");
+    assert!(parts.caps.iter().all(|cap| rect.contains_rect(*cap)), "a cap leaves the field");
+    // Caps that leave the icon its room but not the words: the icon only.
+    let room = FIELD_MIN_WIDTH - GO_FIELD_PAD[1] - (GO_FIELD_PAD[0] + ICON + GO_FIELD_GAP / 2.0) - 3.0 * GO_FIELD_GAP;
+    let (_, parts) = parts_in(FIELD_MIN_WIDTH, &[room / 3.0, room / 3.0, room / 3.0]);
+    assert!(parts.icon.is_some() && parts.words.is_none(), "{parts:?}");
+}
+
+#[test]
 fn typing_filters_the_arrows_go_round_and_enter_goes_to_the_highlighted_place() {
     let mut window = demo_window();
     ctrl_p(&mut window);
@@ -457,7 +482,9 @@ fn an_idle_palette_asks_for_no_frame_and_typing_never_bakes() {
         window.frame(after, Vec::new());
     }
     assert!(shows_palette(&window));
-    assert!(!window.repaint, "the palette at rest asks for frames");
+    // Its field has the keyboard: its caret does not blink, so no frame is asked for later either.
+    assert_eq!(focused(&window), Some(palette::field_id()));
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "the palette at rest asks for frames: {:?}", window.delay);
     let counts = window.baker.counts();
     for (key, text) in [(Key::U, "u"), (Key::P, "p"), (Key::Z, "z"), (Key::Backspace, ""), (Key::ArrowDown, "")] {
         let text = (!text.is_empty()).then_some(text);
@@ -468,7 +495,66 @@ fn an_idle_palette_asks_for_no_frame_and_typing_never_bakes() {
         window.frame(after, Vec::new());
     }
     assert_eq!(window.baker.counts(), counts, "the palette baked at rest");
-    assert!(!window.repaint, "the palette asks for frames after typing");
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "the palette asks for frames after typing: {:?}", window.delay);
+}
+
+#[test]
+fn a_focused_field_at_rest_asks_for_no_frame_later_and_homes_field_neither() {
+    // The caret does not blink anywhere in the window: the Repositories filter with the keyboard, at rest, asks for
+    // nothing, at once or later.
+    let mut window = Running::new(true, true, Session::demo(demo::repos()));
+    window.frame(0.0, Vec::new());
+    press(&mut window, Key::Slash, Some("/"));
+    for after in [0.5, 0.5, 0.5, 0.5] {
+        window.frame(after, Vec::new());
+    }
+    assert_eq!(focused(&window), Some(crate::repos_screen::filter_id()), "the filter has not the keyboard");
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "the focused filter at rest asks for frames: {:?}", window.delay);
+    // Home with its "Go to a tool" field, nothing fetched (so no clock of the fetch), at rest and with the pointer
+    // resting on the field: no frame at once, none later.
+    let mut unfetched = devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings());
+    unfetched.hold_work();
+    let mut window = Running::new(true, true, Session::demo(unfetched));
+    window.pages.page = Page::Home;
+    for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+        window.frame(after, Vec::new());
+    }
+    let field = home_field(&window);
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "Home's field at rest asks for frames: {:?}", window.delay);
+    window.frame(0.01, vec![Event::PointerMoved(field.center())]);
+    for after in [0.5, 0.5, 0.5] {
+        window.frame(after, Vec::new());
+    }
+    assert!(!window.repaint && window.delay == std::time::Duration::MAX, "Home's field hovered at rest asks for frames: {:?}", window.delay);
+}
+
+#[test]
+fn in_a_low_window_the_highlight_moved_past_the_last_row_shown_is_drawn() {
+    // A window 300 high shows only a few rows: Down past the last one shown scrolls the list, and the highlighted
+    // place is drawn, whole, inside the pane.
+    let mut window = demo_window();
+    window.size = vec2(960.0, 300.0);
+    window.frame(0.5, Vec::new());
+    window.frame(0.5, Vec::new());
+    ctrl_p(&mut window);
+    let places = palette_places(&window);
+    let shown = places.rows.len();
+    assert!(shown < palette::spots().len(), "every row fits a window 300 high: {shown}");
+    let spots = palette::spots();
+    // It opens on Repositories (the second row); Down until the highlight is the last place.
+    for _ in 1..spots.len() - 1 {
+        press(&mut window, Key::ArrowDown, None);
+        let at = window.pages.panels.palette_state().highlight().unwrap();
+        let name = spots[palette::matches("")[at]].name;
+        let drawn = window.ink(name).map(|(at, _)| at);
+        assert!(drawn.is_some_and(|at| places.pane.contains(at)), "{name}, highlighted, is not drawn in the pane");
+    }
+    let last = spots.last().unwrap().name;
+    assert_eq!(rows_shown(&window).last().map(String::as_str), Some(last), "the last place is not the last row shown");
+    assert!(!rows_shown(&window).contains(&"Home".to_owned()), "the first place is still shown though the list scrolled");
+    // Down once more goes round to the first: the list scrolls back to the top.
+    press(&mut window, Key::ArrowDown, None);
+    assert_eq!(rows_shown(&window).first().map(String::as_str), Some("Home"));
 }
 
 #[test]

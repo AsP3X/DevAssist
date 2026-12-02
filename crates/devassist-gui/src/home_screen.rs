@@ -301,9 +301,46 @@ fn key_cap_width(painter: &Painter, name: &str) -> f32 {
     widgets::width(painter, name, &font(KEY_TEXT, assets::medium_family())) + 2.0 * KEY_CAP_PAD
 }
 
+/// Where the parts of the "Go to a tool" field stand in `rect` (its centre line at `y`), its key caps `widths` wide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoFieldParts {
+    /// The search icon's centre, when the caps leave room for it.
+    pub icon: Option<Pos2>,
+    /// The room of the words, when the caps leave room for them after the icon.
+    pub words: Option<Rect>,
+    /// Each key cap, from the left.
+    pub caps: Vec<Rect>,
+}
+
+/// Where the parts of the "Go to a tool" field stand in `rect`, its centre line at `y` (moved down while pressed), with
+/// key caps `widths` wide: the caps from the right end, [`GO_FIELD_GAP`] apart; the search icon at the left; the words
+/// between them. Where the caps reach the words, there are no words; where they reach the icon too, no icon either: the
+/// caps (the key) are what the field must show.
+#[must_use]
+pub fn go_field_parts(rect: Rect, y: f32, widths: &[f32]) -> GoFieldParts {
+    let mut right = rect.right() - GO_FIELD_PAD[1];
+    let mut caps: Vec<Rect> = widths
+        .iter()
+        .rev()
+        .map(|width| {
+            let cap = Rect::from_min_max(pos2(right - width, y - KEY_CAP_HEIGHT / 2.0), pos2(right, y + KEY_CAP_HEIGHT / 2.0));
+            right = cap.left() - GO_FIELD_GAP;
+            cap
+        })
+        .collect();
+    caps.reverse();
+    let icon_centre = pos2(rect.left() + GO_FIELD_PAD[0] + ICON / 2.0, y);
+    let icon_right = icon_centre.x + ICON / 2.0;
+    let words_left = icon_right + GO_FIELD_GAP;
+    let words = (right > words_left).then(|| Rect::from_min_max(pos2(words_left, rect.top()), pos2(right, rect.bottom())));
+    let icon = (right >= icon_right).then_some(icon_centre);
+    GoFieldParts { icon, words, caps }
+}
+
 /// Draws the "Go to a tool" field at `rect` over its glass, as the drawing has it: the search icon and the words in the
-/// quiet colour, then a key cap for each of `caps` (the palette key's parts) at its right end, on the selection's fill.
-/// It is a button: says whether it was clicked.
+/// quiet colour, then a key cap for each of `caps` (the palette key's parts) at its right end, on the selection's fill
+/// ([`go_field_parts`]: in a narrow field long caps take the words' room, then the icon's). It is a button: says
+/// whether it was clicked.
 fn go_field_button(ui: &Ui, rect: Rect, caps: &[String], palette: Palette) -> bool {
     let response = ui.interact(rect, Id::unique("home-go-to-a-tool"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, go_to::HINT));
@@ -317,21 +354,21 @@ fn go_field_button(ui: &Ui, rect: Rect, caps: &[String], palette: Palette) -> bo
     );
     let down = widgets::press_sink(&response);
     let y = rect.center().y + down.y;
-    let icon_centre = pos2(rect.left() + GO_FIELD_PAD[0] + ICON / 2.0, y);
-    draw_icon(&painter, icon_centre, Icon::Search, ICON, palette.quiet);
-    // The caps from the right end.
-    let small = font(KEY_TEXT, assets::medium_family());
-    let mut right = rect.right() - GO_FIELD_PAD[1];
-    for name in caps.iter().rev() {
-        let cap = Rect::from_min_max(pos2(right - key_cap_width(&painter, name), y - KEY_CAP_HEIGHT / 2.0), pos2(right, y + KEY_CAP_HEIGHT / 2.0));
-        painter.rect_filled(cap, KEY_CAP_RADIUS, palette.selection);
-        painter.text(cap.center(), Align2::CENTER_CENTER, name, small.clone(), palette.on_glass);
-        right = cap.left() - GO_FIELD_GAP;
+    let widths: Vec<f32> = caps.iter().map(|name| key_cap_width(&painter, name)).collect();
+    let parts = go_field_parts(rect, y, &widths);
+    if let Some(icon_centre) = parts.icon {
+        draw_icon(&painter, icon_centre, Icon::Search, ICON, palette.quiet);
     }
-    let words_left = icon_centre.x + ICON / 2.0 + GO_FIELD_GAP;
-    let regular = font(TEXT, FontFamily::Proportional);
-    let words = widgets::ellipsis_in(&painter, go_to::HINT, &regular, right - words_left);
-    painter.text(pos2(words_left, y), Align2::LEFT_CENTER, words, regular, palette.quiet);
+    let small = font(KEY_TEXT, assets::medium_family());
+    for (name, cap) in caps.iter().zip(&parts.caps) {
+        painter.rect_filled(*cap, KEY_CAP_RADIUS, palette.selection);
+        painter.text(cap.center(), Align2::CENTER_CENTER, name, small.clone(), palette.on_glass);
+    }
+    if let Some(room) = parts.words {
+        let regular = font(TEXT, FontFamily::Proportional);
+        let words = widgets::ellipsis_in(&painter, go_to::HINT, &regular, room.width());
+        painter.text(pos2(room.left(), y), Align2::LEFT_CENTER, words, regular, palette.quiet);
+    }
     response.clicked()
 }
 
