@@ -86,11 +86,16 @@ fn a_category_steps_to_its_neighbours_kept_at_the_ends_or_round() {
 }
 
 #[test]
-fn only_settings_can_be_asked_for_so_far() {
+fn settings_and_go_to_a_tool_can_be_asked_for_and_help_not_yet() {
     let mut panels = Panels::default();
-    panels.ask(Panel::Palette);
     panels.ask(Panel::Help);
-    assert_eq!(panels.open(), None, "Go to a tool and Help are not built yet");
+    assert_eq!(panels.open(), None, "Help is not built yet");
+    panels.ask(Panel::Palette);
+    assert_eq!(panels.open(), Some(Panel::Palette));
+    // Help asked over the palette leaves it open.
+    panels.ask(Panel::Help);
+    assert_eq!(panels.open(), Some(Panel::Palette));
+    panels.close();
     panels.ask(Panel::Settings(Category::Updating));
     assert_eq!(panels.open(), Some(Panel::Settings(Category::Updating)));
     panels.close();
@@ -103,7 +108,7 @@ fn only_settings_can_be_asked_for_so_far() {
 fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
     use crate::launch::Launch;
     let shown = |name: &str| Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
-    for name in demo::PANEL_SHOWS {
+    for name in demo::PANEL_SHOWS.into_iter().filter(|name| *name != demo::PALETTE) {
         let panels = Panels::for_launch(&shown(name));
         let category = match name {
             demo::SETTINGS_GITHUB => Category::GitHub,
@@ -119,6 +124,8 @@ fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
     assert_eq!(Panels::for_launch(&shown(demo::SETTINGS)).open(), Some(Panel::Settings(Category::Appearance)));
     assert_eq!(Panels::for_launch(&shown(demo::SETTINGS_BROKEN)).open(), Some(Panel::Settings(Category::Appearance)));
     assert_eq!(Panels::for_launch(&shown("progress")).open(), None);
+    // `--show palette` opens Go to a tool (`palette_tests`).
+    assert_eq!(Panels::for_launch(&shown(demo::PALETTE)).open(), Some(Panel::Palette));
     let live = Launch { config: Some("c.toml".into()), ..Launch::default() };
     assert_eq!(*Panels::for_launch(&live).reload(), Reload::file("c.toml".into()));
     // The broken one has nothing loaded, and its mistake.
@@ -129,7 +136,7 @@ fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
 }
 
 /// A key pressed and let go in one frame, with `modifiers`, and the text it types.
-fn key_events(key: Key, modifiers: Modifiers, text: Option<&str>) -> Vec<Event> {
+pub(super) fn key_events(key: Key, modifiers: Modifiers, text: Option<&str>) -> Vec<Event> {
     let mut events = vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
     events.extend(text.map(|text| Event::Text(text.to_owned())));
     events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
@@ -137,13 +144,13 @@ fn key_events(key: Key, modifiers: Modifiers, text: Option<&str>) -> Vec<Event> 
 }
 
 /// `key` pressed and let go without modifiers, over two frames.
-fn press(window: &mut Running, key: Key, text: Option<&str>) {
+pub(super) fn press(window: &mut Running, key: Key, text: Option<&str>) {
     window.frame(0.01, key_events(key, Modifiers::NONE, text));
     window.frame(0.01, Vec::new());
 }
 
 /// The demo's window at rest, motion off.
-fn demo_window() -> Running {
+pub(super) fn demo_window() -> Running {
     let mut window = Running::new(false, true, Session::demo(demo::repos()));
     for after in [0.0, 0.1] {
         window.frame(after, Vec::new());
@@ -152,22 +159,22 @@ fn demo_window() -> Running {
 }
 
 /// Where the sidebar's foot row `foot` is.
-fn foot_row(window: &Running, foot: Foot) -> Rect {
+pub(super) fn foot_row(window: &Running, foot: Foot) -> Rect {
     shell::foot_rows(window.layout().sidebar).into_iter().find(|(at, _)| *at == foot).unwrap().1
 }
 
 /// Settings' places in `window`.
-fn settings_places(window: &Running) -> Places {
+pub(super) fn settings_places(window: &Running) -> Places {
     places(Rect::from_min_size(Pos2::ZERO, window.size))
 }
 
 /// Whether `window`'s last frame showed Settings: its title on its glass.
-fn shows_settings(window: &Running) -> bool {
+pub(super) fn shows_settings(window: &Running) -> bool {
     window.ink(TITLE).is_some_and(|(at, _)| settings_places(window).header.contains(at))
 }
 
 /// What a key on the page under Settings would change: the highlight, the ticks, the sort and the filter.
-fn page_state(window: &Running) -> (Option<String>, Vec<String>, String, String) {
+pub(super) fn page_state(window: &Running) -> (Option<String>, Vec<String>, String, String) {
     let repos = window.session.repos().unwrap();
     (
         repos.selected.clone(),
@@ -211,12 +218,10 @@ fn the_sidebars_settings_row_opens_it_and_esc_the_scrim_and_its_button_close_it(
     window.click(settings_places(&window).close.center(), 0.6);
     window.frame(0.01, Vec::new());
     assert!(window.pages.panels.open().is_none(), "the close button did not close it");
-    // "Go to a tool" and "Help" take no press yet.
-    for foot in [Foot::Palette, Foot::Help] {
-        window.click(foot_row(&window, foot).center(), 0.6);
-        window.frame(0.01, Vec::new());
-        assert!(window.pages.panels.open().is_none() && !crate::overlay::is_open(&window.ctx), "{foot:?} opened something");
-    }
+    // "Help" takes no press yet (Task 8); "Go to a tool" opens the palette (`palette_tests`).
+    window.click(foot_row(&window, Foot::Help).center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none() && !crate::overlay::is_open(&window.ctx), "Help opened something");
 }
 
 #[test]
@@ -979,7 +984,7 @@ use devassist_core::repos::gitops::Protocol;
 use devassist_core::repos::state::PULLS_NEXT_FETCH;
 
 /// The demo's window at rest with Settings open on `category`, motion off.
-fn window_on(category: Category) -> Running {
+pub(super) fn window_on(category: Category) -> Running {
     let mut window = demo_window();
     window.pages.panels.ask(Panel::Settings(category));
     for after in [0.0, 0.1, 0.1] {
@@ -1017,13 +1022,13 @@ fn updating_places(window: &Running) -> updating::Places {
 }
 
 /// `text` typed in one frame, then a frame at rest.
-fn type_text(window: &mut Running, text: &str) {
+pub(super) fn type_text(window: &mut Running, text: &str) {
     window.frame(0.01, vec![Event::Text(text.to_owned())]);
     window.frame(0.01, Vec::new());
 }
 
 /// The keyboard's focus in `window`.
-fn focused(window: &Running) -> Option<egui::Id> {
+pub(super) fn focused(window: &Running) -> Option<egui::Id> {
     window.ctx.memory(egui::Memory::focused)
 }
 
@@ -1041,7 +1046,7 @@ fn owners(window: &Running) -> Vec<String> {
 }
 
 /// Gives Updating's field the keyboard by Tab (it comes after the close button and the file's row) and empties it.
-fn into_interval(window: &mut Running) {
+pub(super) fn into_interval(window: &mut Running) {
     for _ in 0..3 {
         if focused(window) == Some(updating::field_id()) {
             break;

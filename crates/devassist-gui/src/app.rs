@@ -319,7 +319,9 @@ impl eframe::App for App {
         });
         // Over everything but the window's own top row: the window's panel or the dialog, also one the screen asked for
         // in this frame. The dialogs' end fades out what went from the overlay, so they come last.
-        panels::after(&ctx, panel, &mut self.session, &drawn, &shown, &mut self.pages.panels);
+        let page = self.pages.page;
+        let asked = panels::after(&ctx, panel, &mut self.session, (&drawn, &shown), &mut self.pages.panels, page);
+        apply(asked, &mut self.session, &mut self.pages.page, &mut self.pages.panels);
         // A settings file read again without its mistake ("Read it again") ends the warning about it.
         self.notice = notice_kept(self.notice.take(), &self.session);
         dialogs::after(&ctx, dialog, self.session.repos_mut(), &drawn, mode, &mut self.dialogs);
@@ -389,6 +391,9 @@ impl Planned {
         if let Some(forks) = &self.forks {
             forks.add_wants(&mut wants);
         }
+        if let Some(home) = &self.home {
+            home.add_wants(&mut wants);
+        }
         wants
     }
 
@@ -419,7 +424,7 @@ impl Pages {
             // As the forks' plan shows it: cut when the top row's controls need the room.
             title: forks.as_ref().map(|forks| forks.title().to_owned()),
             forks,
-            home: (page == Page::Home).then(|| home_screen::plan(&layout, session)),
+            home: (page == Page::Home).then(|| home_screen::plan_with_field(painter, &layout, session)),
             queue: (page == Page::Queue).then(|| queue_screen::plan(&layout, session)),
             last: (page == Page::LastUpdate).then(|| last_screen::plan(painter, &layout, session)),
             status: repos.and_then(forks_screen::status),
@@ -465,8 +470,13 @@ impl Pages {
         let shown = Shown { mode, listed, status: status.as_ref(), back: planned.title.as_deref(), news: news.as_deref() };
         let pressed = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         let back = pressed.back;
-        if pressed.foot == Some(shell::Foot::Settings) {
-            apply(vec![shell::Command::Open(self.panels.settings())], session, &mut self.page, &mut self.panels);
+        let foot = match pressed.foot {
+            Some(shell::Foot::Settings) => Some(self.panels.settings()),
+            Some(shell::Foot::Palette) => Some(Panel::Palette),
+            Some(shell::Foot::Help) | None => None,
+        };
+        if let Some(panel) = foot {
+            apply(vec![shell::Command::Open(panel)], session, &mut self.page, &mut self.panels);
         }
         if pressed.news {
             apply(vec![shell::Command::Open(Panel::Settings(Category::DevAssist))], session, &mut self.page, &mut self.panels);
@@ -957,7 +967,8 @@ pub(crate) mod tests {
                 }
                 let sheet = baker.sheet(Surface::Panel);
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), mode, None));
-                panels::after(&ctx, panel, session, &drawn, &shown, &mut pages.panels);
+                let asked = panels::after(&ctx, panel, session, (&drawn, &shown), &mut pages.panels, pages.page);
+                apply(asked, session, &mut pages.page, &mut pages.panels);
                 dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, mode, dialogs);
                 wanted = wants.as_slice().to_vec();
                 look = shown;

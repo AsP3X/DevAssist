@@ -6,6 +6,10 @@
 //! its keys and presses asked ([`Command`]), for the window to do. What it says is the core's (`Repos::home_words`,
 //! `running_at`). The head of the card of what runs and waits, its rows and their places are the Queue page's
 //! ([`queue_screen`]): one look for both.
+//!
+//! The top row holds the drawing's "Go to a tool" field at its right end ([`go_field`]): the search icon, the words in
+//! the quiet colour and the palette key as key caps. It is a button: a press opens Go to a tool. Typing while no field
+//! has the keyboard does not open it; only the press and the palette key do.
 
 use std::time::Instant;
 
@@ -16,17 +20,22 @@ use crate::assets::{self, Icon};
 use crate::baker::Sheet;
 use crate::frost;
 use crate::overlay;
+use crate::panels::{Panel, palette as go_to};
 use crate::queue_screen;
 use crate::queue_screen::row_places;
 use crate::repos_screen;
 use crate::session::Session;
-use crate::shell::{self, Command, Layout, Page};
+use crate::shell::{self, Command, Layout, Page, Wants};
 use crate::theme::{
-    self, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP, HOME_CARD_HEIGHT, HOME_CARD_ICON, HOME_CARD_ICON_GAP,
-    HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW, HOME_LINE_HEIGHT, HOME_LINE_ROW, HOME_RUN_ROW,
-    HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, LINE_OPACITY, Mode, Palette, RADIUS_PANEL, TEXT,
+    self, FIELD_MIN_WIDTH, FIELD_WIDTH, GO_FIELD_GAP, GO_FIELD_PAD, HAIRLINE, HOME_BUTTON_HEIGHT, HOME_BUTTON_PAD, HOME_CARD_FOOT_GAP, HOME_CARD_GAP,
+    HOME_CARD_HEIGHT, HOME_CARD_ICON, HOME_CARD_ICON_GAP, HOME_CARD_NAME, HOME_CARD_PAD, HOME_COLUMN_GAP, HOME_GAP, HOME_HEADLINE, HOME_HEADLINE_ROW,
+    HOME_LINE_HEIGHT, HOME_LINE_ROW, HOME_RUN_ROW, HOME_RUNNING_HEAD, HOME_RUNNING_ROWS, HOME_WELCOME_GAP, HOME_WELCOME_PAD, HOVER_OPACITY, ICON,
+    KEY_CAP_HEIGHT, KEY_CAP_PAD, KEY_CAP_RADIUS, KEY_TEXT, LINE_OPACITY, Mode, Palette, RADIUS_PANEL, TEXT,
 };
 use crate::widgets::{self, draw_icon, font};
+
+/// The glass of the "Go to a tool" field in the top row.
+const GO_FIELD: &str = "go-to-a-tool";
 
 /// What the Repositories card says it is.
 const REPOSITORIES_ABOUT: &str = "The overview of your local clones: which have something new, on every branch, wherever they are on disk.";
@@ -64,6 +73,8 @@ pub struct Plan {
     /// The line under the rows that says how many more there are ("and N more"), when they are not all shown and the
     /// panel has room for it.
     pub more_row: Option<Rect>,
+    /// The "Go to a tool" field at the top row's right end, when the row has room for it ([`go_field`]).
+    pub field: Option<Rect>,
 }
 
 impl Plan {
@@ -71,6 +82,13 @@ impl Plan {
     #[must_use]
     pub fn shown(&self) -> usize {
         self.entries - self.more
+    }
+
+    /// Adds the glass of the "Go to a tool" field to the panes baked this frame.
+    pub fn add_wants(&self, wants: &mut Wants) {
+        if let Some(field) = self.field {
+            widgets::add_glass(wants, GO_FIELD, field);
+        }
     }
 
     /// Every line of the card under its head, from the top: the rows, then "and N more".
@@ -84,6 +102,25 @@ impl Plan {
 #[must_use]
 pub fn plan(layout: &Layout, session: &Session) -> Plan {
     places(layout.panel, session.repos().map_or(0, devassist_core::repos::state::Repos::running_len))
+}
+
+/// What Home draws in `layout` for `session`, with the "Go to a tool" field in the top row: the page's title measured
+/// with `painter`'s faces, the field takes the room after it ([`go_field`]).
+#[must_use]
+pub fn plan_with_field(painter: &Painter, layout: &Layout, session: &Session) -> Plan {
+    let title = widgets::width(painter, Page::Home.name(), &shell::title_font());
+    Plan { field: go_field(layout, title), ..plan(layout, session) }
+}
+
+/// Where the "Go to a tool" field stands in `layout`'s top row when the page's title is `title_width` wide:
+/// [`FIELD_WIDTH`] wide and as high as the row (the drawing's 280 by 36), at the right end of the room after the title
+/// (`shell::action_room`), before the window's own buttons; narrower where the room is, down to [`FIELD_MIN_WIDTH`];
+/// none where even that does not fit.
+#[must_use]
+pub fn go_field(layout: &Layout, title_width: f32) -> Option<Rect> {
+    let room = shell::action_room(layout, title_width);
+    let width = FIELD_WIDTH.min(room.width());
+    (width >= FIELD_MIN_WIDTH).then(|| Rect::from_min_max(pos2(room.right() - width, room.top()), room.max))
 }
 
 /// Where Home's parts lie in `panel` with `entries` rows of what runs and waits: the welcome at the top; the
@@ -127,6 +164,7 @@ pub fn places(panel: Rect, entries: usize) -> Plan {
         rows,
         more: entries - shown,
         more_row,
+        field: None,
     }
 }
 
@@ -245,11 +283,56 @@ pub(crate) fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, session: &Session,
     if widgets::plain(ui, places.button, OPEN_REPOSITORIES, palette, Id::unique(("home-open", page.key()))) && presses {
         asked.push(Command::Go(page));
     }
+    if let Some(field) = plan.field {
+        let combo = repos.map_or_else(devassist_core::keys::KeyCombo::default, |repos| *repos.palette_key());
+        if go_field_button(ui, field, &go_to::key_caps(&combo), palette) && presses {
+            asked.push(Command::Open(Panel::Palette));
+        }
+    }
 
     // What runs and waits: only the rows shown are made.
     let rows = repos.map_or_default(|repos| repos.running_at(0..plan.shown()));
     asked.extend(running_card(ui, &painter, plan, (&rows, repos.map_or(0, devassist_core::repos::state::Repos::job_stamp)), palette, presses));
     asked
+}
+
+/// The width of a key cap holding `name`: its words in the 12-point medium face and [`KEY_CAP_PAD`] at either side.
+fn key_cap_width(painter: &Painter, name: &str) -> f32 {
+    widgets::width(painter, name, &font(KEY_TEXT, assets::medium_family())) + 2.0 * KEY_CAP_PAD
+}
+
+/// Draws the "Go to a tool" field at `rect` over its glass, as the drawing has it: the search icon and the words in the
+/// quiet colour, then a key cap for each of `caps` (the palette key's parts) at its right end, on the selection's fill.
+/// It is a button: says whether it was clicked.
+fn go_field_button(ui: &Ui, rect: Rect, caps: &[String], palette: Palette) -> bool {
+    let response = ui.interact(rect, Id::unique("home-go-to-a-tool"), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, go_to::HINT));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let radius = rect.height() / 2.0;
+    widgets::fill_unless_clear(
+        &painter,
+        rect,
+        radius,
+        widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)),
+    );
+    let down = widgets::press_sink(&response);
+    let y = rect.center().y + down.y;
+    let icon_centre = pos2(rect.left() + GO_FIELD_PAD[0] + ICON / 2.0, y);
+    draw_icon(&painter, icon_centre, Icon::Search, ICON, palette.quiet);
+    // The caps from the right end.
+    let small = font(KEY_TEXT, assets::medium_family());
+    let mut right = rect.right() - GO_FIELD_PAD[1];
+    for name in caps.iter().rev() {
+        let cap = Rect::from_min_max(pos2(right - key_cap_width(&painter, name), y - KEY_CAP_HEIGHT / 2.0), pos2(right, y + KEY_CAP_HEIGHT / 2.0));
+        painter.rect_filled(cap, KEY_CAP_RADIUS, palette.selection);
+        painter.text(cap.center(), Align2::CENTER_CENTER, name, small.clone(), palette.on_glass);
+        right = cap.left() - GO_FIELD_GAP;
+    }
+    let words_left = icon_centre.x + ICON / 2.0 + GO_FIELD_GAP;
+    let regular = font(TEXT, FontFamily::Proportional);
+    let words = widgets::ellipsis_in(&painter, go_to::HINT, &regular, right - words_left);
+    painter.text(pos2(words_left, y), Align2::LEFT_CENTER, words, regular, palette.quiet);
+    response.clicked()
 }
 
 /// `text` in `font` wrapped to `width`, its lines [`HOME_LINE_HEIGHT`] apart, in `colour`: a card's about text.

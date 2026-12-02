@@ -787,6 +787,29 @@ pub const APPEARANCE_MARK_LINE: f32 = 1.0;
 /// 2026-12-02). The user's rule: a miss is settled by nudging the text colour, never a fill.
 pub const DANGER_SMALL_DARK: Color32 = Color32::from_rgb(0xff, 0xe8, 0xe5);
 
+/// The width of Go to a tool's pane (the plan's 560: the design does not draw the palette).
+pub const PALETTE_WIDTH: f32 = 560.0;
+/// The room inside Go to a tool's pane around its field and its rows (the plan's own, a Settings column's padding).
+pub const PALETTE_PAD: f32 = 8.0;
+/// The gap between Go to a tool's field and its first row (the plan's own).
+pub const PALETTE_GAP: f32 = 8.0;
+/// The height of a row of Go to a tool (a row of Settings' categories: 36).
+pub const PALETTE_ROW: f32 = 36.0;
+/// The room inside a row of Go to a tool before its icon (a row of Settings' categories: 12).
+pub const PALETTE_ROW_PAD: f32 = 12.0;
+/// The width of a row's name in Go to a tool: the descriptions start in one column after it (the plan's own).
+pub const PALETTE_NAME: f32 = 120.0;
+/// The room inside Home's "Go to a tool" field, left then right (`padding: [0, 8, 0, 12]` in `v5-app.mjs` line 263).
+pub const GO_FIELD_PAD: [f32; 2] = [12.0, 8.0];
+/// The gap between the parts of Home's "Go to a tool" field: the icon, the words and each key cap (`gap: 8`).
+pub const GO_FIELD_GAP: f32 = 8.0;
+/// A key cap's height (`kbd`'s `height: 20`).
+pub const KEY_CAP_HEIGHT: f32 = 20.0;
+/// The room inside a key cap at either side of its name (`kbd`'s `padding: [0, 5]`).
+pub const KEY_CAP_PAD: f32 = 5.0;
+/// A key cap's corner radius (`kbd`'s `cornerRadius: 10`).
+pub const KEY_CAP_RADIUS: f32 = 10.0;
+
 /// A setting's row in Settings' detail (the drawing's `line`): the room above and below its words and its control.
 pub const SETTING_ROW_PAD: f32 = 12.0;
 /// The gap between a setting's words and its control.

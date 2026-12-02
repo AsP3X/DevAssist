@@ -731,3 +731,41 @@ fn perf_settings_appearance() {
         rows.print();
     }
 }
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p devassist-gui perf_ -- --ignored --nocapture --test-threads 1"]
+fn perf_palette() {
+    use crate::panels::Panel;
+    head("Go to a tool: at rest, and typing in its field (never a bake)");
+    for count in SIZES {
+        let mut rows = Rows::new();
+        let mut window = Running::new(true, true, Session::demo(demo::many(count)));
+        window.pages.panels.ask(Panel::Palette);
+        for _ in 0..WARM {
+            window.frame(STEP, Vec::new());
+        }
+        window.measure = true;
+        // At rest: a frame asked for, with nothing changed.
+        for _ in 0..FRAMES {
+            let took = frame(&mut window, Vec::new());
+            rows.add(&named("the palette at rest", count), took);
+        }
+        // Typing: a letter a frame ("settings", then each letter taken back), the list narrowing and widening; a frame
+        // that bakes would be printed in a row of its own.
+        let word = "settings";
+        for round in 0..FRAMES / (2 * word.len()) {
+            for letter in word.chars() {
+                let took = frame(&mut window, vec![typed(&letter.to_string())]);
+                rows.add_apart(&named("typing in the palette", count), took);
+            }
+            for _ in word.chars() {
+                let took = frame(&mut window, vec![key(Key::Backspace, true, false), key(Key::Backspace, false, false)]);
+                rows.add_apart(&named("typing in the palette", count), took);
+            }
+            // Up and Down move the highlight between rounds.
+            let moved = if round % 2 == 0 { Key::ArrowDown } else { Key::ArrowUp };
+            tap(&mut window, &mut rows, &named("the arrows in the palette", count), moved);
+        }
+        rows.print();
+    }
+}

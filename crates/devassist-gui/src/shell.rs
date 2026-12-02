@@ -85,8 +85,9 @@ impl Page {
         Page::ALL.into_iter().find(|page| page.key() == key)
     }
 
-    /// The page's icon in the sidebar.
-    fn icon(self) -> Icon {
+    /// The page's icon in the sidebar (and in Go to a tool).
+    #[must_use]
+    pub(crate) fn icon(self) -> Icon {
         match self {
             Page::Home => Icon::House,
             Page::Repositories => Icon::FolderGit2,
@@ -120,8 +121,7 @@ pub(crate) enum Command {
     OutputView(usize),
     /// Open one of the window's own overlays ([`crate::panels`]).
     Open(Panel),
-    /// Close the window's open overlay.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Settings closes itself; Go to a tool (Task 7 of the plan) closes through this"))]
+    /// Close the window's open overlay (Go to a tool closes through this; Settings closes itself).
     ClosePanel,
 }
 
@@ -695,11 +695,11 @@ pub enum Foot {
 }
 
 impl Foot {
-    /// Whether the row takes a press: Settings only, so far. "Go to a tool" and "Help" take one once their overlays
-    /// are built (Tasks 7 and 8 of the plan).
+    /// Whether the row takes a press: "Go to a tool" and "Settings". "Help" takes one once Help is built (Task 8 of the
+    /// plan).
     #[must_use]
     pub fn takes_press(self) -> bool {
-        self == Foot::Settings
+        matches!(self, Foot::Palette | Foot::Settings)
     }
 }
 
