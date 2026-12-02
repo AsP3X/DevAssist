@@ -71,11 +71,11 @@ pub fn notice_status(notice: Option<&str>, elapsed: std::time::Duration) -> Opti
     notice.filter(|_| elapsed < NOTICE_TIME).map(|text| Status { text: text.to_owned(), error: true, ..Status::default() })
 }
 
-/// The settings warning `notice`, kept while the settings are still not read (`session` has nothing loaded); dropped
-/// once they are, by "Read it again" in Settings.
+/// The settings warning `notice`, kept until the settings are read and live ("Read it again" in Settings); a demo,
+/// which reads no settings, keeps it too.
 #[must_use]
 pub fn notice_kept(notice: Option<String>, session: &Session) -> Option<String> {
-    notice.filter(|_| matches!(session, Session::Broken(_)))
+    notice.filter(|_| !matches!(session, Session::Live(_)))
 }
 
 /// Whether the built-in files are usable ([`assets::check`]): known already, or being found out on a thread.
@@ -732,6 +732,8 @@ pub(crate) mod tests {
         let mut live = Session::Live(Box::new(Repos::offline(devassist_core::repos::state::testing::test_settings())));
         assert_eq!(notice_kept(notice(), &live), None);
         assert_eq!(notice_kept(None, &broken), None);
+        // A demo run over a settings file with a mistake keeps saying it: the demo read no settings.
+        assert_eq!(notice_kept(notice(), &Session::demo(demo::repos())), notice());
         live.close();
     }
 

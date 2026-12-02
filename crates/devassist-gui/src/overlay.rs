@@ -947,10 +947,16 @@ pub fn fresh_click(ui: &Ui, response: &Response) -> bool {
         return false;
     }
     if !response.clicked_by(PointerButton::Primary) {
-        // Enter or Space on the control with the focus: a fresh press of one, not only the repeats of a key held down
-        // (a key that acts does so once while held).
+        // Enter or Space on the control with the focus: refused only when this frame's presses of them are all repeats
+        // of a key held down (a key that acts does so once while held). A click with no key at all (a screen reader's
+        // click action) is a press.
         return ui.input(|input| {
-            input.events.iter().any(|event| matches!(event, Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: false, .. }))
+            let mut presses = input.events.iter().filter_map(|event| match event {
+                Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat, .. } => Some(*repeat),
+                _ => None,
+            });
+            let first = presses.next();
+            first.is_none_or(|repeat| !repeat || presses.any(|repeat| !repeat))
         });
     }
     opening(ui.ctx()).is_some_and(|opening| opening.presses >= clicks(response))

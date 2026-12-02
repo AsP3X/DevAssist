@@ -1440,6 +1440,15 @@ pub(crate) mod tests {
         frame(vec![key(Key::Space, false)], &mut on);
         assert_eq!(presses, 1, "a held Space pressed it again and again");
         assert!(on);
+        // A screen reader's click action, with no key in its frame, presses it.
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: id.accesskit_id(),
+            data: None,
+        };
+        assert!(frame(vec![Event::AccessKitActionRequest(request)], &mut on), "a screen reader's click did not press it");
+        assert!(!on);
     }
 
     #[test]
