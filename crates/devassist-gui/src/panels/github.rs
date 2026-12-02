@@ -34,7 +34,7 @@ pub const ACCOUNTS: &str = "Accounts";
 /// The accounts' row: what it is, as the drawing says it.
 pub const ACCOUNTS_ABOUT: &str = "The users and organisations whose repositories Add lists.";
 /// The pinned repositories' row: its title.
-pub const PINNED: &str = "Pinned repositories";
+pub const PINNED: &str = "Pinned repos";
 /// How clones are fetched: its title.
 pub const PROTOCOL: &str = "How clones are fetched";
 /// How clones are fetched: what it is, as the drawing says it.
@@ -325,7 +325,7 @@ pub struct Panel {
 pub struct Places {
     /// Who is signed in.
     pub panel: Panel,
-    /// The four rows: Accounts, Pinned repositories, How clones are fetched, Save pull requests.
+    /// The four rows: Accounts, Pinned repos, How clones are fetched, Save pull requests.
     pub lines: [Line; 4],
     /// The accounts' chips and "+".
     pub accounts: Flow,
@@ -454,7 +454,7 @@ fn draw_panel(painter: &Painter, panel: &Panel, signed_in: &SignedIn, palette: P
         (Some(initials), _) => {
             painter.text(panel.avatar.center(), Align2::CENTER_CENTER, initials, font(TEXT, assets::medium_family()), palette.on_glass);
         }
-        (None, SignedIn::Failed(_)) => draw_icon(painter, panel.avatar.center(), Icon::CircleAlert, ICON, palette.on_glass),
+        (None, SignedIn::Failed { .. }) => draw_icon(painter, panel.avatar.center(), Icon::CircleAlert, ICON, palette.on_glass),
         (None, _) => draw_icon(painter, panel.avatar.center(), Icon::User, ICON, palette.on_glass),
     }
     painter.galley(panel.words, panel.headline.clone(), palette.on_glass);
@@ -476,7 +476,8 @@ fn field_keys(ui: &Ui, list: List, adder: &mut Adder, asked: &mut Vec<Asked>) {
         ui.memory_mut(|memory| memory.request_focus(add_id(list)));
         return;
     }
-    let enter = has && rows::take_key(ui, Key::Enter);
+    // Enter is the field's also when a Tab in the same frame moved the keyboard on: it presses nothing else then.
+    let enter = (has || adder.had_focus) && rows::take_key(ui, Key::Enter);
     if enter || (adder.open && adder.had_focus && !has) {
         asked.push(Asked::Add(list, adder.text.clone()));
     }
@@ -599,6 +600,13 @@ pub(super) fn settle(state: &mut State, repos: &mut Repos) {
         }
         adder.focus_add = false;
     }
+}
+
+/// The window lost its focus: the fields keep their text and their mistakes and save nothing; they only give up the
+/// keyboard (the caller takes it), and their losing it is not taken for moving on.
+pub(super) fn window_left(state: &mut State) {
+    state.accounts.had_focus = false;
+    state.pinned.had_focus = false;
 }
 
 /// Whether a field of GitHub is open.

@@ -34,6 +34,21 @@ pub const JOB_LINGER: Duration = Duration::from_millis(1200);
 /// What the status line says when held work was asked for (see `Repos::hold_work`).
 pub const HELD: &str = "This is a demo. Nothing is run or changed.";
 
+/// How a new `Repos` asks who is signed in to GitHub: `github::signed_in_now`
+/// (which may run `gh` and asks GitHub); in a build for tests, an ask that
+/// reaches nothing and answers that nobody is signed in, so a test that forgets
+/// its own (`testing::sign_in_source`) still reaches nothing.
+fn default_sign_in() -> fn() -> github::SignedIn {
+    #[cfg(any(test, feature = "testing"))]
+    {
+        || github::SignedIn::No
+    }
+    #[cfg(not(any(test, feature = "testing")))]
+    {
+        github::signed_in_now
+    }
+}
+
 /// What a window says once the pull requests are to be saved: the terminal
 /// app says it too, with its key.
 pub const PULLS_NEXT_FETCH: &str = "Pull requests are saved with the next fetch.";
@@ -1274,7 +1289,7 @@ impl Repos {
             signed_in: github::SignedIn::NotAsked,
             signed_in_asked: false,
             held_signed_in: github::SignedIn::NotAsked,
-            sign_in: github::signed_in_now,
+            sign_in: default_sign_in(),
             #[cfg(test)]
             catalog_asks: 0,
         };
@@ -1305,7 +1320,6 @@ impl Repos {
             || self.lookup_running.is_some()
             || self.job_close_at.is_some()
             || !self.queue.is_empty()
-            || self.signed_in == github::SignedIn::Asking
     }
 
     /// How many clones have something to bring in, on any branch.
@@ -13667,14 +13681,14 @@ mod tests {
         assert!(!app.waiting());
         app.ask_who_is_signed_in();
         assert_eq!(*app.signed_in(), github::SignedIn::Asking);
-        assert!(app.waiting(), "the window would not look for the answer");
+        // The window does not hurry for it: its usual tick takes the answer in.
+        assert!(!app.waiting(), "asking keeps the window busy");
         let deadline = Instant::now() + Duration::from_secs(10);
         while *app.signed_in() == github::SignedIn::Asking && Instant::now() < deadline {
             app.drain();
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*app.signed_in(), made_up_sign_in());
-        assert!(!app.waiting());
         // Asked again: nothing more is asked.
         app.ask_who_is_signed_in();
         app.ask_who_is_signed_in();
@@ -13682,6 +13696,22 @@ mod tests {
         app.drain();
         assert_eq!(ASKS.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(*app.signed_in(), made_up_sign_in());
+    }
+
+    #[test]
+    fn a_new_repos_in_a_test_asks_nobody_who_is_signed_in() {
+        let mut answer = github::SignedIn::NotAsked;
+        assert!(reaches_nothing(|| {
+            let mut app = Repos::offline(test_settings());
+            app.ask_who_is_signed_in();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while *app.signed_in() == github::SignedIn::Asking && Instant::now() < deadline {
+                app.drain();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            answer = app.signed_in().clone();
+        }));
+        assert_eq!(answer, github::SignedIn::No);
     }
 
     #[test]

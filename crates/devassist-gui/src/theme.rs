@@ -769,8 +769,9 @@ pub const SWITCH_KNOB: f32 = 14.0;
 /// (`toggle`); raised to the least that holds 3.0 against the dialog's glass on every backdrop (the user's decision of
 /// 2026-12-02, "strengthen them"; at 0.28 it held 1.91).
 pub const SWITCH_OFF_OPACITY_LIGHT: f32 = 0.45;
-/// The same in the dark mode: the drawing's 0.28 held 2.34; 0.37 holds 3.00 at its lowest (glass, midday).
-pub const SWITCH_OFF_OPACITY_DARK: f32 = 0.37;
+/// The same in the dark mode: the drawing's 0.28 held 2.34; 0.37 held 3.00 at its lowest (glass, midday), exactly
+/// on the bar, so it takes the next step: 0.38 (3.10; the controller's ruling on a margin, 2026-12-02).
+pub const SWITCH_OFF_OPACITY_DARK: f32 = 0.38;
 /// The track of a switch that is on, in the dark mode: the accent (#2a66d6, HSL about 219 degrees, 68 percent, 50
 /// percent; the drawing's `$accent`) with its lightness raised to 59 percent, hue and saturation kept. The accent held
 /// 2.19 against the dialog's glass; the white knob on the lighter track still holds 3.0. The light mode keeps the accent.
@@ -781,9 +782,10 @@ pub const SWITCH_ON_DARK: Color32 = Color32::from_rgb(0x50, 0x81, 0xdd);
 pub const APPEARANCE_MARK_LINE: f32 = 1.0;
 /// The 12-point danger text on a dialog's glass in the dark mode (the core's sentence under a field, or under Settings'
 /// detail): the danger colour [`Palette::danger`] (#ffc8c1, HSL about 7 degrees, 100 percent, 88 percent) with its
-/// lightness raised to 94.5 percent, hue and saturation kept: the least step that holds 6.0 on every backdrop (it held
-/// 4.85 over the night). The user's rule: a miss is settled by nudging the text colour, never a fill.
-pub const DANGER_SMALL_DARK: Color32 = Color32::from_rgb(0xff, 0xe6, 0xe3);
+/// lightness raised to about 95 percent, hue and saturation kept. It held 4.85 over the night; #ffe6e3 (94.5 percent)
+/// held 6.0 exactly on the bar, so it takes the next step: #ffe8e5 (6.09; the controller's ruling on a margin,
+/// 2026-12-02). The user's rule: a miss is settled by nudging the text colour, never a fill.
+pub const DANGER_SMALL_DARK: Color32 = Color32::from_rgb(0xff, 0xe8, 0xe5);
 
 /// A setting's row in Settings' detail (the drawing's `line`): the room above and below its words and its control.
 pub const SETTING_ROW_PAD: f32 = 12.0;
@@ -1243,10 +1245,11 @@ mod tests {
         assert_eq!(dark.danger_selected, Color32::from_rgb(0xff, 0xfa, 0xf9));
         assert_eq!(dark.progress_selected, Color32::from_rgb(0xd4, 0xe1, 0xf7));
         // The marks strengthened on 2026-12-02 (the user's decision): the switch's tracks, the small danger text.
-        assert_eq!((light.danger_small, dark.danger_small), (light.danger, Color32::from_rgb(0xff, 0xe6, 0xe3)));
+        assert_eq!((light.danger_small, dark.danger_small), (light.danger, Color32::from_rgb(0xff, 0xe8, 0xe5)));
         assert_eq!((light.switch_on, dark.switch_on), (light.accent, Color32::from_rgb(0x50, 0x81, 0xdd)));
         assert_eq!(light.switch_off, Color32::from_rgb(0, 0, 0).gamma_multiply(SWITCH_OFF_OPACITY_LIGHT));
         assert_eq!(dark.switch_off, Color32::from_rgb(0xff, 0xff, 0xff).gamma_multiply(SWITCH_OFF_OPACITY_DARK));
+        assert!((SWITCH_OFF_OPACITY_DARK - 0.38).abs() < f32::EPSILON, "the margin's step (ruling of 2026-12-02)");
         assert_eq!(light.ok, Color32::from_rgb(0x1c, 0x6b, 0x3a));
         assert_eq!(dark.ok, Color32::from_rgb(0x77, 0xdb, 0xa0));
         assert_eq!(light.veil, Color32::from_rgb(0xff, 0xff, 0xff));

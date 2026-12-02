@@ -125,8 +125,9 @@ pub fn chip_remove(rect: Rect) -> Rect {
 /// Draws a chip at `rect` (the drawing's "Chip": the selection's fill, round ends, `words` in the medium face and a
 /// quiet "x" after them) and says whether a person pressed its "x" ([`chip_remove`]) in this frame
 /// ([`crate::overlay::fresh_click`]). `id` names the "x": it takes egui's keyboard focus ([`crate::overlay::walk`]),
-/// shows the focus ring around the chip then, and Space or Enter press it. Its name to a screen reader is "Remove"
-/// and the words.
+/// shows the focus ring around the chip then, and Space or Enter press it. The second and third click of a double or
+/// triple click press nothing: each line of chips ends at the right, so the chip before slides under the pointer once
+/// one goes. Its name to a screen reader is "Remove" and the words.
 pub fn chip(ui: &mut Ui, rect: Rect, words: &str, palette: Palette, id: Id) -> bool {
     let remove = chip_remove(rect);
     let response = ui.interact(remove, id, Sense::click()).on_hover_text("Remove");
@@ -144,7 +145,8 @@ pub fn chip(ui: &mut Ui, rect: Rect, words: &str, palette: Palette, id: Id) -> b
     painter.text(pos2(rect.left() + theme::CHIP_PAD[0], rect.center().y), Align2::LEFT_CENTER, shown, medium, palette.on_glass);
     let x = pos2(rect.right() - theme::CHIP_PAD[1] - theme::CHIP_ICON / 2.0, rect.center().y) + press_sink(&response);
     draw_icon(&painter, x, Icon::X, theme::CHIP_ICON, palette.quiet);
-    crate::overlay::fresh_click(ui, &response)
+    // The rest of a double or triple click is no press: the chip before slides into the place of the one removed.
+    crate::overlay::fresh_click(ui, &response) && !response.double_clicked() && !response.triple_clicked()
 }
 
 /// Draws a round button at `rect` (the drawing's "Add account": the field's fill, `icon` in its middle) and says

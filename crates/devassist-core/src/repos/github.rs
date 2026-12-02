@@ -111,14 +111,15 @@ enum GhError {
     Other(String),
 }
 
+/// What the rate limit's sentence advises after it: a sign-in, which only
+/// helps when none is in use.
+pub const RATE_LIMIT_ADVICE: &str = ". Set GH_TOKEN or run gh auth login";
+
 impl fmt::Display for GhError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status { code, message } => write!(f, "GitHub HTTP {code}: {message}"),
-            Self::Limited { .. } => write!(
-                f,
-                "GitHub: rate limit reached. Set GH_TOKEN or run gh auth login"
-            ),
+            Self::Limited { .. } => write!(f, "GitHub: rate limit reached{RATE_LIMIT_ADVICE}"),
             Self::Unreachable(message) | Self::Other(message) => write!(f, "GitHub: {message}"),
         }
     }
@@ -434,8 +435,12 @@ pub enum SignedIn {
     As { login: String, source: TokenSource },
     /// No token was found.
     No,
-    /// A token was found, but GitHub did not say whose: the reason.
-    Failed(String),
+    /// GitHub did not say whose the token is: the reason, and where the
+    /// token came from (none: no token was in use).
+    Failed {
+        reason: String,
+        source: Option<TokenSource>,
+    },
 }
 
 /// What the sign-in panel says for a [`SignedIn`].
@@ -482,9 +487,20 @@ impl SignedIn {
                     .to_string(),
                 false,
             ),
-            SignedIn::Failed(reason) => (
+            SignedIn::Failed {
+                reason,
+                source: None,
+            } => (
                 "Could not ask GitHub who is signed in".to_string(),
                 reason.clone(),
+                false,
+            ),
+            SignedIn::Failed {
+                reason,
+                source: Some(source),
+            } => (
+                "GitHub refused the sign-in".to_string(),
+                refused_words(*source, reason),
                 false,
             ),
         };
@@ -512,6 +528,25 @@ impl SignedIn {
     }
 }
 
+/// What the sign-in panel says when GitHub did not take the token from
+/// `source`, for `reason` (GitHub's own words). The rate limit's advice to
+/// sign in is left out: a token was in use.
+fn refused_words(source: TokenSource, reason: &str) -> String {
+    let reason = reason.replace(RATE_LIMIT_ADVICE, "");
+    let reason = reason.trim().trim_end_matches('.');
+    match source {
+        TokenSource::Cli => {
+            format!("The GitHub CLI's token was not accepted: {reason}. Run gh auth login.")
+        }
+        TokenSource::GhToken | TokenSource::GithubToken => {
+            let name = source.name();
+            format!(
+                "The token from {name} was not accepted: {reason}. A sign-in through the GitHub CLI is not tried while {name} is set."
+            )
+        }
+    }
+}
+
 /// Who `token` (and where it came from) belongs to, as `login` asks GitHub:
 /// no token is `No`; GitHub's answer is `As`, its refusal `Failed`.
 pub fn who_is_signed_in(
@@ -522,7 +557,10 @@ pub fn who_is_signed_in(
         None => SignedIn::No,
         Some((token, source)) => match login(&token) {
             Ok(login) => SignedIn::As { login, source },
-            Err(reason) => SignedIn::Failed(reason),
+            Err(reason) => SignedIn::Failed {
+                reason,
+                source: Some(source),
+            },
         },
     }
 }
@@ -1105,7 +1143,10 @@ mod tests {
         });
         assert_eq!(
             refused,
-            SignedIn::Failed("GitHub HTTP 401: Bad credentials".into())
+            SignedIn::Failed {
+                reason: "GitHub HTTP 401: Bad credentials".into(),
+                source: Some(TokenSource::GhToken)
+            }
         );
     }
 
@@ -1145,9 +1186,54 @@ mod tests {
             "Run gh auth login, or set GH_TOKEN. Without it DevAssist sees public repositories only and GitHub's lower limit applies."
         );
         assert!(!no.working && SignedIn::No.initials().is_none());
-        let failed = SignedIn::Failed("GitHub: no answer".into()).words();
+        let failed = SignedIn::Failed {
+            reason: "GitHub: no answer".into(),
+            source: None,
+        }
+        .words();
+        assert_eq!(failed.headline, "Could not ask GitHub who is signed in");
         assert_eq!(failed.line, "GitHub: no answer");
         assert!(!failed.working);
+        // A token GitHub did not take: the panel names where it came from.
+        let refused = |source| {
+            SignedIn::Failed {
+                reason: "GitHub HTTP 401: Bad credentials".into(),
+                source: Some(source),
+            }
+            .words()
+        };
+        assert_eq!(
+            refused(TokenSource::GhToken).headline,
+            "GitHub refused the sign-in"
+        );
+        assert_eq!(
+            refused(TokenSource::GhToken).line,
+            "The token from GH_TOKEN was not accepted: GitHub HTTP 401: Bad credentials. A sign-in through the GitHub CLI is not tried while GH_TOKEN is set."
+        );
+        assert_eq!(
+            refused(TokenSource::GithubToken).line,
+            "The token from GITHUB_TOKEN was not accepted: GitHub HTTP 401: Bad credentials. A sign-in through the GitHub CLI is not tried while GITHUB_TOKEN is set."
+        );
+        assert_eq!(
+            refused(TokenSource::Cli).line,
+            "The GitHub CLI's token was not accepted: GitHub HTTP 401: Bad credentials. Run gh auth login."
+        );
+        // The rate limit's advice to sign in is not given while a token is in use.
+        let limited = GhError::Limited { wait: None }.to_string();
+        assert_eq!(
+            limited,
+            "GitHub: rate limit reached. Set GH_TOKEN or run gh auth login"
+        );
+        let words = SignedIn::Failed {
+            reason: limited,
+            source: Some(TokenSource::Cli),
+        }
+        .words();
+        assert_eq!(
+            words.line,
+            "The GitHub CLI's token was not accepted: GitHub: rate limit reached. Run gh auth login."
+        );
+        assert!(!words.line.contains("Set GH_TOKEN"));
         assert!(!SignedIn::Asking.words().working && !SignedIn::NotAsked.words().working);
     }
 

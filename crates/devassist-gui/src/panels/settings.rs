@@ -12,7 +12,7 @@
 //! and Ctrl-Shift-Tab to the next or the one before, round from one end to the other, while no text field has the
 //! keyboard. Tab walks its buttons. A press asks for something ([`Asked`]); the panels do it.
 
-use egui::{Align2, Color32, Event, FontFamily, Id, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Event, FontFamily, Id, Key, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::{Category, appearance, github, updating};
 use crate::assets::{self, Icon};
@@ -355,7 +355,8 @@ pub(super) fn show(
     if category != plan.category {
         asked.push(Asked::Show(category));
     }
-    let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    // A fresh Esc with no modifiers: a held one's repeats (after a field took the first) and Shift-Esc close nothing.
+    let escape = super::rows::take_key(ui, Key::Escape);
     if escape || scrim {
         asked.push(Asked::Close);
     }

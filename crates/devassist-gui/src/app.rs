@@ -251,6 +251,8 @@ impl eframe::App for App {
     /// Once, as the window closes, however it was asked to (its own close button, the system's, a signal): stops
     /// the git the core started.
     fn on_exit(&mut self) {
+        // A value typed in Settings and not saved yet: saved when it is right, dropped when it is not.
+        self.pages.panels.settle_now(&mut self.session);
         self.session.close();
     }
 

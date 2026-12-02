@@ -66,6 +66,12 @@ impl Field {
 
 pub const PROTOCOLS: [Protocol; 3] = [Protocol::Auto, Protocol::Https, Protocol::Ssh];
 
+/// The hint of the minutes between pulls in the window, which watches a
+/// repository without the terminal's key: [`Field::Watch`]'s own hint names `w`.
+pub fn window_watch_hint() -> &'static str {
+    "Minutes between pulls of the watched repositories."
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
@@ -243,6 +249,18 @@ mod tests {
         assert_eq!(
             Field::Title.hint(),
             "Shown in the top left. Empty uses DevAssist."
+        );
+    }
+
+    #[test]
+    fn the_window_says_the_watch_hint_without_the_terminals_key() {
+        assert_eq!(
+            window_watch_hint(),
+            "Minutes between pulls of the watched repositories."
+        );
+        assert_eq!(
+            Field::Watch.hint(),
+            "Minutes between pulls of the repositories watched with w."
         );
     }
 

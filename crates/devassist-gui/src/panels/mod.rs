@@ -210,6 +210,15 @@ impl Panels {
         &self.reload
     }
 
+    /// Settles what the fields of GitHub and Updating hold, whatever is shown, for a window that closes: what is right
+    /// is saved in `session`, what is not is dropped. A right one the core could not write is said on the status line.
+    pub fn settle_now(&mut self, session: &mut Session) {
+        if let Some(repos) = session.repos_mut() {
+            github::settle(&mut self.github, repos);
+            updating::settle(&mut self.updating, repos);
+        }
+    }
+
     /// Puts a made-up mistake in the field of `category` (GitHub: the accounts' field open with a repository typed in
     /// it; Updating: an interval of 0), with the core's sentence for it under the field: for the pictures and the
     /// contrast of a mistake.
@@ -424,18 +433,18 @@ fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
 }
 
 /// Settles what the fields of GitHub and Updating hold when their category is not shown (Settings closed, another
-/// category, a dialog of the core's took the overlay) or the window lost its focus: what is right is saved, what is
-/// not is dropped, and the fields give up the keyboard. With nothing loaded there is nothing to save: they are
-/// emptied.
+/// category, a dialog of the core's took the overlay): what is right is saved, what is not is dropped. With nothing
+/// loaded there is nothing to save: they are emptied. When the window loses its focus (no decision of the person's),
+/// a field shown keeps its text and its mistake and saves nothing: it only gives up the keyboard.
 fn settle(ctx: &Context, session: &mut Session, panels: &mut Panels) {
     let away = ctx.input(|input| !input.focused || input.events.iter().any(|event| matches!(event, Event::WindowFocused(false))));
     let shown = |category| panels.open == Some(Panel::Settings(category));
     let (github_shown, updating_shown) = (shown(Category::GitHub), shown(Category::Updating));
     if let Some(repos) = session.repos_mut() {
-        if away || !github_shown {
+        if !github_shown {
             github::settle(&mut panels.github, repos);
         }
-        if away || !updating_shown {
+        if !updating_shown {
             updating::settle(&mut panels.updating, repos);
         }
     } else {
@@ -443,6 +452,8 @@ fn settle(ctx: &Context, session: &mut Session, panels: &mut Panels) {
         panels.updating = updating::Draft::default();
     }
     if away {
+        github::window_left(&mut panels.github);
+        updating::window_left(&mut panels.updating);
         let fields = [github::field_id(github::List::Accounts), github::field_id(github::List::Pinned), updating::field_id()];
         ctx.memory_mut(|memory| {
             for field in fields {

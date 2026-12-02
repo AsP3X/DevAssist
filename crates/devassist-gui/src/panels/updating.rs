@@ -8,7 +8,7 @@
 //! right and dropped when it is not ([`settle`]).
 
 use devassist_core::config::{self, DEFAULT_WATCH_INTERVAL};
-use devassist_core::repos::form::Field;
+use devassist_core::repos::form::window_watch_hint;
 use devassist_core::repos::state::{Repos, watching_words};
 use egui::{Align2, Color32, FontFamily, Id, Key, Painter, Rect, Ui, Vec2, pos2};
 
@@ -84,7 +84,7 @@ pub struct Places {
 pub fn places(painter: &Painter, content: Rect, scroll: f32, draft: &Draft) -> Places {
     let top = content.top() - scroll;
     let mistake = draft.error.as_deref().map(|error| (error, Color32::PLACEHOLDER));
-    let line = rows::line(painter, (content.left(), top, content.width()), (INTERVAL, Field::Watch.hint()), Vec2::from(SETTING_FIELD), mistake);
+    let line = rows::line(painter, (content.left(), top, content.width()), (INTERVAL, window_watch_hint()), Vec2::from(SETTING_FIELD), mistake);
     let watched = Rect::from_min_size(pos2(content.left(), line.rect.bottom() + SETTING_ROW_PAD), Vec2::new(content.width(), ICON));
     Places { height: watched.bottom() - top, line, watched }
 }
@@ -107,10 +107,12 @@ pub(super) fn steer(ui: &Ui, content: Rect, view_rect: Rect, view: View, draft: 
         draft.put_back(view);
         widgets::put_cursor_at_end(ui.ctx(), field_id(), &draft.text);
         ui.memory_mut(|memory| memory.surrender_focus(field_id()));
-    } else if has && rows::take_key(ui, Key::Enter) {
-        asked = draft.editing.then(|| Asked(draft.text.clone()));
-    } else if draft.had_focus && !has && draft.editing {
-        asked = Some(Asked(draft.text.clone()));
+    } else {
+        // Enter is the field's also when a Tab in the same frame moved the keyboard on: it presses nothing else then.
+        let enter = (has || draft.had_focus) && rows::take_key(ui, Key::Enter);
+        if draft.editing && (enter || (draft.had_focus && !has)) {
+            asked = Some(Asked(draft.text.clone()));
+        }
     }
     draft.had_focus = has && ui.memory(|memory| memory.has_focus(field_id()));
     let painter = ui.painter();
@@ -154,6 +156,17 @@ pub(super) fn apply(Asked(text): Asked, repos: &mut Repos, draft: &mut Draft) {
 /// took the overlay) or the window lost its focus: saved when it is right, dropped when it is not; the field then
 /// follows the core again. A right one the core could not write is said on the status line, in the core's words.
 pub(super) fn settle(draft: &mut Draft, repos: &mut Repos) {
+    settled(draft, repos);
+}
+
+/// The window lost its focus: the field keeps its text and its mistake and saves nothing; it only gives up the
+/// keyboard (the caller takes it), and its losing it is not taken for moving on.
+pub(super) fn window_left(draft: &mut Draft) {
+    draft.had_focus = false;
+}
+
+/// [`settle`]'s work.
+fn settled(draft: &mut Draft, repos: &mut Repos) {
     if draft.editing
         && config::parse_watch_interval(&draft.text).is_ok()
         && let Err(error) = repos.set_watch_interval_text(&draft.text)
