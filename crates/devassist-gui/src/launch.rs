@@ -170,13 +170,20 @@ impl Clock {
         Clock { hour, to_next }
     }
 
-    /// The clock now. The hour is the computer's in UTC: nothing the window may use without a new dependency or
-    /// `unsafe` tells it the computer's time zone (see the plan's Task 4 report).
+    /// The clock now, on the computer's local time. The local offset is read at every call, so a change to or from
+    /// summer time while the window runs is followed. Where it cannot be read, the hour is UTC's ([`local_offset`]).
     #[must_use]
     pub fn now() -> Clock {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        Clock::at(since, 0)
+        Clock::at(since, local_offset().unwrap_or(0))
     }
+}
+
+/// How many seconds the computer's local time is ahead of UTC now (behind, when negative). `None` where the `time`
+/// crate cannot tell: on Unix in a program that runs several threads, as the window does; the hour is then UTC's.
+#[must_use]
+pub fn local_offset() -> Option<i64> {
+    time::UtcOffset::current_local_offset().ok().map(|offset| i64::from(offset.whole_seconds()))
 }
 
 /// Seconds in an hour.
@@ -383,6 +390,22 @@ mod tests {
         let shown = look(Some(&by_time), &picture, false, 20);
         assert_eq!((shown.backdrop.as_str(), shown.by_time), ("forest", false));
         assert!(!look(None, &Overrides::default(), false, 20).by_time);
+    }
+
+    #[test]
+    fn the_clock_now_is_on_the_computers_local_time() {
+        // On Windows the local offset can always be read (on Unix with several threads it cannot: UTC then).
+        let offset = local_offset();
+        if cfg!(windows) {
+            assert!(offset.is_some(), "the local offset could not be read on Windows");
+        }
+        let offset = offset.unwrap_or(0);
+        assert!(offset.abs() <= 14 * 3_600, "an offset of {offset} seconds is no time zone");
+        // The clock now is the clock at this moment with that offset (taken twice round the call, in case an hour
+        // turns between them).
+        let since = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let (before, now, after) = (Clock::at(since(), offset).hour, Clock::now().hour, Clock::at(since(), offset).hour);
+        assert!(now == before || now == after, "the clock now says {now}, not {before} or {after}");
     }
 
     #[test]
