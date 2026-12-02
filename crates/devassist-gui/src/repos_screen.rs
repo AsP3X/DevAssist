@@ -484,6 +484,24 @@ pub(crate) const KEYS: [(&str, &str); 20] = [
     ("Esc", "clear a selection, cancel, or clear a filter that hides every row"),
 ];
 
+/// The keys the screen hears while its filter has the keyboard (the field takes the rest): how far each press of Up,
+/// Down, Page Up and Page Down moves the highlight, in that order, as in the terminal app's filter; also their
+/// repeats. Taken from the input before the field sees them. Every key here is in [`KEYS`] (the tests sweep it).
+pub(crate) fn filter_moves(ui: &Ui) -> Vec<isize> {
+    let mut moves = Vec::new();
+    for (key, rows) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1), (Key::PageUp, -PAGE_ROWS), (Key::PageDown, PAGE_ROWS)] {
+        let presses = ui.input_mut(|input| input.count_and_consume_key(Modifiers::NONE, key));
+        moves.extend(std::iter::repeat_n(rows, presses));
+    }
+    moves
+}
+
+/// Whether `events` hold a fresh Esc while the filter had the keyboard: it empties the filter (egui has already taken
+/// the keyboard from the field). Every key here is in [`KEYS`] (the tests sweep it).
+pub(crate) fn filter_escaped(events: &[Event]) -> bool {
+    events.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }))
+}
+
 /// What the keys among `events` ask, in order, as the terminal app reads them. Letters are read from the typed
 /// text, so they follow the keyboard's layout; text typed with Ctrl, Alt or Cmd held (as the last key said) is no
 /// key here, as Ctrl-A is told from `a`. Once `/` has asked for the filter, the rest of the frame's text is typed
@@ -661,14 +679,9 @@ pub fn show(
     let mut moved = false;
     if let (Some(plan), Some(repos)) = (plan, session.repos_mut()) {
         if keys && ui.memory(|memory| memory.has_focus(filter_id())) {
-            // While the filter has the focus, the up and down keys move the highlight, as in the terminal app's
-            // filter; taken before the field sees them.
-            for (key, rows) in [(Key::ArrowUp, -1), (Key::ArrowDown, 1), (Key::PageUp, -PAGE_ROWS), (Key::PageDown, PAGE_ROWS)] {
-                let presses = ui.input_mut(|input| input.count_and_consume_key(Modifiers::NONE, key));
-                for _ in 0..presses {
-                    repos.move_by(rows);
-                    moved = true;
-                }
+            for rows in filter_moves(ui) {
+                repos.move_by(rows);
+                moved = true;
             }
         }
         controls(ui, plan, repos, palette, presses);
@@ -677,8 +690,9 @@ pub fn show(
     let events = if keys { ui.input(|input| input.events.clone()) } else { Vec::new() };
     if typing {
         // The text was the field's; an Esc that took its focus away clears it.
-        let escaped = events.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }));
-        if escaped && let Some(repos) = session.repos_mut() {
+        if filter_escaped(&events)
+            && let Some(repos) = session.repos_mut()
+        {
             repos.set_list_filter("");
         }
     } else {

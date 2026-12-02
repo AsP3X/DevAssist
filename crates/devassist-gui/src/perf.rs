@@ -755,7 +755,8 @@ fn perf_help() {
         crate::widgets::tests::context()
             .run_ui(input, |ui| {
                 let room = Rect::from_min_size(Pos2::ZERO, window.size);
-                places = Some(crate::panels::help::places(ui.painter(), room, window.pages.page, &devassist_core::keys::KeyCombo::default()));
+                places =
+                    Some(crate::panels::help::places(ui.painter(), room, (window.pages.page, false), &devassist_core::keys::KeyCombo::default()));
             })
             .drop_without_applying_deltas();
         let Some(places) = places else { return };

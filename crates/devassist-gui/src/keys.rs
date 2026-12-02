@@ -67,18 +67,24 @@ fn page_sections(page: Page, palette_key: &[String]) -> Vec<Section> {
     lists.into_iter().map(|(title, list)| Section { title, keys: rows(list, palette_key) }).filter(|section| !section.keys.is_empty()).collect()
 }
 
-/// Help's sections for a window on `page` whose palette key is `palette_key`: "Everywhere" (the palette key, `?`, `,`
-/// and `l`), then the page the window is on, then the other pages in the sidebar's order. A page with no keys of its
-/// own (Home) has no section. A page's key that is also the palette key is listed for the palette only.
+/// Help's sections for a window on `page` (with a repository's forks shown in the table's place when `forks`) whose
+/// palette key is `palette_key`: "Everywhere" (the palette key, `?`, `,` and `l`), then what the window shows (the
+/// forks' section first while they are shown, then the table's), then the other pages in the sidebar's order. A page
+/// with no keys of its own (Home) has no section. A page's key that is also the palette key is listed for the palette
+/// only.
 #[must_use]
-pub fn sections(page: Page, palette_key: &KeyCombo) -> Vec<Section> {
+pub fn sections(page: Page, forks: bool, palette_key: &KeyCombo) -> Vec<Section> {
     let label = palette_key.label();
     let combo = caps(&label);
     let mut everywhere = vec![(label, PALETTE_WORDS)];
     everywhere.extend(rows(&crate::panels::KEYS, &combo));
     everywhere.extend(rows(&crate::shell::KEYS, &combo));
     let mut sections = vec![Section { title: EVERYWHERE, keys: everywhere }];
-    sections.extend(page_sections(page, &combo));
+    let mut shown = page_sections(page, &combo);
+    if forks && page == Page::Repositories {
+        shown.reverse();
+    }
+    sections.extend(shown);
     for other in Page::ALL.into_iter().filter(|other| *other != page) {
         sections.extend(page_sections(other, &combo));
     }

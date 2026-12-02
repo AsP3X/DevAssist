@@ -156,6 +156,9 @@ pub struct Panels {
     palette: palette::State,
     /// How far Help's list is scrolled down, in points: back at the top each time Help opens.
     help: f32,
+    /// Help's list as last laid out: laid out again only when the window, the page, the palette key or the pixels per
+    /// point change.
+    help_list: help::Kept,
 }
 
 impl Panels {
@@ -284,6 +287,12 @@ impl Panels {
     #[cfg(test)]
     pub(crate) fn help_scroll(&self) -> f32 {
         self.help
+    }
+
+    /// How many times Help's list was laid out, for the tests.
+    #[cfg(test)]
+    pub(crate) fn help_builds(&self) -> usize {
+        self.help_list.builds
     }
 
     /// Scrolls Help's list to its end (kept to the end when it is drawn): for the pictures of its last rows.
@@ -442,8 +451,8 @@ enum Of {
     Settings(Box<settings::Plan>),
     /// Go to a tool.
     Palette(palette::Places),
-    /// Help (boxed: its lines are many).
-    Help(Box<help::Places>),
+    /// Help, its list as [`Panels`] keeps it (shared: it is not laid out again each frame).
+    Help(std::sync::Arc<help::Places>),
 }
 
 impl Plan {
@@ -501,14 +510,19 @@ pub fn before(ctx: &Context, session: &Session, panels: &mut Panels, page: Page)
     plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), (session, page), panels)
 }
 
-/// Where the open panel stands in `window` for `session` on `page` (Help lists its keys first), its words laid out with
-/// `painter`'s faces. `None` when no panel is open.
+/// Where the open panel stands in `window` for `session` on `page` (Help lists what the window shows first: the forks'
+/// keys while they are shown in the table's place), its words laid out with `painter`'s faces; Help's list is laid out
+/// again only when what it was laid out for changed (`help::Kept`). `None` when no panel is open.
 #[must_use]
-pub fn plan(painter: &egui::Painter, window: egui::Rect, (session, page): (&Session, Page), panels: &Panels) -> Option<Plan> {
+pub fn plan(painter: &egui::Painter, window: egui::Rect, (session, page): (&Session, Page), panels: &mut Panels) -> Option<Plan> {
     match panels.open? {
         Panel::Settings(category) => Some(Plan(Of::Settings(Box::new(settings::plan(painter, window, session, category))))),
         Panel::Palette => Some(Plan(Of::Palette(palette::places(window)))),
-        Panel::Help => Some(Plan(Of::Help(Box::new(help::places(painter, window, page, &palette_combo(session)))))),
+        Panel::Help => {
+            let forks = page == Page::Repositories && session.repos().is_some_and(|repos| repos.forks.is_some());
+            let wanted = help::For { window, page, forks, palette_key: palette_combo(session), pixels_per_point: painter.ctx().pixels_per_point() };
+            Some(Plan(Of::Help(panels.help_list.places(painter, wanted))))
+        }
     }
 }
 

@@ -582,6 +582,19 @@ pub(crate) const KEYS: [(&str, &str); 12] = [
     ("Backspace", "go back"),
 ];
 
+/// Whether this frame's Down leaves the filter while it has the keyboard (the field takes every other key but Esc,
+/// [`filter_escaped`]); taken from the input before the field sees it. Every key here is in [`KEYS`] (the tests sweep
+/// it).
+pub(crate) fn filter_leaves(ui: &Ui) -> bool {
+    ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown))
+}
+
+/// Whether `events` hold a fresh Esc while the filter had the keyboard: it empties the filter, or, with nothing in it,
+/// leaves it. Every key here is in [`KEYS`] (the tests sweep it).
+pub(crate) fn filter_escaped(events: &[Event]) -> bool {
+    events.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }))
+}
+
 /// What the keys among `events` ask, in order. Letters are read from the typed text, so they follow the keyboard's
 /// layout; nothing typed or pressed with Ctrl, Alt or Cmd held is a key here. A held key moves the highlight again
 /// and again, but acts once. Once `/` has asked for the filter, the rest of the frame's text is typed into it and its
@@ -818,13 +831,13 @@ pub fn show(ui: &mut Ui, layout: &Layout, plan: &Plan, sheet: Option<&Sheet>, mo
     let presses_count = keys && !overlay::stale_click(ui.ctx());
     let mut asked = Vec::new();
     let events = if keys { ui.input(|input| input.events.clone()) } else { Vec::new() };
-    if keys && typing && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+    if keys && typing && filter_leaves(ui) {
         // Down gives the keyboard to the table, taken before the field sees it.
         ui.memory_mut(|memory| memory.surrender_focus(filter_id()));
     }
     let text = controls(ui, plan, palette, presses_count, &mut asked);
     if typing {
-        let escaped = events.iter().any(|event| matches!(event, Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }));
+        let escaped = filter_escaped(&events);
         if escaped && !text.is_empty() {
             asked.push(Command::Filter(String::new()));
         } else if escaped {

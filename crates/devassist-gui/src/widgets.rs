@@ -2798,7 +2798,7 @@ pub(crate) mod tests {
         let scene = Scene { size: WINDOW, pixels_per_point: 1.0, mode, backdrop: "lake".to_owned(), blur: true };
         let (wall, mut bitmap) = crate::picture::wallpaper_window(&scene);
         let ctx = context();
-        ctx.set_theme(if mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
+        crate::app::pin_visuals(&ctx, mode, &mut None);
         let mut text = path(&["D:", "code", "work", ""]);
         let suggestions = matching(&folders(), &text);
         let (mut pane, mut pointer) = (Rect::NOTHING, Pos2::ZERO);

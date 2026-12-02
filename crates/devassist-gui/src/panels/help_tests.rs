@@ -16,7 +16,7 @@ fn help_places(window: &Running) -> help::Places {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size)), ..Default::default() };
     crate::widgets::tests::context()
         .run_ui(input, |ui| {
-            places = Some(help::places(ui.painter(), Rect::from_min_size(Pos2::ZERO, window.size), window.pages.page, &KeyCombo::default()));
+            places = Some(help::places(ui.painter(), Rect::from_min_size(Pos2::ZERO, window.size), (window.pages.page, false), &KeyCombo::default()));
         })
         .drop_without_applying_deltas();
     places.expect("Help's places")
@@ -247,7 +247,7 @@ fn the_list_scrolls_by_the_keys_and_the_wheel_and_shows_its_last_row() {
     let mut window = demo_window();
     question_mark(&mut window);
     let places = help_places(&window);
-    let last = keys::sections(Page::Repositories, &KeyCombo::default()).last().unwrap().keys.last().unwrap().1;
+    let last = keys::sections(Page::Repositories, false, &KeyCombo::default()).last().unwrap().keys.last().unwrap().1;
     assert!(in_list(&window, last).is_none(), "the last row is in view before scrolling");
     // End: the list at its end, its last row in view; Home: back at the top.
     press(&mut window, Key::End, None);
@@ -310,6 +310,81 @@ fn help_at_rest_asks_for_no_frame_and_bakes_once() {
         window.frame(after, Vec::new());
     }
     assert!(!window.repaint && window.delay == std::time::Duration::MAX, "Help over Home at rest asks for frames: {:?}", window.delay);
+}
+
+#[test]
+fn an_open_help_lays_out_its_list_once_and_again_only_when_what_it_shows_changes() {
+    let mut window = demo_window();
+    question_mark(&mut window);
+    assert_eq!(window.pages.panels.help_builds(), 1, "Help's list was not laid out once as it opened");
+    // At rest, scrolled, the pointer moving over it: nothing is laid out again.
+    for after in [0.5, 0.5] {
+        window.frame(after, Vec::new());
+    }
+    press(&mut window, Key::End, None);
+    window.frame(0.01, vec![Event::PointerMoved(help_places(&window).list.center())]);
+    assert!(shows_help(&window));
+    assert_eq!(window.pages.panels.help_builds(), 1, "a frame at rest laid out Help's list again");
+    // Another window size, another page: laid out again, once each.
+    window.size = vec2(1000.0, 640.0);
+    window.frame(0.01, Vec::new());
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.help_builds(), 2, "a new window size was not laid out once");
+    window.pages.page = Page::Queue;
+    window.frame(0.01, Vec::new());
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.help_builds(), 3, "a new page was not laid out once");
+}
+
+#[test]
+fn while_the_forks_are_shown_help_lists_their_keys_right_after_everywhere() {
+    let mut window = demo_window();
+    demo::show(window.session.repos_mut().unwrap(), "forks").unwrap();
+    window.frame(0.5, Vec::new());
+    window.frame(0.5, Vec::new());
+    assert!(window.session.repos().unwrap().forks.is_some(), "the demo shows no forks");
+    question_mark(&mut window);
+    assert!(shows_help(&window));
+    let everywhere = in_list(&window, keys::EVERYWHERE).expect("no Everywhere");
+    let forks = in_list(&window, keys::FORKS).expect("the forks' section is not drawn");
+    assert!(everywhere.y < forks.y, "the forks' section comes before Everywhere");
+    if let Some(repositories) = in_list(&window, Page::Repositories.name()) {
+        assert!(forks.y < repositories.y, "the table's section comes before the forks' while the forks are shown");
+    }
+}
+
+#[test]
+fn a_dialog_of_the_core_closes_help() {
+    let mut window = demo_window();
+    question_mark(&mut window);
+    assert_eq!(window.pages.panels.open(), Some(Panel::Help));
+    window.session.repos_mut().unwrap().open_group_prompt();
+    window.frame(0.01, Vec::new());
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.open(), None, "Help stayed open under a dialog of the core's");
+    assert!(!shows_help(&window), "Help is still drawn under the dialog");
+    // While the dialog is open, `?` does not open Help either.
+    question_mark(&mut window);
+    assert_eq!(window.pages.panels.open(), None, "? opened Help over a dialog of the core's");
+}
+
+#[test]
+fn a_held_question_mark_that_closed_help_does_not_open_it_again() {
+    let mut window = demo_window();
+    question_mark(&mut window);
+    window.frame(0.6, Vec::new());
+    assert_eq!(window.pages.panels.open(), Some(Panel::Help));
+    // A fresh `?`, held down: it closes Help once, and its repeats do not open it again.
+    let held = |repeat| Event::Key { key: Key::Questionmark, physical_key: None, pressed: true, repeat, modifiers: Modifiers::SHIFT };
+    window.frame(0.01, vec![held(false), Event::Text("?".to_owned())]);
+    assert_eq!(window.pages.panels.open(), None, "a fresh ? did not close Help");
+    for _ in 0..6 {
+        window.frame(0.03, vec![held(true), Event::Text("?".to_owned())]);
+        assert_eq!(window.pages.panels.open(), None, "a held ?'s repeat opened Help again");
+    }
+    window.frame(0.01, vec![Event::Key { key: Key::Questionmark, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT }]);
+    window.frame(0.6, Vec::new());
+    assert_eq!(window.pages.panels.open(), None);
 }
 
 #[test]

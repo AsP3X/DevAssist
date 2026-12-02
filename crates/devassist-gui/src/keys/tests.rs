@@ -139,6 +139,41 @@ fn every_key_the_forks_handle_is_listed_and_help_lists_no_other() {
     assert_eq!(found, with_l(&crate::forks_screen::KEYS));
 }
 
+/// The keys `names` (as the lists write them), each as its caps.
+fn named(names: &[&str]) -> BTreeSet<Vec<String>> {
+    names.iter().map(|name| caps(name)).collect()
+}
+
+#[test]
+fn the_keys_repositories_hears_while_its_filter_has_the_keyboard_are_these_and_listed() {
+    // While the filter has the keyboard the field takes every key but these (`show` reads only these then). A key
+    // added there must be added here, and to the list if it is not on it.
+    let ctx = crate::widgets::tests::bare();
+    let found = handled(|input| {
+        on_ui(&ctx, input, |ui| {
+            let moves = crate::repos_screen::filter_moves(ui);
+            let escaped = crate::repos_screen::filter_escaped(&events(input));
+            if moves.is_empty() && !escaped { String::new() } else { format!("{moves:?} {escaped}") }
+        })
+    });
+    assert_eq!(found, named(&["Up", "Down", "PgUp", "PgDn", "Esc"]));
+    assert!(found.is_subset(&listed(&[&crate::repos_screen::KEYS])), "a key the filter hears is not in Help");
+}
+
+#[test]
+fn the_keys_the_forks_hear_while_their_filter_has_the_keyboard_are_these_and_listed() {
+    let ctx = crate::widgets::tests::bare();
+    let found = handled(|input| {
+        on_ui(&ctx, input, |ui| {
+            let leaves = crate::forks_screen::filter_leaves(ui);
+            let escaped = crate::forks_screen::filter_escaped(&events(input));
+            if leaves || escaped { format!("{leaves} {escaped}") } else { String::new() }
+        })
+    });
+    assert_eq!(found, named(&["Down", "Esc"]));
+    assert!(found.is_subset(&listed(&[&crate::forks_screen::KEYS])), "a key the filter hears is not in Help");
+}
+
 #[test]
 fn every_key_the_queue_handles_is_listed_and_help_lists_no_other() {
     // In the middle of a list a page and more long: every key that scrolls moves it.
@@ -193,7 +228,7 @@ fn every_key_the_window_hears_on_every_page_is_listed_under_everywhere() {
     expected.insert(caps("ctrl-p"));
     assert_eq!(found, expected);
     // Under "Everywhere": those, and `l`, which every page hears.
-    let everywhere = &sections(Page::Home, &KeyCombo::default())[0];
+    let everywhere = &sections(Page::Home, false, &KeyCombo::default())[0];
     assert_eq!(everywhere.title, EVERYWHERE);
     let shown: BTreeSet<Vec<String>> = everywhere.keys.iter().flat_map(|(keys, _)| alternatives(keys)).collect();
     expected.insert(caps("l"));
@@ -203,14 +238,19 @@ fn every_key_the_window_hears_on_every_page_is_listed_under_everywhere() {
 
 #[test]
 fn help_lists_everywhere_then_the_page_the_window_is_on_then_the_others() {
-    let titles = |page| sections(page, &KeyCombo::default()).iter().map(|section| section.title).collect::<Vec<_>>();
+    let titles = |page| sections(page, false, &KeyCombo::default()).iter().map(|section| section.title).collect::<Vec<_>>();
     assert_eq!(titles(Page::Repositories), [EVERYWHERE, "Repositories", FORKS, "Queue", "Last update"]);
     assert_eq!(titles(Page::Queue), [EVERYWHERE, "Queue", "Repositories", FORKS, "Last update"]);
     assert_eq!(titles(Page::LastUpdate), [EVERYWHERE, "Last update", "Repositories", FORKS, "Queue"]);
     // Home has no keys of its own: no section of its own.
     assert_eq!(titles(Page::Home), [EVERYWHERE, "Repositories", FORKS, "Queue", "Last update"]);
+    // While the forks are shown in the table's place, their section comes right after Everywhere; on another page the
+    // forks change nothing.
+    let with_forks = |page| sections(page, true, &KeyCombo::default()).iter().map(|section| section.title).collect::<Vec<_>>();
+    assert_eq!(with_forks(Page::Repositories), [EVERYWHERE, FORKS, "Repositories", "Queue", "Last update"]);
+    assert_eq!(with_forks(Page::Queue), titles(Page::Queue));
     // Each page's section is its screen's list, as it is.
-    let sections = sections(Page::Repositories, &KeyCombo::default());
+    let sections = sections(Page::Repositories, false, &KeyCombo::default());
     let as_listed = |list: &[(&str, &'static str)]| list.iter().map(|(keys, words)| ((*keys).to_owned(), *words)).collect::<Vec<_>>();
     assert_eq!(sections[1].keys, as_listed(&crate::repos_screen::KEYS));
     assert_eq!(sections[2].keys, as_listed(&crate::forks_screen::KEYS));
@@ -228,7 +268,7 @@ fn help_lists_everywhere_then_the_page_the_window_is_on_then_the_others() {
 fn a_palette_key_that_is_also_a_pages_key_is_listed_for_the_palette_only() {
     let combo = |name: &str| KeyCombo::parse(name).unwrap();
     // F5: the palette's; Repositories and the forks keep `r` for refreshing.
-    let sections = sections(Page::Repositories, &combo("f5"));
+    let sections = sections(Page::Repositories, false, &combo("f5"));
     assert_eq!(sections[0].keys[0], ("f5".to_owned(), PALETTE_WORDS));
     let f5 = caps("F5");
     for section in &sections[1..] {
@@ -237,11 +277,11 @@ fn a_palette_key_that_is_also_a_pages_key_is_listed_for_the_palette_only() {
     assert!(sections[1].keys.contains(&("r".to_owned(), "fetch and refresh")));
     assert!(sections[2].keys.contains(&("r".to_owned(), "read the forks again")));
     // Ctrl-A: the row that has no other key goes.
-    let sections = super::sections(Page::Repositories, &combo("ctrl-a"));
+    let sections = super::sections(Page::Repositories, false, &combo("ctrl-a"));
     assert!(sections[1].keys.iter().all(|(_, words)| *words != "select all shown"), "Ctrl-A is still listed on Repositories");
     // A palette key no page uses changes no page's rows.
-    let plain = super::sections(Page::Repositories, &KeyCombo::default());
-    assert_eq!(super::sections(Page::Repositories, &combo("alt-shift-f12"))[1..], plain[1..]);
+    let plain = super::sections(Page::Repositories, false, &KeyCombo::default());
+    assert_eq!(super::sections(Page::Repositories, false, &combo("alt-shift-f12"))[1..], plain[1..]);
 }
 
 #[test]
