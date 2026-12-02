@@ -18,9 +18,10 @@ use crate::dialogs::Header;
 use crate::overlay::{self, Kind};
 use crate::session::Session;
 use crate::theme::{
-    BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE, HOVER_OPACITY, ICON, ICON_GAP, LINE_OPACITY,
-    Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD, SETTINGS_CATEGORY_ROW, SETTINGS_CATEGORY_ROW_PAD,
-    SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD, SETTINGS_SIZE, TEXT, TEXT_SMALL,
+    BAR_HEIGHT, BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_MARGIN, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE, HOVER_OPACITY, ICON,
+    ICON_GAP, INSET, LINE_OPACITY, Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD, SETTINGS_CATEGORY_ROW,
+    SETTINGS_CATEGORY_ROW_PAD, SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD, SETTINGS_SIZE, TEXT,
+    TEXT_SMALL,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -77,12 +78,18 @@ fn rows(count: usize) -> f32 {
 }
 
 /// Where the parts of Settings are in `window`: a [`SETTINGS_SIZE`] pane centred in it (cut to the room a dialog has in
-/// a smaller window, `overlay::dialog_rect`), the header [`SETTINGS_HEADER`] high across its top, the categories'
+/// a smaller window, `overlay::dialog_rect`), but never higher than the top row's bottom and the inset under it (the
+/// window's own buttons stay pressable above an overlay), and cut at the bottom to the room left; the header [`SETTINGS_HEADER`] high across its top, the categories'
 /// column [`SETTINGS_CATEGORIES`] wide at its left (its rows from the top, "Open the settings file" at its foot), the
 /// detail beside it.
 #[must_use]
 pub fn places(window: Rect) -> Places {
-    let pane = overlay::dialog_rect(window, Vec2::from(SETTINGS_SIZE));
+    // Under the top row, whose window buttons and drag area stay pressable above an overlay: its top at least the
+    // row's bottom and the inset under it, cut at the bottom to the room a dialog keeps there.
+    let centred = overlay::dialog_rect(window, Vec2::from(SETTINGS_SIZE));
+    let top = centred.top().max(window.top() + INSET + BAR_HEIGHT + INSET);
+    let bottom = (top + centred.height()).min(window.bottom() - DIALOG_MARGIN).max(top);
+    let pane = Rect::from_min_max(pos2(centred.left(), top), pos2(centred.right(), bottom));
     let header = Rect::from_min_size(pane.min, vec2(pane.width(), SETTINGS_HEADER.min(pane.height())));
     let close_centre = pos2(header.right() - SETTINGS_HEADER_PAD[1] - SETTINGS_CLOSE / 2.0, header.center().y);
     let close = Rect::from_center_size(close_centre, Vec2::splat(SETTINGS_CLOSE));

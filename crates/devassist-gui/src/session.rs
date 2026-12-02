@@ -78,8 +78,14 @@ pub enum Reload {
     /// Nowhere: a demo reads and opens no file. The default, so nothing reads a file it was not told to.
     #[default]
     Held,
-    /// The file `--config` named, else the usual one.
-    File(Option<PathBuf>),
+    /// The file `--config` named (`config`), else the usual one; `picture` when the window only takes a picture
+    /// (`--screenshot`), whose session reads and changes nothing ([`Session::live`]).
+    File {
+        /// The file `--config` named, if any.
+        config: Option<PathBuf>,
+        /// Whether the window only takes a picture.
+        picture: bool,
+    },
 }
 
 impl Reload {
@@ -87,7 +93,13 @@ impl Reload {
     /// start.
     #[must_use]
     pub fn of(launch: &Launch) -> Reload {
-        if launch.demo { Reload::Held } else { Reload::File(launch.config.clone()) }
+        if launch.demo { Reload::Held } else { Reload::File { config: launch.config.clone(), picture: launch.screenshot.is_some() } }
+    }
+
+    /// The file at `path`, read as a window that is looked at reads it.
+    #[must_use]
+    pub fn file(path: PathBuf) -> Reload {
+        Reload::File { config: Some(path), picture: false }
     }
 
     /// The settings file it reads, when it reads one: the one named, else where the usual one is.
@@ -95,8 +107,8 @@ impl Reload {
     pub fn path(&self) -> Option<PathBuf> {
         match self {
             Reload::Held => None,
-            Reload::File(Some(path)) => Some(path.clone()),
-            Reload::File(None) => config::default_path().ok(),
+            Reload::File { config: Some(path), .. } => Some(path.clone()),
+            Reload::File { config: None, .. } => config::default_path().ok(),
         }
     }
 }
@@ -109,18 +121,28 @@ impl Session {
         if !matches!(self, Session::Broken(_)) {
             return;
         }
-        let read = match reload {
+        let (read, picture) = match reload {
             Reload::Held => return,
-            Reload::File(Some(path)) => config::load(path),
-            Reload::File(None) => config::load_default(),
+            Reload::File { config: Some(path), picture } => (config::load(path), *picture),
+            Reload::File { config: None, picture } => (config::load_default(), *picture),
         };
         *self = match read {
-            Ok(mut settings) => {
-                settings.first_run = false;
-                Session::Live(Box::new(Repos::new(settings)))
-            }
+            Ok(settings) => Session::live(settings, picture),
             Err(message) => Session::Broken(message),
         };
+    }
+
+    /// The live session of `settings`, as a start makes it and as "Read it again" does: when the window only takes a
+    /// picture (`picture`), the repositories are read as they are on disk and nothing is changed (no fetch, no pull, no
+    /// write of the settings file); else they are loaded and kept current, without the first run's questions (the
+    /// window does not set `DevAssist` up).
+    #[must_use]
+    pub fn live(mut settings: Settings, picture: bool) -> Session {
+        if picture {
+            return Session::Live(Box::new(Repos::reading(settings)));
+        }
+        settings.first_run = false;
+        Session::Live(Box::new(Repos::new(settings)))
     }
 
     /// Loads the repositories of `settings`, or the drawing's twelve when `launch` asks for the demo (whatever
@@ -152,11 +174,7 @@ impl Session {
         }
         match settings {
             Err(message) => Session::Broken(message),
-            Ok(settings) if launch.screenshot.is_some() => Session::Live(Box::new(Repos::reading(settings))),
-            Ok(mut settings) => {
-                settings.first_run = false;
-                Session::Live(Box::new(Repos::new(settings)))
-            }
+            Ok(settings) => Session::live(settings, launch.screenshot.is_some()),
         }
     }
 
@@ -392,6 +410,32 @@ pub(crate) mod tests {
         assert!(!session.is_demo());
         session.refresh();
         session.close();
+    }
+
+    #[test]
+    fn a_start_and_a_read_again_make_their_live_session_the_same_way() {
+        // No account, no checkout, no file: the core asks the network and the disk nothing.
+        let settings = || Settings {
+            owners_explicit: true,
+            update_check: false,
+            update_check_now: false,
+            ..Settings::for_folder(Vec::new(), std::env::temp_dir().join("devassist-gui-never-written.toml"))
+        };
+        // A picture run's session reads and changes nothing: its core holds its work; a window looked at holds none.
+        let picture = Launch { screenshot: Some(std::env::temp_dir().join("devassist-gui-never-written.png")), ..Launch::default() };
+        for (launch, held) in [(picture, true), (Launch::default(), false)] {
+            let mut started = Session::start(Ok(settings()), &launch);
+            let Reload::File { picture, .. } = Reload::of(&launch) else { panic!("a window that is no demo reads its file again") };
+            let mut live = Session::live(settings(), picture);
+            for session in [&started, &live] {
+                let repos = session.repos().unwrap();
+                assert_eq!(repos.work_held(), held, "{:?}", launch.screenshot);
+                assert!(repos.mode == devassist_core::repos::state::Mode::List, "a settings dialog opened");
+            }
+            started.close();
+            live.close();
+        }
+        assert!(!std::env::temp_dir().join("devassist-gui-never-written.toml").exists(), "the settings were written");
     }
 
     #[test]

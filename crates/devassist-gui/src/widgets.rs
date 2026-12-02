@@ -1431,6 +1431,15 @@ pub(crate) mod tests {
         assert_eq!(ctx.memory(egui::Memory::focused), Some(id), "Tab did not give it the focus");
         assert!(frame(vec![key(Key::Space, true), Event::Text(" ".to_owned()), key(Key::Space, false)], &mut on), "Space did not press it");
         assert!(!on);
+        // Space held down: its first press presses it, its repeats press nothing.
+        let repeat = Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE };
+        let mut presses = usize::from(frame(vec![key(Key::Space, true), Event::Text(" ".to_owned())], &mut on));
+        for _ in 0..8 {
+            presses += usize::from(frame(vec![repeat.clone(), Event::Text(" ".to_owned())], &mut on));
+        }
+        frame(vec![key(Key::Space, false)], &mut on);
+        assert_eq!(presses, 1, "a held Space pressed it again and again");
+        assert!(on);
     }
 
     #[test]

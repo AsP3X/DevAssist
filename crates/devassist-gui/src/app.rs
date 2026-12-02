@@ -71,6 +71,13 @@ pub fn notice_status(notice: Option<&str>, elapsed: std::time::Duration) -> Opti
     notice.filter(|_| elapsed < NOTICE_TIME).map(|text| Status { text: text.to_owned(), error: true, ..Status::default() })
 }
 
+/// The settings warning `notice`, kept while the settings are still not read (`session` has nothing loaded); dropped
+/// once they are, by "Read it again" in Settings.
+#[must_use]
+pub fn notice_kept(notice: Option<String>, session: &Session) -> Option<String> {
+    notice.filter(|_| matches!(session, Session::Broken(_)))
+}
+
 /// Whether the built-in files are usable ([`assets::check`]): known already, or being found out on a thread.
 pub enum Checked {
     /// The answer.
@@ -293,6 +300,8 @@ impl eframe::App for App {
         // Over everything but the window's own top row: the window's panel or the dialog, also one the screen asked for
         // in this frame. The dialogs' end fades out what went from the overlay, so they come last.
         panels::after(&ctx, panel, &mut self.session, &drawn, mode, &mut self.pages.panels);
+        // A settings file read again without its mistake ("Read it again") ends the warning about it.
+        self.notice = notice_kept(self.notice.take(), &self.session);
         dialogs::after(&ctx, dialog, self.session.repos_mut(), &drawn, mode, &mut self.dialogs);
         if self.folder_focus && dialogs::focus_add_folder(&ctx, self.session.repos()) {
             self.folder_focus = false;
@@ -713,6 +722,17 @@ pub(crate) mod tests {
         assert_eq!(window_warning(&settings), None);
         assert_eq!(settings.map(|settings| settings.look), Ok(devassist_core::config::Look::default()));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_settings_warning_goes_once_the_settings_are_read_again() {
+        let notice = || Some("The settings could not be read".to_owned());
+        let broken = Session::Broken("line 1: theme is light, dark or system".to_owned());
+        assert_eq!(notice_kept(notice(), &broken), notice());
+        let mut live = Session::Live(Box::new(Repos::offline(devassist_core::repos::state::testing::test_settings())));
+        assert_eq!(notice_kept(notice(), &live), None);
+        assert_eq!(notice_kept(None, &broken), None);
+        live.close();
     }
 
     #[test]

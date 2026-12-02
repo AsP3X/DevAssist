@@ -24,7 +24,10 @@ fn the_frames_places_stay_inside_the_window_and_apart() {
         } else {
             assert!(places.pane.width() < SETTINGS_SIZE[0] && places.pane.height() < SETTINGS_SIZE[1], "{what}: not smaller in a small window");
         }
-        assert_eq!(places.pane.center(), window.center(), "{what}: not centred");
+        assert_eq!(places.pane.center().x, window.center().x, "{what}: not centred");
+        if size == WINDOW {
+            assert_eq!(places.pane.center(), window.center(), "{what}: not centred");
+        }
         // The header across the top, the categories and the detail under it, side by side, filling the pane.
         assert_eq!((places.header.top(), places.header.height()), (places.pane.top(), crate::theme::SETTINGS_HEADER), "{what}");
         assert_eq!(places.categories.width(), SETTINGS_CATEGORIES, "{what}: the categories keep their width");
@@ -47,6 +50,25 @@ fn the_frames_places_stay_inside_the_window_and_apart() {
                 assert!(row.bottom() <= other.top(), "{what}: row {index} is not above the next");
             }
         }
+    }
+}
+
+#[test]
+fn the_pane_lies_under_the_top_row_and_its_window_buttons() {
+    use crate::theme::{BAR_HEIGHT, DIALOG_MARGIN, INSET};
+    for size in [WINDOW, MIN_WINDOW, [1000.0, 640.0], [960.0, 680.0]] {
+        let window = window_of(size);
+        let pane = places(window).pane;
+        let what = format!("{size:?}");
+        // The top row stays pressable above an overlay across its own band: the window's buttons and its drag area.
+        let band = Rect::from_min_max(Pos2::ZERO, pos2(window.right(), INSET + BAR_HEIGHT));
+        for sidebar in [true, false] {
+            let captions = shell::layout(window.size(), sidebar, false).captions;
+            assert!(!pane.intersects(captions), "{what}: the pane meets the window's buttons");
+        }
+        assert!(!pane.intersects(band), "{what}: the pane meets the top row's band");
+        assert!(pane.top() >= INSET + BAR_HEIGHT + INSET, "{what}: the pane is higher than the top row and the inset");
+        assert!(pane.bottom() <= window.bottom() - DIALOG_MARGIN && pane.is_positive(), "{what}: the pane leaves the room under the top row");
     }
 }
 
@@ -88,7 +110,7 @@ fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
     }
     assert_eq!(Panels::for_launch(&shown("progress")).open(), None);
     let live = Launch { config: Some("c.toml".into()), ..Launch::default() };
-    assert_eq!(*Panels::for_launch(&live).reload(), Reload::File(Some("c.toml".into())));
+    assert_eq!(*Panels::for_launch(&live).reload(), Reload::file("c.toml".into()));
     // The broken one has nothing loaded, and its mistake.
     let session = Session::start(Err("ignored in a demo".into()), &shown(demo::SETTINGS_BROKEN));
     assert!(matches!(&session, Session::Broken(message) if message == demo::BROKEN_SETTINGS));
@@ -358,7 +380,7 @@ fn a_broken_file_shows_its_mistake_and_is_read_again() {
     let message = devassist_core::config::load(&file).unwrap_err();
     let network = devassist_core::sys::reached(devassist_core::sys::Reach::Network);
     let mut window = Running::new(false, true, Session::Broken(message.clone()));
-    window.pages.panels = Panels::new(Reload::File(Some(file.clone())));
+    window.pages.panels = Panels::new(Reload::file(file.clone()));
     press(&mut window, Key::Comma, Some(","));
     assert!(shows_settings(&window), ", did not open Settings over a broken file");
     for words in [crate::repos_screen::BROKEN, message.as_str(), OPEN_FILE, READ_AGAIN] {
@@ -393,7 +415,7 @@ fn a_broken_file_shows_its_mistake_and_is_read_again() {
 #[test]
 fn reading_again_leaves_a_loaded_or_held_session_alone() {
     let mut demo = Session::demo(demo::repos());
-    demo.read_again(&Reload::File(Some("never-read.toml".into())));
+    demo.read_again(&Reload::file("never-read.toml".into()));
     assert!(demo.is_demo());
     let mut broken = Session::Broken("x".to_owned());
     broken.read_again(&Reload::Held);
@@ -403,11 +425,108 @@ fn reading_again_leaves_a_loaded_or_held_session_alone() {
 #[test]
 fn the_file_opened_is_the_cores_or_the_one_read_and_none_in_a_demo() {
     let demo_session = Session::demo(demo::repos());
-    assert_eq!(settings_file(&demo_session, &Reload::File(Some("c.toml".into()))), None, "a demo opens nothing");
+    assert_eq!(settings_file(&demo_session, &Reload::file("c.toml".into())), None, "a demo opens nothing");
     let broken = Session::Broken("x".to_owned());
-    assert_eq!(settings_file(&broken, &Reload::File(Some("c.toml".into()))), Some("c.toml".into()));
+    assert_eq!(settings_file(&broken, &Reload::file("c.toml".into())), Some("c.toml".into()));
     assert_eq!(settings_file(&broken, &Reload::Held), None);
     let live = Session::Live(Box::new(devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings())));
     let path = live.repos().unwrap().config_path.clone();
     assert_eq!(settings_file(&live, &Reload::Held), Some(path));
+}
+
+/// A window over a broken settings file, Settings open, "Open the settings file" pointing at a file that is not there:
+/// the window, and that file's path.
+fn broken_with_missing_file() -> (Running, std::path::PathBuf) {
+    let missing = std::env::temp_dir().join(format!("devassist-gui-no-such-settings-{}.toml", std::process::id()));
+    let mut window = Running::new(false, true, Session::Broken(demo::BROKEN_SETTINGS.to_owned()));
+    window.pages.panels = Panels::new(Reload::file(missing.clone()));
+    window.pages.panels.ask(Panel::Settings(Category::Appearance));
+    window.frame(0.0, Vec::new());
+    window.frame(0.1, Vec::new());
+    assert!(shows_settings(&window));
+    (window, missing)
+}
+
+/// The sentence "Open the settings file" says for a file that is not there.
+fn not_a_file(path: &std::path::Path) -> String {
+    format!("{} is not a file", path.display())
+}
+
+#[test]
+fn open_the_settings_file_is_pressed_by_a_click_and_by_tab_and_space() {
+    // The counts are the whole process's: the tests that run git take turns with this one.
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    // By a click, on the row at the categories' foot and on the button beside the mistake.
+    let (mut window, missing) = broken_with_missing_file();
+    window.click(settings_places(&window).file.center(), 0.6);
+    assert_eq!(window.pages.panels.said.as_deref(), Some(not_a_file(&missing).as_str()), "the row's click did not press it");
+    window.pages.panels.said = None;
+    let (open, _) = super::settings::broken_buttons(&broken_plan(&window)).unwrap();
+    window.click(open.center(), 0.6);
+    assert_eq!(window.pages.panels.said.as_deref(), Some(not_a_file(&missing).as_str()), "the button's click did not press it");
+    // By Tab (the close button, then the row) and Space.
+    let (mut window, missing) = broken_with_missing_file();
+    press(&mut window, Key::Tab, None);
+    press(&mut window, Key::Tab, None);
+    assert_eq!(window.ctx.memory(egui::Memory::focused), Some(super::settings::file_id()), "Tab did not reach the row");
+    press(&mut window, Key::Space, Some(" "));
+    assert_eq!(window.pages.panels.said.as_deref(), Some(not_a_file(&missing).as_str()), "Space did not press it");
+    assert!(window.pages.panels.open().is_some(), "Settings closed");
+    // The file was refused before any program was made ready.
+    assert_eq!(demo::tests::reached_now()[0], before[0], "a program was made ready");
+}
+
+#[test]
+fn a_held_space_presses_open_the_settings_file_once() {
+    let (mut window, missing) = broken_with_missing_file();
+    press(&mut window, Key::Tab, None);
+    press(&mut window, Key::Tab, None);
+    let space = |pressed, repeat| Event::Key { key: Key::Space, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+    window.frame(0.01, vec![space(true, false), Event::Text(" ".to_owned())]);
+    assert_eq!(window.pages.panels.said.as_deref(), Some(not_a_file(&missing).as_str()), "the first press did not press it");
+    // Its sentence taken away: a repeat that pressed it again would say it again.
+    window.pages.panels.said = None;
+    for _ in 0..8 {
+        window.frame(0.03, vec![space(true, true), Event::Text(" ".to_owned())]);
+        assert_eq!(window.pages.panels.said, None, "a repeat of the held Space pressed it again");
+    }
+    window.frame(0.01, vec![space(false, false)]);
+}
+
+/// A double click at `at`: two clicks well inside the time of a double click.
+fn double_click(window: &mut Running, at: Pos2) {
+    window.click(at, 0.02);
+    window.click(at, 0.02);
+}
+
+#[test]
+fn a_double_click_opens_or_closes_settings_once_and_never_reaches_the_table() {
+    // On the sidebar's row: the first click opens it, the second lands on its scrim and closes nothing.
+    let mut window = demo_window();
+    let row = foot_row(&window, Foot::Settings).center();
+    double_click(&mut window, row);
+    window.frame(0.5, Vec::new());
+    window.frame(0.5, Vec::new());
+    assert!(shows_settings(&window), "the second click of a double click closed Settings again");
+    // On the close button and on the scrim beside the pane: the first click closes it, the second does nothing to the
+    // table under it.
+    let places = settings_places(&window);
+    let beside = pos2(f32::midpoint(window.layout().panel.right(), places.pane.right()), places.pane.center().y);
+    for at in [places.close.center(), beside] {
+        let mut window = demo_window();
+        window.click(foot_row(&window, Foot::Settings).center(), 0.6);
+        window.frame(0.6, Vec::new());
+        assert!(shows_settings(&window));
+        let before = page_state(&window);
+        double_click(&mut window, at);
+        window.frame(0.5, Vec::new());
+        window.frame(0.5, Vec::new());
+        assert!(window.pages.panels.open().is_none(), "{at:?}: the first click did not close Settings");
+        assert_eq!(page_state(&window), before, "{at:?}: the second click reached the table");
+        // A click of its own, later, is the table's: a row lies under the point, so the test proves something.
+        window.click(at, 0.6);
+        window.frame(0.5, Vec::new());
+        assert_ne!(page_state(&window), before, "{at:?}: a fresh click on the table did nothing");
+    }
 }

@@ -270,14 +270,15 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
     sync(ctx, panels);
     let Some(open) = panels.open else { return };
     let window = ctx.content_rect();
-    let plan = planned.filter(|plan| Panel::Settings(plan.0.category) == open);
-    let Some(plan) = plan else {
-        // Opened after the bake (or on another category than planned): the shield alone keeps it open, with its focus,
-        // and paints nothing.
+    // Settings' places do not depend on its category: one changed since the plan is drawn on the planned places.
+    let (Some(Plan(mut plan)), Panel::Settings(category)) = (planned, open) else {
+        // Opened after the bake: the shield alone keeps it open, with its focus, and paints nothing.
         overlay::show(ctx, |ui| overlay::shield(ui, window, shield_id()));
         ctx.request_repaint();
         return;
     };
+    plan.category = category;
+    let plan = Plan(plan);
     let palette = theme::palette(mode);
     let pane = plan.0.places.pane;
     let mut asked = Vec::new();

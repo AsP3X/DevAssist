@@ -933,8 +933,8 @@ pub fn fresh_right_click(ui: &Ui, response: &Response) -> Option<Pos2> {
 }
 
 /// Whether `response`, of a control on the open overlay, was pressed by a person in this frame: by the keyboard
-/// (Enter or Space on the control with the focus; the key that opened the overlay is already kept from it, see
-/// [`open`]), or by a click whose every press came after the overlay opened. A press that is part of the gesture
+/// (Enter or Space on the control with the focus, pressed fresh in this frame: a key held down presses once, its
+/// repeats press nothing; the key that opened the overlay is already kept from it, see [`open`]), or by a click whose every press came after the overlay opened. A press that is part of the gesture
 /// that opened the overlay never acts inside it: not the rest of the click that opened it, not the second click of
 /// a double click (nor the second and third of a triple click) whose first click opened it, also when the overlay
 /// it opened has since handed over to another (a menu's line that opens a dialog). A double click made wholly on
@@ -947,8 +947,11 @@ pub fn fresh_click(ui: &Ui, response: &Response) -> bool {
         return false;
     }
     if !response.clicked_by(PointerButton::Primary) {
-        // Enter or Space on the control with the focus.
-        return true;
+        // Enter or Space on the control with the focus: a fresh press of one, not only the repeats of a key held down
+        // (a key that acts does so once while held).
+        return ui.input(|input| {
+            input.events.iter().any(|event| matches!(event, Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: false, .. }))
+        });
     }
     opening(ui.ctx()).is_some_and(|opening| opening.presses >= clicks(response))
 }
@@ -1989,8 +1992,15 @@ mod tests {
             walked.frame(Vec::new(), true);
         }
         assert_eq!(walked.focused(), None);
-        // Enter and Space with nothing current press nothing.
-        assert_eq!(walked.frame(vec![key(Key::Enter, Modifiers::NONE), key(Key::Space, Modifiers::NONE)], true), Vec::<usize>::new());
+        // Enter and Space with nothing current press nothing. (Each is let go again: a key still down when it is
+        // pressed again is a repeat to egui, and a repeat presses nothing.)
+        let tap = |pressed: Key| {
+            vec![
+                key(pressed, Modifiers::NONE),
+                Event::Key { key: pressed, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ]
+        };
+        assert_eq!(walked.frame([tap(Key::Enter), tap(Key::Space)].concat(), true), Vec::<usize>::new());
 
         let tab = || vec![key(Key::Tab, Modifiers::NONE)];
         let back = || vec![key(Key::Tab, Modifiers::SHIFT)];
@@ -2013,8 +2023,8 @@ mod tests {
         }
 
         // Space and Enter press the current button, once each, and nothing else.
-        assert_eq!(walked.frame(vec![key(Key::Space, Modifiers::NONE)], true), [1]);
-        assert_eq!(walked.frame(vec![key(Key::Enter, Modifiers::NONE)], true), [1]);
+        assert_eq!(walked.frame(tap(Key::Space), true), [1]);
+        assert_eq!(walked.frame(tap(Key::Enter), true), [1]);
         assert_eq!(walked.text, "", "the field under the overlay got no key");
         // Two Tabs in one frame move twice.
         walked.frame([tab(), tab()].concat(), true);

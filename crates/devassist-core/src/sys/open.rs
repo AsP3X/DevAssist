@@ -37,7 +37,7 @@ pub fn file(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
-    let mut cmd = command(path);
+    let mut cmd = file_command(path)?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -46,27 +46,42 @@ pub fn file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The command that opens the file at `path`, not run. The path is made
+/// absolute first, so a relative one does not depend on the folder the
+/// opening program runs in. On Windows it is passed as one quoted
+/// argument: explorer splits an argument at a comma, and a path holds no
+/// quote mark.
+fn file_command(path: &Path) -> Result<Command, String> {
+    let absolute = std::path::absolute(path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let mut cmd = program();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("\"{}\"", absolute.display()));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(&absolute);
+    Ok(cmd)
+}
+
 fn command(target: &Path) -> Command {
+    let mut cmd = program();
+    cmd.arg(target);
+    cmd
+}
+
+/// The system's program that opens a page, a folder or a file.
+fn program() -> Command {
     #[cfg(feature = "testing")]
     super::note(super::Reach::Program);
     #[cfg(windows)]
-    {
-        let mut cmd = Command::new("explorer");
-        cmd.arg(target);
-        cmd
-    }
+    let name = "explorer";
     #[cfg(target_os = "macos")]
-    {
-        let mut cmd = Command::new("open");
-        cmd.arg(target);
-        cmd
-    }
+    let name = "open";
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let mut cmd = Command::new("xdg-open");
-        cmd.arg(target);
-        cmd
-    }
+    let name = "xdg-open";
+    Command::new(name)
 }
 
 #[cfg(test)]
@@ -85,6 +100,25 @@ mod tests {
         let missing = std::env::temp_dir().join("devassist-no-such-folder");
         let err = folder(&missing).unwrap_err();
         assert_eq!(err, format!("{} is not a folder", missing.display()));
+    }
+
+    #[test]
+    fn a_file_is_opened_by_its_absolute_path_in_one_argument() {
+        // Built, never run.
+        let relative = Path::new("a,b folder").join("devassist.toml");
+        let cmd = file_command(&relative).unwrap();
+        let absolute = std::path::absolute(&relative).unwrap();
+        assert!(absolute.is_absolute());
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(windows) {
+            assert_eq!(cmd.get_program(), "explorer");
+            assert_eq!(args, [format!("\"{}\"", absolute.display())]);
+        } else {
+            assert_eq!(args, [absolute.display().to_string()]);
+        }
     }
 
     #[test]
