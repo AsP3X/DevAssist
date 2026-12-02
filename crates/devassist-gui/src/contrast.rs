@@ -37,6 +37,7 @@ use crate::assets::{self, Icon};
 use crate::baker::{Drawn, Scene, Sheet, SheetPicture, Wallpaper, Want, frosted_pane_picture, pane_picture, sheet_picture};
 use crate::columns::{self, Span};
 use crate::dialogs::{self, Dialogs};
+use crate::panels::{self, Category, Panel, Panels};
 use crate::picture::{self, over, wallpaper_window};
 use crate::repos_screen::{self, Screen as ReposScreen};
 use crate::repos_view::{self, Line};
@@ -607,10 +608,11 @@ fn on_workers<T: Copy + Sync, R: Send>(items: &[T], job: impl Fn(T) -> R + Sync)
 #[test]
 fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories_page() {
     // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
-    // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses).
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 84);
-    assert!(SHOTS[..84].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[84..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses), and
+    // Settings' two over the table.
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 86);
+    assert!(SHOTS[..86].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[86..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -744,6 +746,8 @@ enum Over {
     /// Nothing, on a page other than Repositories: every text the page draws in the panel's place (on the bare backdrop
     /// and on its frosted cards) and the status bar's are measured.
     Page,
+    /// Settings (`panels`), on its scrim, over the demo; over a settings file with a mistake when `true`.
+    Settings(bool),
 }
 
 /// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
@@ -808,7 +812,10 @@ enum FolderShot {
 impl Over {
     /// A dialog is over the screen: one the core's mode asks for, or the test dialog with a folder field.
     fn is_dialog(self) -> bool {
-        matches!(self, Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_))
+        matches!(
+            self,
+            Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) | Over::Settings(_)
+        )
     }
 
     /// The row's menu, or a fork's, is over the screen.
@@ -865,7 +872,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 98] = [
+const SHOTS: [Shot; 100] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1356,6 +1363,11 @@ const SHOTS: [Shot; 98] = [
             view.error = Some("the folder could not be read".to_owned());
         },
     },
+    // Settings over the table, as `--show settings` opens it: its header ("Settings", the note, the close button), the
+    // categories (Appearance open on the selection's fill) and "Open the settings file"; and over a settings file with a
+    // mistake (`--show settings-broken`): the mistake and its two buttons in the detail.
+    Shot { page: Page::Repositories, name: SETTINGS_SHOT, over: Over::Settings(false), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "settings broken", over: Over::Settings(true), set_up: |_| {} },
     // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
@@ -1439,6 +1451,8 @@ const SHOTS: [Shot; 98] = [
 /// The shot of the fetch of the forks of api that ends while its dialog shows it: the run is ended after the first
 /// frame drew it running (a dialog keeps the last count it showed, not one it never drew).
 const FETCH_FINISHED: &str = "forks fetching finished";
+/// The shot of Settings over the demo.
+const SETTINGS_SHOT: &str = "settings";
 
 /// The demo's forks of api open, with a held fetch of them into a folder so deep that the line under the dialog's title
 /// cuts it, paused as `--show forks-fetching` has it.
@@ -2014,8 +2028,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
     let window = Rect::from_min_size(Pos2::ZERO, size);
     let sheet = Sheet { texture: SHEET_TEXTURE, uv: stage.sheet.uv, edge: stage.sheet.edge };
     textures.insert(SHEET_TEXTURE, stage.sheet.bitmap.image());
-    let mut session = Session::demo(demo::repos());
-    (shot.set_up)(session.repos_mut().unwrap());
+    let (mut session, mut panels) = shot_session(shot);
     let ctx = shot_context(mode);
     let (mut screen, mut dialogs) = (ReposScreen::default(), Dialogs::default());
     // The overlay's glass panes, each where it was baked and its picture, in the order of GLASS_TEXTURES.
@@ -2046,6 +2059,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
             reason = planned.as_ref().zip(session.repos()).and_then(|(plan, repos)| dialogs::reason_box(plan, repos, &dialogs));
             field = planned.as_ref().and_then(dialogs::folder_field_box);
             menu = planned.as_ref().and_then(dialogs::menu_panes);
+            let panel = panels::before(&ctx, &session, &mut panels);
             let wanted = if let Over::Folder(_) = shot.over {
                 if frame == 0 {
                     overlay::open(&ctx, Some(widgets::tests::folder_id()));
@@ -2055,7 +2069,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
                 field = Some(widgets::tests::folder_dialog_places(ui.painter(), window, rows).2);
                 vec![overlay::want_dialog(widgets::tests::folder_dialog_places(ui.painter(), window, rows).0)]
             } else {
-                planned.as_ref().map_or_else(Vec::new, dialogs::Plan::wants)
+                planned.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)).collect()
             };
             let overlay_glass = overlay_drawn(&wanted, &mut glass, stage, shot.name);
             let (layout, plan, forks_plan, wants) = screen_plans(ui.painter(), size, &session, shot.page);
@@ -2069,7 +2083,7 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
                     widgets::tests::show_folder_dialog(&ctx, window, &mut folder_text, &folder_suggestions, theme::palette(mode), &overlay_glass);
                 assert!(!shown.closed && shown.did == widgets::FolderDid::default(), "{}: the folder field did something", shot.name);
             } else {
-                dialogs::after(&ctx, planned, session.repos_mut(), &overlay_glass, mode, &mut dialogs);
+                overlays_after(&ctx, (panel, planned), &mut session, (&overlay_glass, mode), (&mut panels, &mut dialogs));
                 // As the window does for `--show add-folder`, once the Add dialog is open.
                 let focus = matches!(shot.over, Over::Rows(_)) && frame == 0 && shot.name.starts_with("add");
                 assert!(!focus || dialogs::focus_add_folder(&ctx, session.repos()), "{}: the Add dialog is not open", shot.name);
@@ -2115,6 +2129,35 @@ fn draw_shot(shot: &Shot, stage: &Stage, textures: &mut HashMap<TextureId, Color
     let last = last.unwrap();
     state_lands(shot, &last, size, mode);
     last
+}
+
+/// After the screen, as the window does it: the window's panel (`panel`, planned before the bake) and the core's dialog
+/// (`planned`) of `session` drawn on `glass` in `mode`, with what `panels` and `dialogs` keep. The dialogs come last:
+/// their end fades out what went from the overlay.
+fn overlays_after(
+    ctx: &Context,
+    (panel, planned): (Option<panels::Plan>, Option<dialogs::Plan>),
+    session: &mut Session,
+    (glass, mode): (&[Drawn], Mode),
+    (panels, dialogs): (&mut Panels, &mut Dialogs),
+) {
+    panels::after(ctx, panel, session, glass, mode, panels);
+    dialogs::after(ctx, planned, session.repos_mut(), glass, mode, dialogs);
+}
+
+/// The demo `shot` is drawn on, set up, and the window's panels: over a settings file with a mistake (nothing loaded)
+/// in a shot of Settings over one; Settings open from the first frame in a shot of it, as `--show settings` opens it.
+fn shot_session(shot: &Shot) -> (Session, Panels) {
+    let mut session = Session::demo(demo::repos());
+    (shot.set_up)(session.repos_mut().unwrap());
+    if shot.over == Over::Settings(true) {
+        session = Session::Broken(demo::BROKEN_SETTINGS.to_owned());
+    }
+    let mut panels = Panels::default();
+    if let Over::Settings(_) = shot.over {
+        panels.ask(Panel::Settings(Category::Appearance));
+    }
+    (session, panels)
 }
 
 /// Checks that a shot of an overlay drew it, on its glass (`glass` panes baked), and a side menu open in the core of
@@ -2862,7 +2905,14 @@ fn measured_text(
     match shot.over {
         Over::Nothing | Over::MainHovered => words == dots || state.iter().any(|said| said == words) || on_control(),
         Over::TopRow | Over::TopHovered(_) | Over::TopPressed(_) => on_control(),
-        Over::Dialog | Over::DialogPressed(_) | Over::Entered | Over::Hovering(_) | Over::Folder(_) | Over::Rows(_) | Over::ForkMenu(_) => on_overlay,
+        Over::Dialog
+        | Over::DialogPressed(_)
+        | Over::Entered
+        | Over::Hovering(_)
+        | Over::Folder(_)
+        | Over::Rows(_)
+        | Over::ForkMenu(_)
+        | Over::Settings(_) => on_overlay,
         Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
         Over::Forks(_) => forks_measured(shot, layout, at),
         Over::Page => layout.panel.contains(at) || layout.status.contains(at),
@@ -3074,6 +3124,14 @@ fn the_played_progress_shots_hold_their_contrast_on_all_six_backdrops() {
 #[ignore = "the progress dialog's shots alone; the whole sweep measures them too"]
 fn the_progress_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("the progress dialog", |shot| shot.name.starts_with("progress"));
+}
+
+/// Not one of the two whole sweeps: Settings' shots alone (over the demo, and over a settings file with a mistake), as
+/// Home's are measured alone. For a task that changes Settings: run by hand with `--ignored`.
+#[test]
+#[ignore = "Settings' shots alone; the whole sweep measures them too"]
+fn the_settings_frame_holds_its_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("Settings", |shot| matches!(shot.over, Over::Settings(_)));
 }
 
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints

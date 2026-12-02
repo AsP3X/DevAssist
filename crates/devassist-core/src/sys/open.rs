@@ -31,6 +31,21 @@ pub fn folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens a file with the program the system keeps for its kind, as
+/// [`folder`] opens a folder.
+pub fn file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let mut cmd = command(path);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    Ok(())
+}
+
 fn command(target: &Path) -> Command {
     #[cfg(feature = "testing")]
     super::note(super::Reach::Program);
@@ -70,5 +85,20 @@ mod tests {
         let missing = std::env::temp_dir().join("devassist-no-such-folder");
         let err = folder(&missing).unwrap_err();
         assert_eq!(err, format!("{} is not a folder", missing.display()));
+    }
+
+    #[test]
+    fn file_refuses_what_is_not_a_file() {
+        let missing = std::env::temp_dir().join("devassist-no-such-file.toml");
+        assert_eq!(
+            file(&missing).unwrap_err(),
+            format!("{} is not a file", missing.display())
+        );
+        // A folder is no file.
+        let folder = std::env::temp_dir();
+        assert_eq!(
+            file(&folder).unwrap_err(),
+            format!("{} is not a file", folder.display())
+        );
     }
 }

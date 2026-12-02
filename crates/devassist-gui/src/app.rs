@@ -18,6 +18,7 @@ use crate::last_screen;
 use crate::launch::{self, Launch};
 use crate::motion;
 use crate::overlay;
+use crate::panels::{self, Panels};
 use crate::queue_screen;
 use crate::repos_screen::{self, Screen};
 use crate::repos_view::Status;
@@ -193,7 +194,7 @@ impl App {
             shot: launch.screenshot.clone().map(screenshot::Job::new),
             start: Instant::now(),
             session,
-            pages: Pages { page: launch.page(), sidebar_shown: !launch.sidebar_hidden, ..Pages::default() },
+            pages: Pages { page: launch.page(), sidebar_shown: !launch.sidebar_hidden, panels: Panels::for_launch(launch), ..Pages::default() },
             dialogs: Dialogs::default(),
             notice,
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
@@ -263,8 +264,10 @@ impl eframe::App for App {
         // The dialog or the menu the core's mode asks for, on any screen: opened now when the core's workers asked for
         // it. The menu stands under the row's button the screen placed in the last frame.
         let dialog = dialogs::before(&ctx, self.session.repos(), self.pages.menu_anchor(), &mut self.dialogs);
+        // The window's own overlay (Settings), opened now by `,`; never beside a dialog of the core's.
+        let panel = panels::before(&ctx, &self.session, &mut self.pages.panels);
         let mut wants = planned.wants();
-        for want in dialog.iter().flat_map(dialogs::Plan::wants) {
+        for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
             wants.add(want);
         }
         let scene = Scene { size: size.into(), pixels_per_point: ctx.pixels_per_point(), mode, backdrop, blur };
@@ -287,7 +290,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             self.pages.draw(ui, &planned, &mut self.session, sheet.as_ref(), mode, notice);
         });
-        // Over everything but the window's own top row: the dialog, also one the screen asked for in this frame.
+        // Over everything but the window's own top row: the window's panel or the dialog, also one the screen asked for
+        // in this frame. The dialogs' end fades out what went from the overlay, so they come last.
+        panels::after(&ctx, panel, &mut self.session, &drawn, mode, &mut self.pages.panels);
         dialogs::after(&ctx, dialog, self.session.repos_mut(), &drawn, mode, &mut self.dialogs);
         if self.folder_focus && dialogs::focus_add_folder(&ctx, self.session.repos()) {
             self.folder_focus = false;
@@ -312,12 +317,21 @@ pub(crate) struct Pages {
     /// The swap of the screens in the screen's place (the table and the forks, the pages the sidebar chooses): the page
     /// that went and the page that comes.
     swap: Swap<On>,
+    /// The window's own overlays (Settings), which the sidebar's foot rows open.
+    pub(crate) panels: Panels,
 }
 
 impl Default for Pages {
     /// As the window starts: on the Repositories page, the sidebar shown.
     fn default() -> Pages {
-        Pages { page: Page::default(), sidebar_shown: true, screen: Screen::default(), forks: forks_screen::Screen::default(), swap: Swap::default() }
+        Pages {
+            page: Page::default(),
+            sidebar_shown: true,
+            screen: Screen::default(),
+            forks: forks_screen::Screen::default(),
+            swap: Swap::default(),
+            panels: Panels::default(),
+        }
     }
 }
 
@@ -419,7 +433,11 @@ impl Pages {
         // The queue's badge counts the whole list: what runs, with or without a job, and what waits.
         let listed = session.repos().map_or(0, Repos::running_len);
         let shown = Shown { mode, listed, status: status.as_ref(), back: planned.title.as_deref() };
-        let back = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
+        let pressed = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
+        let back = pressed.back;
+        if pressed.foot == Some(shell::Foot::Settings) {
+            apply(vec![shell::Command::Open(self.panels.settings())], session, &mut self.page, &mut self.panels);
+        }
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
         // The page that comes in another's place (all the screen draws: its actions in the top row, its toolbar, its
@@ -493,23 +511,26 @@ impl Pages {
                 // Every page but Repositories has its plan: this is never reached.
                 Vec::new()
             };
-            apply(asked, session, &mut self.page);
+            apply(asked, session, &mut self.page, &mut self.panels);
         }
     }
 }
 
-/// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), also
-/// when the settings could not be read and nothing is loaded, or asks `session`'s repositories to stop all their work,
-/// to show their hidden run, or to show it on one of its tasks; to pick a task of the run (by its place, or the one
-/// above or below), to scroll the picked task's output, or to know how many lines of it a page shows. None of them
-/// while a dialog is open: what comes after one that opened a dialog is no longer the screen's.
-fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page) {
+/// Does what `commands` (from a screen that shares [`shell::Command`]) ask, in order: goes to a page (`page`), or opens or
+/// closes one of the window's own overlays (`panels`), also when the settings could not be read and nothing is loaded;
+/// or asks `session`'s repositories to stop all their work, to show their hidden run, or to show it on one of its
+/// tasks; to pick a task of the run (by its place, or the one above or below), to scroll the picked task's output, or to
+/// know how many lines of it a page shows. None of them while a dialog is open: what comes after one that opened a
+/// dialog is no longer the screen's, and no panel opens over a dialog.
+fn apply(commands: Vec<shell::Command>, session: &mut Session, page: &mut Page, panels: &mut Panels) {
     for command in commands {
         if session.repos().is_some_and(|repos| dialogs::which(repos).is_some()) {
             return;
         }
         match (command, session.repos_mut()) {
             (shell::Command::Go(to), _) => *page = to,
+            (shell::Command::Open(panel), _) => panels.ask(panel),
+            (shell::Command::ClosePanel, _) => panels.close(),
             (shell::Command::CancelAll, Some(repos)) => repos.cancel_work(),
             (shell::Command::ShowRun, Some(repos)) => repos.show_job(),
             (shell::Command::ShowTask(index), Some(repos)) => {
@@ -858,8 +879,9 @@ pub(crate) mod tests {
                 let painter = ctx.layer_painter(LayerId::background());
                 let planned = pages.plan(&painter, size, session);
                 let dialog = dialogs::before(&ctx, session.repos(), pages.menu_anchor(), dialogs);
+                let panel = panels::before(&ctx, session, &mut pages.panels);
                 let mut wants = planned.wants();
-                for want in dialog.iter().flat_map(dialogs::Plan::wants) {
+                for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
                     wants.add(want);
                 }
                 let scene = Scene { size: size.into(), pixels_per_point: 1.0, mode: Mode::Light, backdrop: "lake".to_owned(), blur: true };
@@ -875,6 +897,7 @@ pub(crate) mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
                     .show(ui, |ui| pages.draw(ui, &planned, session, sheet.as_ref(), Mode::Light, None));
+                panels::after(&ctx, panel, session, &drawn, Mode::Light, &mut pages.panels);
                 dialogs::after(&ctx, dialog, session.repos_mut(), &drawn, Mode::Light, dialogs);
                 wanted = wants.as_slice().to_vec();
             });
@@ -1488,6 +1511,21 @@ pub(crate) mod tests {
         assert!(window.layout().actions.contains_rect(*clip), "the main button is cut to {clip:?}");
     }
 
+    /// The window's own overlays, as `--show` opens them (Settings over the demo, and over a broken settings file), at
+    /// rest: each asks for no frame.
+    fn panel_shows_at_rest() {
+        for name in demo::PANEL_SHOWS {
+            let launch = Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
+            let mut window = Running::new(true, true, Session::start(Err("ignored in a demo".into()), &launch));
+            window.pages.panels = Panels::for_launch(&launch);
+            for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+                window.frame(after, Vec::new());
+            }
+            assert!(window.pages.panels.open().is_some() && overlay::is_open(&window.ctx), "{name} is not open");
+            assert!(!window.repaint, "{name} at rest asks for frames");
+        }
+    }
+
     #[test]
     fn every_screen_and_overlay_at_rest_asks_for_no_frame() {
         let shows = std::iter::once(None).chain(demo::SHOWS.iter().map(|(name, _)| Some(*name)));
@@ -1502,6 +1540,7 @@ pub(crate) mod tests {
             }
             assert!(!window.repaint, "{} at rest asks for frames", show.unwrap_or("the table"));
         }
+        panel_shows_at_rest();
         // (The shows that stand on any page are drawn on each: `the_shows_that_stand_on_any_page_ask_for_no_frame_…`.)
         // Every page the sidebar chooses, one after another, each once its swap is over.
         let (mut window, _) = at_rest(true, true);
@@ -1661,25 +1700,46 @@ pub(crate) mod tests {
         repos.hide_job();
         let mut session = Session::demo(repos);
         let mut page = Page::Home;
-        apply(vec![shell::Command::Go(Page::Queue)], &mut session, &mut page);
+        apply(vec![shell::Command::Go(Page::Queue)], &mut session, &mut page, &mut Panels::default());
         assert_eq!(page, Page::Queue);
-        apply(vec![shell::Command::ShowRun, shell::Command::Go(Page::LastUpdate)], &mut session, &mut page);
+        let mut panels = Panels::default();
+        apply(
+            vec![
+                shell::Command::ShowRun,
+                shell::Command::Go(Page::LastUpdate),
+                shell::Command::Open(panels::Panel::Settings(panels::Category::Updating)),
+            ],
+            &mut session,
+            &mut page,
+            &mut panels,
+        );
         assert_eq!(dialogs::which(session.repos().unwrap()), Some(dialogs::Which::Progress));
         assert_eq!(page, Page::Queue, "what came after the dialog opened was done");
+        assert_eq!(panels.open(), None, "Settings opened over a dialog");
         // Cancel all: the core asks its run to stop and drops what waits, as Cancel in the progress dialog does.
         // (A demo that plays: its run is the player's to stop, so no git is asked to stop.)
         let mut repos = demo::repos();
         demo::show(&mut repos, "progress").unwrap();
         repos.hide_job();
         let mut asked = Session::playing_demo(repos);
-        apply(vec![shell::Command::CancelAll], &mut asked, &mut page);
+        apply(vec![shell::Command::CancelAll], &mut asked, &mut page, &mut Panels::default());
         assert!(asked.repos().unwrap().job.as_ref().unwrap().cancelling, "the run was not asked to stop");
         // Settings that could not be read: nothing is loaded, yet a page is still gone to; the rest asks nothing.
         let mut broken = Session::Broken("line 1: theme is light, dark or system".to_owned());
         let mut page = Page::Home;
-        apply(vec![shell::Command::CancelAll, shell::Command::ShowRun, shell::Command::Go(Page::Queue)], &mut broken, &mut page);
+        apply(
+            vec![shell::Command::CancelAll, shell::Command::ShowRun, shell::Command::Go(Page::Queue)],
+            &mut broken,
+            &mut page,
+            &mut Panels::default(),
+        );
         assert_eq!(page, Page::Queue, "a broken session went to no page");
-        apply(vec![shell::Command::Go(Page::Repositories)], &mut broken, &mut page);
+        // Settings opens and closes also then.
+        let mut panels = Panels::default();
+        apply(vec![shell::Command::Go(Page::Repositories), shell::Command::Open(panels.settings())], &mut broken, &mut page, &mut panels);
+        assert_eq!(panels.open(), Some(panels::Panel::Settings(panels::Category::Appearance)));
+        apply(vec![shell::Command::ClosePanel], &mut broken, &mut page, &mut panels);
+        assert_eq!(panels.open(), None);
         assert_eq!(page, Page::Repositories);
     }
 

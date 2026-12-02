@@ -141,6 +141,8 @@ icons! {
     GitFork => 0xe28d, "git-fork",
     CopyPlus => 0xe3fd, "copy-plus",
     RefreshCw => 0xe145, "refresh-cw",
+    Palette => 0xe1dd, "palette",
+    FileCog => 0xe316, "file-cog",
 }
 
 /// The JPEG bytes of the backdrop picture for `key`, one of `devassist_core::config::BACKDROPS`.
@@ -248,8 +250,9 @@ mod tests {
         // The README lists 16 icons beyond the 13 the sidebar and bar already had, the group dialog's, and the
         // row menu's five, the folder field's, the top row's two, the Move dialog's arrow and drive, and the Push dialog's
         // link, the Migrate line's truck and its side menu's two, the forks screen's back button and gone state, and
-        // the fetch dialog's pause, and the row menu's three fork lines.
-        assert_eq!(Icon::ALL.len(), 50);
+        // the fetch dialog's pause, and the row menu's three fork lines; and the Settings dialog's two.
+        assert_eq!(Icon::ALL.len(), 52);
+        assert_eq!((Icon::Palette.name(), Icon::FileCog.name()), ("palette", "file-cog"));
         assert_eq!((Icon::GitFork.name(), Icon::CopyPlus.name(), Icon::RefreshCw.name()), ("git-fork", "copy-plus", "refresh-cw"));
         assert_eq!(Icon::Pause.name(), "pause");
         assert_eq!((Icon::Truck.name(), Icon::FolderOutput.name(), Icon::CloudUpload.name()), ("truck", "folder-output", "cloud-upload"));

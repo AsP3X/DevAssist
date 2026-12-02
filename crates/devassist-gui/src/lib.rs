@@ -18,6 +18,7 @@ pub mod logger;
 pub mod menu;
 pub mod motion;
 pub mod overlay;
+pub mod panels;
 pub mod queue_screen;
 pub mod repos_screen;
 pub mod repos_view;

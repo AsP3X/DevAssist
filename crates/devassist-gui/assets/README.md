@@ -118,6 +118,12 @@ The row menu's three fork lines' icons, `git-fork` (`e28d`, "Show the forks", al
 script of the standard library; nothing was downloaded. The same reading gives `folder` as `e0d7` and `arrow-left` as
 `e048`, as `src/assets.rs` has them.
 
+The Settings dialog's two icons, `palette` (`e1dd`, the Appearance category) and `file-cog` (`e316`, "Open the settings
+file"), were read on 2026-12-02 the same way from the bundled `lucide.ttf` (its `post` glyph names and its format 4
+`cmap`), with a short script of the standard library; nothing was downloaded. The font names the second glyph
+`file-cog-2`, Lucide's older name for `file-cog`. The same reading gives `settings` as `e154`, `x` as `e1b2` and
+`git-fork` as `e28d`, as `src/assets.rs` has them.
+
 ## Backdrops (`backdrops/`)
 
 JPEG, quality 88, 1440 by 900, converted from the PNGs in `docs/design/glass/backdrops/` (the conversion script is not kept):

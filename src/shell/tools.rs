@@ -14,11 +14,8 @@ use crate::atoms::ui::hits::{Hits, contains};
 use crate::atoms::ui::input::{self, Alt};
 use crate::atoms::ui::text::fit;
 
-/// A place the palette can go to.
-pub struct Place<'a> {
-    pub name: &'a str,
-    pub about: &'a str,
-}
+/// A place the palette can go to: the core's, shared with the window.
+pub use devassist_core::places::Place;
 
 /// What a key did to the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,14 +50,10 @@ impl ToolMenu {
     }
 
     /// The places the typed text lets through, by index: those whose
-    /// name holds it first, then those that only mention it.
+    /// name holds it first, then those that only mention it (the core's
+    /// rule, `places::matches`).
     fn matches(&self, places: &[Place]) -> Vec<usize> {
-        let wanted = self.filter.trim().to_lowercase();
-        let has = |text: &str| text.to_lowercase().contains(&wanted);
-        let by_name = (0..places.len()).filter(|index| has(places[*index].name));
-        let by_about = (0..places.len())
-            .filter(|index| !has(places[*index].name) && has(places[*index].about));
-        by_name.chain(by_about).collect()
+        devassist_core::places::matches(&self.filter, places)
     }
 
     pub fn on_key(&mut self, key: KeyEvent, places: &[Place]) -> Outcome {

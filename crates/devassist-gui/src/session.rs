@@ -1,9 +1,10 @@
 //! What the window has loaded: the repositories, live, kept current by taking in what the core's workers send.
 
 use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use devassist_core::config::Settings;
+use devassist_core::config::{self, Settings};
 use devassist_core::repos::state::Repos;
 
 use crate::demo;
@@ -70,7 +71,58 @@ impl DerefMut for Held {
     }
 }
 
+/// Where the window reads its settings file again when it had a mistake ("Read it again" in Settings), and which file
+/// "Open the settings file" opens then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Reload {
+    /// Nowhere: a demo reads and opens no file. The default, so nothing reads a file it was not told to.
+    #[default]
+    Held,
+    /// The file `--config` named, else the usual one.
+    File(Option<PathBuf>),
+}
+
+impl Reload {
+    /// Where a window started with `launch` reads its settings again: nowhere in a demo, else the file it read at the
+    /// start.
+    #[must_use]
+    pub fn of(launch: &Launch) -> Reload {
+        if launch.demo { Reload::Held } else { Reload::File(launch.config.clone()) }
+    }
+
+    /// The settings file it reads, when it reads one: the one named, else where the usual one is.
+    #[must_use]
+    pub fn path(&self) -> Option<PathBuf> {
+        match self {
+            Reload::Held => None,
+            Reload::File(Some(path)) => Some(path.clone()),
+            Reload::File(None) => config::default_path().ok(),
+        }
+    }
+}
+
 impl Session {
+    /// Reads the settings file again where `reload` says, when nothing is loaded because it had a mistake: a file
+    /// without one makes the session live (as a start would, without the first run's questions), and a file that still
+    /// has one keeps it broken with the new mistake. Does nothing for a session that is loaded, nor for [`Reload::Held`].
+    pub fn read_again(&mut self, reload: &Reload) {
+        if !matches!(self, Session::Broken(_)) {
+            return;
+        }
+        let read = match reload {
+            Reload::Held => return,
+            Reload::File(Some(path)) => config::load(path),
+            Reload::File(None) => config::load_default(),
+        };
+        *self = match read {
+            Ok(mut settings) => {
+                settings.first_run = false;
+                Session::Live(Box::new(Repos::new(settings)))
+            }
+            Err(message) => Session::Broken(message),
+        };
+    }
+
     /// Loads the repositories of `settings`, or the drawing's twelve when `launch` asks for the demo (whatever
     /// `settings` is), with the overlay `--show` names open. A demo started to be looked at, without `--show` and
     /// without `--screenshot`, plays an update or a fetch of forks asked of it ([`Session::playing_demo`]); a picture
@@ -83,7 +135,11 @@ impl Session {
     pub fn start(settings: Result<Settings, String>, launch: &Launch) -> Session {
         if launch.demo {
             let mut repos = demo::repos();
-            if let Some(name) = &launch.show
+            if launch.show.as_deref() == Some(demo::SETTINGS_BROKEN) {
+                // Settings over a settings file with a mistake: nothing is loaded, and nothing is read.
+                return Session::Broken(demo::BROKEN_SETTINGS.to_owned());
+            }
+            if let Some(name) = launch.show.as_deref().filter(|name| !demo::PANEL_SHOWS.contains(name))
                 && let Err(message) = demo::show(&mut repos, name)
             {
                 // `launch::parse` lets only known names through.

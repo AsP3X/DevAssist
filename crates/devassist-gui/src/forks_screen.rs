@@ -1198,7 +1198,7 @@ pub(crate) mod tests {
             let status = status(repos);
             let shown = Shown { mode: Mode::Light, listed: 0, status: status.as_ref(), back: planned.as_ref().map(Plan::title) };
             let (mut sidebar, mut page) = (true, Page::Repositories);
-            back = shell::draw(ui, &layout, &mut sidebar, &mut page, shown);
+            back = shell::draw(ui, &layout, &mut sidebar, &mut page, shown).back;
             if let Some(plan) = &planned {
                 asked = show(ui, &layout, plan, Some(&sheet()), Mode::Light, screen, true);
             }

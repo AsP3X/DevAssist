@@ -84,7 +84,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
         if !launch.demo {
             return Err("--show is for the demo: add --demo".to_owned());
         }
-        if !demo::SHOWS.iter().any(|(known, _)| known == name) {
+        if !demo::is_show(name) {
             return Err(demo::show_error(name));
         }
     }
@@ -105,12 +105,16 @@ fn page_named(name: &str) -> Result<Page, String> {
 impl Launch {
     /// The page the window opens on: the one `--page` names, else Repositories. A demo's overlay (`--show`) other than
     /// the progress dialog belongs to the table, so it opens on Repositories whatever `--page` says; the progress
-    /// dialog opens over any page, and the drawing's runs that open no overlay (`running`, `progress-hidden`) show on
-    /// any page.
+    /// dialog and the window's own overlays (Settings) open over any page, and the drawing's runs that open no overlay
+    /// (`running`, `progress-hidden`) show on any page.
     #[must_use]
     pub fn page(&self) -> Page {
         match self.show.as_deref() {
-            Some(name) if self.demo && ![demo::PROGRESS, demo::PROGRESS_HIDDEN, demo::RUNNING].contains(&name) => Page::Repositories,
+            Some(name)
+                if self.demo && ![demo::PROGRESS, demo::PROGRESS_HIDDEN, demo::RUNNING].contains(&name) && !demo::PANEL_SHOWS.contains(&name) =>
+            {
+                Page::Repositories
+            }
             _ => self.page.unwrap_or_default(),
         }
     }
@@ -185,8 +189,12 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "forks-fetching"]).unwrap().show.as_deref(), Some("forks-fetching"));
         assert_eq!(
             args(&["--demo", "--show", "drawer"]).unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not drawer"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, not drawer"
         );
+        // The window's own overlays.
+        assert_eq!(args(&["--demo", "--show", "settings"]).unwrap().show.as_deref(), Some("settings"));
+        assert_eq!(args(&["--demo", "--show", "settings-broken"]).unwrap().show.as_deref(), Some("settings-broken"));
+        assert_eq!(args(&["--show", "settings"]).unwrap_err(), "--show is for the demo: add --demo");
         assert_eq!(args(&["--demo", "--show"]).unwrap_err(), "--show needs the name of a dialog, menu or screen");
         assert_eq!(args(&["--demo"]).unwrap().show, None);
     }
@@ -209,6 +217,10 @@ mod tests {
         assert_eq!(args(&["--demo", "--page", "home", "--show", "running"]).unwrap().page(), Page::Home);
         assert_eq!(args(&["--demo", "--page", "queue", "--show", "running"]).unwrap().page(), Page::Queue);
         assert_eq!(args(&["--demo", "--page", "last-update", "--show", "progress-hidden"]).unwrap().page(), Page::LastUpdate);
+        // Settings opens over the page given, as the progress dialog does.
+        assert_eq!(args(&["--demo", "--page", "queue", "--show", "settings"]).unwrap().page(), Page::Queue);
+        assert_eq!(args(&["--demo", "--page", "home", "--show", "settings-broken"]).unwrap().page(), Page::Home);
+        assert_eq!(args(&["--demo", "--show", "settings"]).unwrap().page(), Page::Repositories);
         for show in ["menu", "remove", "forks", "forks-fetching"] {
             assert_eq!(args(&["--demo", "--page", "queue", "--show", show]).unwrap().page(), Page::Repositories, "{show}");
         }

@@ -1,0 +1,343 @@
+//! The overlays that belong to the window and not to a mode of the core's `Repos`: Settings ([`settings`]), Go to a
+//! tool and Help. They open also when the settings file has a mistake and nothing is loaded.
+//!
+//! [`Panels`] says which one is open. It is changed by the window's own presses and keys (the sidebar's foot rows,
+//! `,` on every page: [`crate::shell::Command::Open`]) and by the panel itself (Esc, a click on the scrim, its close
+//! button). [`sync`] is the one bridge from it to the overlay, as `dialogs::sync` is for the core's mode: in the frame
+//! a panel is first asked for, it opens the overlay (`overlay::open`); once none is asked for, the panel is no longer
+//! shown and the overlay closes.
+//!
+//! Each frame runs [`before`] (before the bake: the panel's place, so its glass is baked there) and [`after`] (after
+//! the screen: the panel itself and what a person did in it), beside the dialogs' own (`dialogs::before`, `after`). A
+//! panel opened after the bake (a click on the sidebar's row) has only its shield in that frame, as a dialog does, and
+//! is drawn whole in the next, asked for at once. The panel is one part of the overlay ([`part_id`]): with motion on it
+//! springs open as a dialog does, and its last picture fades out under what comes next.
+//!
+//! A panel never opens over a dialog of the core's (but for a hidden run, which is no dialog): the keys and presses that
+//! would open one are not heard under a dialog, and should the core's workers open a dialog while a panel is open, the
+//! panel closes and the dialog has the overlay. Under an open panel the screen hears no key, so no dialog opens under
+//! it.
+//!
+//! In this step only Settings is drawn, with its categories and an empty detail (the later steps fill them). Go to a
+//! tool and Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
+//! (Tasks 7 and 8 of the plan build them).
+
+mod settings;
+
+use egui::{Context, Event, Id, LayerId, Modifiers};
+
+pub use self::settings::{Places, places};
+use crate::assets::Icon;
+use crate::baker::{Drawn, Want};
+use crate::dialogs;
+use crate::overlay;
+use crate::session::{Reload, Session};
+use crate::theme::{self, Mode};
+
+/// A category of Settings, in the order its column lists them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// The theme, the backdrop and its blur.
+    #[default]
+    Appearance,
+    /// The accounts, the pinned repositories, how clones are fetched and the pull requests kept.
+    GitHub,
+    /// How often the watched repositories are pulled.
+    Updating,
+    /// The version, the look for a newer one, the window's title and the settings file.
+    DevAssist,
+}
+
+impl Category {
+    /// Every category, in the column's order.
+    pub const ALL: [Category; 4] = [Category::Appearance, Category::GitHub, Category::Updating, Category::DevAssist];
+
+    /// Its name in the column.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::Appearance => "Appearance",
+            Category::GitHub => "GitHub",
+            Category::Updating => "Updating",
+            Category::DevAssist => "DevAssist",
+        }
+    }
+
+    /// Its icon in the column, as the drawing has it.
+    #[must_use]
+    pub fn icon(self) -> Icon {
+        match self {
+            Category::Appearance => Icon::Palette,
+            Category::GitHub => Icon::GitFork,
+            Category::Updating => Icon::ArrowDownToLine,
+            Category::DevAssist => Icon::Wrench,
+        }
+    }
+
+    /// Its place in the column, from 0.
+    #[must_use]
+    pub fn index(self) -> usize {
+        Category::ALL.iter().position(|category| *category == self).unwrap_or_default()
+    }
+
+    /// The category `by` places below it (above, when negative): kept at the first and the last, or round from one end
+    /// to the other when `round`.
+    #[must_use]
+    pub fn step(self, by: isize, round: bool) -> Category {
+        let count = Category::ALL.len().cast_signed();
+        let at = self.index().cast_signed() + by;
+        let at = if round { at.rem_euclid(count) } else { at.clamp(0, count - 1) };
+        Category::ALL[at.cast_unsigned()]
+    }
+}
+
+/// An overlay of the window's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Panel {
+    /// Settings, on this category.
+    Settings(Category),
+    /// Go to a tool: a list of pages and settings that narrows as you type (Task 7 builds it).
+    Palette,
+    /// The window's keys (Task 8 builds it).
+    Help,
+}
+
+/// Which of the window's overlays is open, and what each keeps between frames.
+#[derive(Clone, Debug, Default)]
+pub struct Panels {
+    /// The panel the window shows, if any.
+    open: Option<Panel>,
+    /// The panel [`sync`] last saw asked for: the overlay is opened once a new one is asked for.
+    synced: Option<Panel>,
+    /// The category Settings showed last: Settings opens on it again.
+    category: Category,
+    /// Where "Read it again" reads the settings file, and which file "Open the settings file" opens.
+    reload: Reload,
+    /// What the last press of "Open the settings file" could not do, said under the detail until Settings closes.
+    said: Option<String>,
+}
+
+impl Panels {
+    /// No panel open; `reload` says where Settings reads the settings file again and which file it opens.
+    #[must_use]
+    pub fn new(reload: Reload) -> Panels {
+        Panels { reload, ..Panels::default() }
+    }
+
+    /// The panels a window started with `launch` begins with: Settings open in a demo shown with `--show settings` or
+    /// `--show settings-broken`; reading and opening the file `--config` names (else the usual one), nothing in a demo.
+    #[must_use]
+    pub fn for_launch(launch: &crate::launch::Launch) -> Panels {
+        let mut panels = Panels::new(Reload::of(launch));
+        if launch.demo && launch.show.as_deref().is_some_and(|name| crate::demo::PANEL_SHOWS.contains(&name)) {
+            panels.ask(Panel::Settings(Category::Appearance));
+        }
+        panels
+    }
+
+    /// The panel the window shows, if any.
+    #[must_use]
+    pub fn open(&self) -> Option<Panel> {
+        self.open
+    }
+
+    /// Settings, on the category it showed last (Appearance the first time).
+    #[must_use]
+    pub fn settings(&self) -> Panel {
+        Panel::Settings(self.category)
+    }
+
+    /// Asks for `panel`. Go to a tool and Help are not built yet (Tasks 7 and 8): asking for them does nothing.
+    pub fn ask(&mut self, panel: Panel) {
+        match panel {
+            Panel::Settings(category) => {
+                self.category = category;
+                self.open = Some(panel);
+            }
+            Panel::Palette | Panel::Help => {}
+        }
+    }
+
+    /// Closes the open panel, if any.
+    pub fn close(&mut self) {
+        self.open = None;
+        self.said = None;
+    }
+
+    /// Where "Read it again" reads the settings file.
+    #[must_use]
+    pub fn reload(&self) -> &Reload {
+        &self.reload
+    }
+}
+
+/// The kind of `panel`, whatever its category: Settings on another category is still the same overlay.
+fn kind(panel: Option<Panel>) -> Option<Panel> {
+    panel.map(|panel| match panel {
+        Panel::Settings(_) => Panel::Settings(Category::Appearance),
+        other => other,
+    })
+}
+
+/// The bridge from `panels` to the overlay: in the frame a panel is first asked for, opens the overlay with no control
+/// given the focus (Up and Down change the category, Tab chooses a control). Once none is asked for there is nothing
+/// to open: the panel is no longer shown, and the overlay closes. Called before the bake and after the screen.
+pub fn sync(ctx: &Context, panels: &mut Panels) {
+    if kind(panels.open) == kind(panels.synced) {
+        panels.synced = panels.open;
+        return;
+    }
+    panels.synced = panels.open;
+    if panels.open.is_some() {
+        overlay::open(ctx, None);
+    } else {
+        panels.said = None;
+    }
+}
+
+/// Whether this frame's input asks for Settings: a fresh `,` (not a held key's repeat, without Ctrl, Alt or Cmd), while
+/// no text field has the keyboard. The `,` is taken from the input, so nothing else hears it.
+fn settings_key(ctx: &Context) -> bool {
+    if ctx.text_edit_focused() {
+        return false;
+    }
+    ctx.input_mut(|input| {
+        let mut asked = false;
+        let (mut held, mut repeated) = (Modifiers::NONE, false);
+        for event in &mut input.events {
+            match event {
+                Event::Key { modifiers, repeat, .. } => (held, repeated) = (*modifiers, *repeat),
+                Event::Text(text) if !(repeated || held.ctrl || held.alt || held.command || held.mac_cmd) && text.contains(',') => {
+                    asked = true;
+                    text.retain(|typed| typed != ',');
+                }
+                _ => {}
+            }
+        }
+        input.events.retain(|event| !matches!(event, Event::Text(text) if text.is_empty()));
+        asked
+    })
+}
+
+/// Where the open panel's parts are, decided before the bake: its pane is baked there.
+#[derive(Clone, Debug)]
+pub struct Plan(settings::Plan);
+
+impl Plan {
+    /// The panel's glass pane, to add to the panes baked this frame.
+    #[must_use]
+    pub fn wants(&self) -> Vec<Want> {
+        vec![overlay::want_dialog(self.0.places.pane)]
+    }
+
+    /// Where Settings' parts are.
+    #[must_use]
+    pub fn places(&self) -> &Places {
+        &self.0.places
+    }
+}
+
+/// Before the bake, after `dialogs::before` (which keeps what is left of the press that closed an overlay from the
+/// window): closes the panel when a dialog of the core's has the overlay; else opens Settings on a `,` while no overlay
+/// is open; brings the overlay in line with `panels` ([`sync`]); and gives the open panel's place, whose glass is then
+/// baked with the other panes ([`Plan::wants`]).
+pub fn before(ctx: &Context, session: &Session, panels: &mut Panels) -> Option<Plan> {
+    if session.repos().and_then(dialogs::which).is_some() {
+        panels.close();
+    } else if !overlay::is_open(ctx) && settings_key(ctx) {
+        panels.ask(panels.settings());
+    }
+    sync(ctx, panels);
+    plan(&ctx.layer_painter(LayerId::background()), ctx.content_rect(), session, panels)
+}
+
+/// Where the open panel stands in `window` for `session`, its words laid out with `painter`'s faces. `None` when no
+/// panel is open.
+#[must_use]
+pub fn plan(painter: &egui::Painter, window: egui::Rect, session: &Session, panels: &Panels) -> Option<Plan> {
+    match panels.open? {
+        Panel::Settings(category) => Some(Plan(settings::plan(painter, window, session, category))),
+        Panel::Palette | Panel::Help => None,
+    }
+}
+
+/// After the screen, before `dialogs::after` (whose end fades out what went from the overlay): brings the overlay in
+/// line with what the screen asked ([`sync`]), then draws the open panel over everything, with `drawn` (the baker's
+/// pictures of this frame) for its glass, and does what a person did in it. `planned` is what [`before`] gave. A panel
+/// the screen opened in this frame has no glass baked yet: this frame has its shield only, painting nothing, and the
+/// next frame, asked for now, draws it whole.
+pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn: &[Drawn], mode: Mode, panels: &mut Panels) {
+    sync(ctx, panels);
+    let Some(open) = panels.open else { return };
+    let window = ctx.content_rect();
+    let plan = planned.filter(|plan| Panel::Settings(plan.0.category) == open);
+    let Some(plan) = plan else {
+        // Opened after the bake (or on another category than planned): the shield alone keeps it open, with its focus,
+        // and paints nothing.
+        overlay::show(ctx, |ui| overlay::shield(ui, window, shield_id()));
+        ctx.request_repaint();
+        return;
+    };
+    let palette = theme::palette(mode);
+    let pane = plan.0.places.pane;
+    let mut asked = Vec::new();
+    overlay::show(ctx, |ui| {
+        let scrim = overlay::shield(ui, window, shield_id());
+        let anchor = overlay::dialog_origin(pane, overlay::opened_from(ui.ctx()));
+        let part = overlay::Part { id: part_id(), morph: overlay::Morph::Dialog, anchor, scrim: Some(palette.scrim), side: false };
+        overlay::part(ui, part, |ui| {
+            overlay::glass(ui, drawn);
+            overlay::pane(ui, pane, Id::unique("panel-pane"));
+            ui.set_clip_rect(pane);
+            asked = settings::show(ui, &plan.0, palette, panels.said.as_deref(), scrim);
+        });
+    });
+    for did in asked {
+        do_asked(did, session, panels);
+    }
+    if panels.open != Some(open) {
+        // It went, or shows another category: the next frame comes at once.
+        ctx.request_repaint();
+    }
+}
+
+/// Does what a press or a key in Settings asked: closes it, shows another category, opens the settings file with the
+/// system's own program (nothing while the core holds its work, as in a demo), or reads the file again.
+fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
+    match did {
+        settings::Asked::Close => panels.close(),
+        settings::Asked::Show(category) => panels.ask(Panel::Settings(category)),
+        settings::Asked::OpenFile => {
+            if let Some(path) = settings_file(session, &panels.reload) {
+                panels.said = devassist_core::sys::open::file(&path).err();
+            }
+        }
+        settings::Asked::ReadAgain => session.read_again(&panels.reload),
+    }
+}
+
+/// The settings file "Open the settings file" opens for `session`: the one its core reads, else (nothing loaded) the
+/// one `reload` reads. `None` while the core holds its work (a demo, a picture run) or when there is no file to read.
+#[must_use]
+pub fn settings_file(session: &Session, reload: &Reload) -> Option<std::path::PathBuf> {
+    match session.repos() {
+        Some(repos) if repos.work_held() => None,
+        Some(repos) => Some(repos.config_path.clone()),
+        None => reload.path(),
+    }
+}
+
+/// The name of the window's panel as a part of the overlay (`overlay::Part`): one for every panel, so Settings on
+/// another category is still the same part.
+#[must_use]
+pub fn part_id() -> Id {
+    Id::unique("overlay-part-panel")
+}
+
+/// The id of the shield under every panel.
+fn shield_id() -> Id {
+    Id::unique("panel-shield")
+}
+
+#[cfg(test)]
+mod tests;

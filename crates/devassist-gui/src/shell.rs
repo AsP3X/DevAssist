@@ -15,6 +15,7 @@ use crate::baker::{Sheet, Want};
 use crate::frost;
 use crate::motion::{self, Ease};
 use crate::overlay;
+use crate::panels::Panel;
 use crate::repos_view::Status;
 use crate::theme::{
     self, ARRIVE_SLIDE, BADGE_HEIGHT, BADGE_INSET, BADGE_PAD, BAR_GAP, BAR_HEIGHT, CAPTION_BUTTON, GROUP_GAP, HOVER_OPACITY, ICON, ICON_GAP, INSET,
@@ -117,6 +118,11 @@ pub(crate) enum Command {
     /// The shown task's output shows this many lines, so scrolling it back stops at its first (the core's
     /// `set_job_view`).
     OutputView(usize),
+    /// Open one of the window's own overlays ([`crate::panels`]).
+    Open(Panel),
+    /// Close the window's open overlay.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Settings closes itself; Go to a tool (Task 7 of the plan) closes through this"))]
+    ClosePanel,
 }
 
 /// What `l` and a click on the status bar ask on a screen that has no handling of its own for them: the run's progress
@@ -321,11 +327,21 @@ pub struct Shown<'a> {
 /// What the round button back to the page says on hover.
 const BACK: &str = "Back to the repositories";
 
+/// What a person pressed in the shell in a frame ([`draw`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pressed {
+    /// The round button back to the page, in the sidebar button's place.
+    pub back: bool,
+    /// A row at the sidebar's foot.
+    pub foot: Option<Foot>,
+}
+
 /// Draws the frame's text, icons and buttons over the pictures of [`wants`] for `layout`. A press on the sidebar
 /// button flips `sidebar_shown`, a press on a page's row in the sidebar chooses `page`; the new layout is drawn from
 /// the next frame on. The panel is the screen's to draw. With [`Shown::back`] the sidebar button's place holds the
-/// button back instead (the sidebar keeps its state); gives back whether it was pressed.
-pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut Page, shown: Shown<'_>) -> bool {
+/// button back instead (the sidebar keeps its state). Gives back whether that button was pressed, and the row at the
+/// sidebar's foot that was ([`Foot`]), for the window to do.
+pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut Page, shown: Shown<'_>) -> Pressed {
     let palette = theme::palette(shown.mode);
     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
     let (drag, captions) = top_row(ui, layout, maximized);
@@ -346,11 +362,15 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
         Some((since, false)) if layout.sidebar.is_positive() => widgets::arrive(&ctx, sidebar_arrival().with(since), vec2(-ARRIVE_SLIDE, 0.0)),
         _ => widgets::Arrival::WHOLE,
     };
+    let mut foot = None;
     if layout.sidebar.is_positive()
         && let Some(chosen) = widgets::arriving(&ctx, ui.layer_id(), arrival, &[], || draw_sidebar(ui, layout.sidebar, *page, shown.listed, palette))
         && !stale
     {
-        *page = chosen;
+        match chosen {
+            Chosen::Page(chosen) => *page = chosen,
+            Chosen::Foot(row) => foot = Some(row),
+        }
         ui.ctx().request_repaint();
     }
 
@@ -412,7 +432,7 @@ pub fn draw(ui: &mut Ui, layout: &Layout, sidebar_shown: &mut bool, page: &mut P
     }
 
     draw_status(ui, layout.status, shown.status, palette);
-    back
+    Pressed { back, foot }
 }
 
 /// The place of the sidebar's rows, as it notes whether they are shown ([`widgets::came`]) and names their arrival.
@@ -637,8 +657,55 @@ const TOP_ROWS: [Row; 9] = [
     Row::Nav(Page::LastUpdate),
 ];
 
-/// The rows at the sidebar's foot, from the top. They do nothing yet, so they take no press.
-const FOOT_ROWS: [(Icon, &str); 3] = [(Icon::Search, "Go to a tool"), (Icon::Settings, "Settings"), (Icon::CircleHelp, "Help")];
+/// A row at the sidebar's foot: each opens one of the window's own overlays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    /// "Go to a tool".
+    Palette,
+    /// "Settings".
+    Settings,
+    /// "Help".
+    Help,
+}
+
+impl Foot {
+    /// Whether the row takes a press: Settings only, so far. "Go to a tool" and "Help" take one once their overlays
+    /// are built (Tasks 7 and 8 of the plan).
+    #[must_use]
+    pub fn takes_press(self) -> bool {
+        self == Foot::Settings
+    }
+}
+
+/// The rows at the sidebar's foot, from the top.
+const FOOT_ROWS: [(Foot, Icon, &str); 3] =
+    [(Foot::Palette, Icon::Search, "Go to a tool"), (Foot::Settings, Icon::Settings, "Settings"), (Foot::Help, Icon::CircleHelp, "Help")];
+
+/// The rows at the foot of the sidebar pane at `sidebar`, from the top, each with the rectangle it fills.
+#[must_use]
+pub fn foot_rows(sidebar: Rect) -> Vec<(Foot, Rect)> {
+    let mut bottom = sidebar.bottom() - SIDEBAR_PADDING;
+    let mut rows: Vec<(Foot, Rect)> = FOOT_ROWS
+        .iter()
+        .rev()
+        .map(|(foot, _, _)| {
+            let row = row_at(sidebar, bottom - NAV_ROW, NAV_ROW);
+            bottom -= NAV_ROW + ROW_GAP;
+            (*foot, row)
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+/// What a press in the sidebar chose: a page, or a row at its foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chosen {
+    /// A page's row.
+    Page(Page),
+    /// A row at the foot.
+    Foot(Foot),
+}
 
 /// A row of the sidebar's top part (not its gaps) with the rectangle it fills, in the pane at `sidebar`.
 fn placed_rows(sidebar: Rect) -> Vec<(&'static Row, Rect)> {
@@ -671,8 +738,8 @@ fn row_at(sidebar: Rect, top: f32, height: f32) -> Rect {
 }
 
 /// Draws the sidebar's rows into the pane at `sidebar`, `page` chosen and `listed` rows in the queue's list; gives
-/// back the page whose row was pressed.
-fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, listed: usize, palette: Palette) -> Option<Page> {
+/// back the row that was pressed: a page's, or one at the foot that takes a press ([`Foot::takes_press`]).
+fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, listed: usize, palette: Palette) -> Option<Chosen> {
     let painter = ui.painter().with_clip_rect(sidebar);
     draw_workspace(&painter, row_at(sidebar, sidebar.top() + SIDEBAR_TOP, WORKSPACE_MARK), palette);
     let mut pressed = None;
@@ -701,17 +768,27 @@ fn draw_sidebar(ui: &Ui, sidebar: Rect, page: Page, listed: usize, palette: Pale
                     draw_badge(&painter, rect.translate(down), count, palette);
                 }
                 if response.clicked() {
-                    pressed = Some(target);
+                    pressed = Some(Chosen::Page(target));
                 }
             }
             Row::Gap => {}
         }
     }
 
-    let mut bottom = sidebar.bottom() - SIDEBAR_PADDING;
-    for (icon, text) in FOOT_ROWS.into_iter().rev() {
-        draw_nav(&painter, row_at(sidebar, bottom - NAV_ROW, NAV_ROW), icon, text, (Color32::TRANSPARENT, Vec2::ZERO), palette);
-        bottom -= NAV_ROW + ROW_GAP;
+    for ((foot, icon, text), (_, rect)) in FOOT_ROWS.into_iter().zip(foot_rows(sidebar)) {
+        if !foot.takes_press() {
+            draw_nav(&painter, rect, icon, text, (Color32::TRANSPARENT, Vec2::ZERO), palette);
+            continue;
+        }
+        let response =
+            ui.interact(rect.intersect(sidebar), ui.scope_id().with(("foot", text)), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+        let fill = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+        // Held down, its icon and words sink; its fill stays.
+        draw_nav(&painter, rect, icon, text, (fill, widgets::press_sink(&response)), palette);
+        if response.clicked() {
+            pressed = Some(Chosen::Foot(foot));
+        }
     }
     pressed
 }

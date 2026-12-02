@@ -735,6 +735,39 @@ pub const MOTION_SAME: f32 = 1e-4;
 /// For large values, two places of a movement are also the same when closer than this share of the larger.
 pub const MOTION_SAME_SHARE: f32 = 1e-6;
 
+/// The Settings dialog's size, as the drawing has it (`settingsDialog`): smaller in a smaller window.
+pub const SETTINGS_SIZE: [f32; 2] = [960.0, 576.0];
+/// The height of the Settings dialog's header row.
+pub const SETTINGS_HEADER: f32 = 56.0;
+/// The room at the left and the right of the Settings dialog's header row, inside it.
+pub const SETTINGS_HEADER_PAD: [f32; 2] = [20.0, 12.0];
+/// The gap between the parts of the Settings dialog's header row (the note and the close button).
+pub const SETTINGS_HEADER_GAP: f32 = 12.0;
+/// The round close button of the Settings dialog, across.
+pub const SETTINGS_CLOSE: f32 = 32.0;
+/// The width of the Settings dialog's column of categories.
+pub const SETTINGS_CATEGORIES: f32 = 200.0;
+/// The room around the rows of the Settings dialog's column of categories, inside it.
+pub const SETTINGS_CATEGORY_PAD: f32 = 8.0;
+/// The height of a row of the Settings dialog's column of categories.
+pub const SETTINGS_CATEGORY_ROW: f32 = 36.0;
+/// The gap between two rows of the Settings dialog's column of categories.
+pub const SETTINGS_CATEGORY_GAP: f32 = 4.0;
+/// The room at either end of a row of the Settings dialog's column of categories, inside it.
+pub const SETTINGS_CATEGORY_ROW_PAD: f32 = 12.0;
+/// The room around the Settings dialog's detail, inside it: top, right, bottom, left.
+pub const SETTINGS_DETAIL_PAD: [f32; 4] = [20.0, 24.0, 24.0, 24.0];
+/// The gap between the parts of the Settings dialog's detail.
+pub const SETTINGS_DETAIL_GAP: f32 = 24.0;
+/// A switch (the drawing's `toggle`): its width and height.
+pub const SWITCH: [f32; 2] = [32.0, 18.0];
+/// The room between a switch's edge and its knob.
+pub const SWITCH_PAD: f32 = 2.0;
+/// The knob of a switch, across.
+pub const SWITCH_KNOB: f32 = 14.0;
+/// The strength of the text colour a switch that is off is filled with.
+pub const SWITCH_OFF_OPACITY: f32 = 0.28;
+
 /// The words that report a failure on a selected task's row (the progress dialog's and the Last update page's) in the
 /// dark mode: the danger colour [`Palette::danger`] (#ffc8c1, HSL about 7 degrees, 100 percent, 88 percent) with its
 /// lightness raised to about 99 percent, hue and saturation kept: the least step that holds 4.5 on the selection's

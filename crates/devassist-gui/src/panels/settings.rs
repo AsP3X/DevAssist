@@ -1,0 +1,355 @@
+//! Settings ([`super::Panel::Settings`]): a dialog over the window, as the drawing has it (`settingsDialog`). Its header
+//! says "Settings" and that changes are saved at once, with a round close button; a column at its left lists the four
+//! categories ([`Category`]), the open one filled, with "Open the settings file" at its foot; the open category's
+//! settings are at its right (empty in this step: the later steps fill them).
+//!
+//! When the settings file has a mistake (nothing is loaded), the detail shows the mistake instead, with "Open the
+//! settings file" and "Read it again", and no control that would write.
+//!
+//! Esc, a click on the scrim and the close button close it. Up and Down move to the category above or below, Ctrl-Tab
+//! and Ctrl-Shift-Tab to the next or the one before, round from one end to the other, while no text field has the
+//! keyboard. Tab walks its buttons. A press asks for something ([`Asked`]); the panels do it.
+
+use egui::{Align2, Color32, Event, FontFamily, Id, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+
+use super::Category;
+use crate::assets::{self, Icon};
+use crate::dialogs::Header;
+use crate::overlay::{self, Kind};
+use crate::session::Session;
+use crate::theme::{
+    BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE, HOVER_OPACITY, ICON, ICON_GAP, LINE_OPACITY,
+    Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD, SETTINGS_CATEGORY_ROW, SETTINGS_CATEGORY_ROW_PAD,
+    SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD, SETTINGS_SIZE, TEXT, TEXT_SMALL,
+};
+use crate::widgets::{self, draw_icon, font};
+
+/// The dialog's title.
+pub const TITLE: &str = "Settings";
+/// The quiet note in its header.
+pub const SAVED: &str = "Changes are saved at once";
+/// The row at the foot of the categories, and the button beside the mistake of a broken settings file.
+pub const OPEN_FILE: &str = "Open the settings file";
+/// The button that reads a broken settings file again.
+pub const READ_AGAIN: &str = "Read it again";
+/// What the close button says on hover and to a screen reader.
+const CLOSE: &str = "Close";
+
+/// What a press or a key in Settings asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// Close Settings.
+    Close,
+    /// Show this category.
+    Show(Category),
+    /// Open the settings file with the system's own program.
+    OpenFile,
+    /// Read the settings file again.
+    ReadAgain,
+}
+
+/// Where the parts of Settings are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Places {
+    /// The whole pane.
+    pub pane: Rect,
+    /// The header row, across the pane's top.
+    pub header: Rect,
+    /// The room of the title, from the header's left padding to the close button's gap.
+    pub title: Rect,
+    /// The round close button.
+    pub close: Rect,
+    /// The column of categories, at the pane's left under the header.
+    pub categories: Rect,
+    /// The row of each category, in [`Category::ALL`]'s order.
+    pub rows: [Rect; 4],
+    /// "Open the settings file", at the column's foot.
+    pub file: Rect,
+    /// The detail: the rest of the pane under the header.
+    pub detail: Rect,
+    /// The detail inside its padding, where the open category's settings stand.
+    pub content: Rect,
+}
+
+/// `count` as points' worth of rows.
+fn rows(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+/// Where the parts of Settings are in `window`: a [`SETTINGS_SIZE`] pane centred in it (cut to the room a dialog has in
+/// a smaller window, `overlay::dialog_rect`), the header [`SETTINGS_HEADER`] high across its top, the categories'
+/// column [`SETTINGS_CATEGORIES`] wide at its left (its rows from the top, "Open the settings file" at its foot), the
+/// detail beside it.
+#[must_use]
+pub fn places(window: Rect) -> Places {
+    let pane = overlay::dialog_rect(window, Vec2::from(SETTINGS_SIZE));
+    let header = Rect::from_min_size(pane.min, vec2(pane.width(), SETTINGS_HEADER.min(pane.height())));
+    let close_centre = pos2(header.right() - SETTINGS_HEADER_PAD[1] - SETTINGS_CLOSE / 2.0, header.center().y);
+    let close = Rect::from_center_size(close_centre, Vec2::splat(SETTINGS_CLOSE));
+    let title_left = header.left() + SETTINGS_HEADER_PAD[0];
+    let title = Rect::from_min_max(pos2(title_left, header.top()), pos2((close.left() - SETTINGS_HEADER_GAP).max(title_left), header.bottom()));
+    let body = Rect::from_min_max(pos2(pane.left(), header.bottom()), pane.max);
+    let categories = Rect::from_min_size(body.min, vec2(SETTINGS_CATEGORIES.min(body.width()), body.height()));
+    let inside = categories.shrink(SETTINGS_CATEGORY_PAD);
+    let row_rects: [Rect; 4] = std::array::from_fn(|index| {
+        let top = inside.top() + rows(index) * (SETTINGS_CATEGORY_ROW + SETTINGS_CATEGORY_GAP);
+        Rect::from_min_size(pos2(inside.left(), top), vec2(inside.width(), SETTINGS_CATEGORY_ROW))
+    });
+    let file = Rect::from_min_max(pos2(inside.left(), (inside.bottom() - SETTINGS_CATEGORY_ROW).max(inside.top())), inside.max);
+    let detail = Rect::from_min_max(pos2(categories.right(), body.top()), body.max);
+    let [top, right, bottom, left] = SETTINGS_DETAIL_PAD;
+    let content = Rect::from_min_max(pos2(detail.left() + left, detail.top() + top), pos2(detail.right() - right, detail.bottom() - bottom));
+    Places { pane, header, title, close, categories, rows: row_rects, file, detail, content }
+}
+
+/// The mistake of a broken settings file in the detail: its words, and where they and the two buttons stand.
+#[derive(Clone, Debug)]
+pub(super) struct Broken {
+    /// "The settings file has a mistake" and the core's sentence under it.
+    header: Header,
+    /// Where they stand.
+    words: Rect,
+    /// "Open the settings file".
+    open: Rect,
+    /// "Read it again".
+    read: Rect,
+}
+
+/// Settings as planned before the bake: the category it shows, where its parts are, and the mistake of a broken
+/// settings file when nothing is loaded.
+#[derive(Clone, Debug)]
+pub(super) struct Plan {
+    /// The category it shows.
+    pub(super) category: Category,
+    /// Where its parts are.
+    pub(super) places: Places,
+    /// The mistake, when the settings file has one.
+    broken: Option<Broken>,
+}
+
+/// Settings on `category` in `window` for `session`, its words laid out with `painter`'s faces.
+pub(super) fn plan(painter: &Painter, window: Rect, session: &Session, category: Category) -> Plan {
+    let places = places(window);
+    let broken = match session {
+        Session::Broken(message) => Some(broken_places(painter, places.content, message)),
+        Session::Live(_) | Session::Demo(_) => None,
+    };
+    Plan { category, places, broken }
+}
+
+/// Where the mistake `message` and its two buttons stand in the detail's `content`: the words at its top, the buttons
+/// [`DIALOG_GAP`] under them at its left.
+fn broken_places(painter: &Painter, content: Rect, message: &str) -> Broken {
+    let header = Header::new(painter, crate::repos_screen::BROKEN, message, content.width());
+    let words = Rect::from_min_size(content.min, vec2(content.width(), header.height()));
+    let top = words.bottom() + DIALOG_GAP;
+    let open = Rect::from_min_size(pos2(content.left(), top), vec2(widgets::plain_width(painter, OPEN_FILE, BUTTON_PAD), BUTTON_HEIGHT));
+    let read = Rect::from_min_size(pos2(open.right() + BUTTON_GAP, top), vec2(widgets::plain_width(painter, READ_AGAIN, BUTTON_PAD), BUTTON_HEIGHT));
+    Broken { header, words, open, read }
+}
+
+/// Where the mistake's buttons stand in `plan`, when it shows one: "Open the settings file" and "Read it again".
+#[cfg(test)]
+pub(super) fn broken_buttons(plan: &Plan) -> Option<(Rect, Rect)> {
+    plan.broken.as_ref().map(|broken| (broken.open, broken.read))
+}
+
+/// The id of the close button.
+pub(super) fn close_id() -> Id {
+    Id::unique("settings-close")
+}
+
+/// The id of "Open the settings file" at the categories' foot.
+pub(super) fn file_id() -> Id {
+    Id::unique("settings-file")
+}
+
+/// The id of the mistake's "Open the settings file".
+fn open_id() -> Id {
+    Id::unique("settings-broken-open")
+}
+
+/// The id of the mistake's "Read it again".
+fn read_id() -> Id {
+    Id::unique("settings-broken-read")
+}
+
+/// The id of a category's row.
+fn row_id(category: Category) -> Id {
+    Id::unique(("settings-category", category))
+}
+
+/// Takes from this frame's input the keys that change the category, in order: Up and Down (one place, kept at the
+/// ends; a held key repeats) and Ctrl-Tab and Ctrl-Shift-Tab (one place, round). Each comes as how far, and whether
+/// round. None while a text field has the keyboard.
+fn category_keys(ui: &Ui) -> Vec<(isize, bool)> {
+    if ui.ctx().text_edit_focused() {
+        return Vec::new();
+    }
+    ui.input_mut(|input| {
+        let mut steps = Vec::new();
+        input.events.retain(|event| match event {
+            Event::Key { key: Key::ArrowUp, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                steps.push((-1, false));
+                false
+            }
+            Event::Key { key: Key::ArrowDown, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                steps.push((1, false));
+                false
+            }
+            Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt => {
+                steps.push((if modifiers.shift { -1 } else { 1 }, true));
+                false
+            }
+            _ => true,
+        });
+        steps
+    })
+}
+
+/// Draws Settings as `plan` places it on the overlay in `ui`, in `palette`, with `said` (what the last "Open the
+/// settings file" could not do) under the detail; `scrim` is whether the scrim was clicked in this frame. Gives what a
+/// person asked for, in order.
+pub(super) fn show(ui: &mut Ui, plan: &Plan, palette: Palette, said: Option<&str>, scrim: bool) -> Vec<Asked> {
+    let places = &plan.places;
+    let mut asked = Vec::new();
+    let mut category = plan.category;
+    for (by, round) in category_keys(ui) {
+        category = category.step(by, round);
+    }
+    let mut ids = vec![close_id(), file_id()];
+    if plan.broken.is_some() {
+        ids.extend([open_id(), read_id()]);
+    }
+    overlay::walk(ui, &ids);
+    let painter = ui.painter().clone();
+    let line = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));
+    painter.hline(places.pane.x_range(), places.header.bottom() - HAIRLINE / 2.0, line);
+    painter.vline(places.categories.right() - HAIRLINE / 2.0, places.categories.y_range(), line);
+
+    // The header: the title, the note and the close button.
+    let y = places.header.center().y;
+    painter.with_clip_rect(places.title).text(
+        pos2(places.title.left(), y),
+        Align2::LEFT_CENTER,
+        TITLE,
+        font(DIALOG_TITLE, assets::medium_family()),
+        palette.on_glass,
+    );
+    painter.with_clip_rect(places.title).text(
+        pos2(places.title.right(), y),
+        Align2::RIGHT_CENTER,
+        SAVED,
+        font(TEXT_SMALL, FontFamily::Proportional),
+        palette.quiet,
+    );
+    if close_button(ui, places.close, palette) {
+        asked.push(Asked::Close);
+    }
+
+    // The categories, the open one filled, and the file at their foot.
+    for (category_at, row) in Category::ALL.into_iter().zip(places.rows) {
+        if category_row(ui, row, category_at, category_at == category, palette) {
+            category = category_at;
+        }
+    }
+    if file_row(ui, places.file, palette) {
+        asked.push(Asked::OpenFile);
+    }
+
+    // The detail: the mistake of a broken file, or (in this step) nothing yet.
+    if let Some(broken) = &plan.broken {
+        broken.header.draw(ui, broken.words, palette);
+        if widgets::button(ui, broken.open, OPEN_FILE, Kind::Plain, palette, open_id()) {
+            asked.push(Asked::OpenFile);
+        }
+        if widgets::button(ui, broken.read, READ_AGAIN, Kind::Main, palette, read_id()) {
+            asked.push(Asked::ReadAgain);
+        }
+    }
+    if let Some(said) = said {
+        let galley = painter.layout(said.to_owned(), font(TEXT_SMALL, FontFamily::Proportional), palette.danger, places.content.width());
+        let at = pos2(places.content.left(), places.content.bottom() - galley.size().y);
+        painter.with_clip_rect(places.content).galley(at, galley, palette.danger);
+    }
+
+    if category != plan.category {
+        asked.push(Asked::Show(category));
+    }
+    let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    if escape || scrim {
+        asked.push(Asked::Close);
+    }
+    asked
+}
+
+/// The ring around a control with the keyboard's focus, round at `radius`.
+fn focus_ring(painter: &Painter, rect: Rect, radius: f32, response: &Response, palette: Palette) {
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
+    }
+}
+
+/// Draws the round close button at `rect` (the selection's fill, an x); says whether a person pressed it.
+fn close_button(ui: &mut Ui, rect: Rect, palette: Palette) -> bool {
+    let response = ui.interact(rect, close_id(), Sense::click()).on_hover_text(CLOSE);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, CLOSE));
+    let painter = ui.painter();
+    let radius = rect.height() / 2.0;
+    painter.circle_filled(rect.center(), radius, palette.selection);
+    let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+    if hover != Color32::TRANSPARENT {
+        painter.circle_filled(rect.center(), radius, hover);
+    }
+    focus_ring(painter, rect, radius, &response, palette);
+    draw_icon(painter, rect.center() + widgets::press_sink(&response), Icon::X, ICON, palette.on_glass);
+    overlay::fresh_click(ui, &response)
+}
+
+/// Draws the row of `category` at `rect`, filled when it is `open` (in the medium face then); says whether a person
+/// pressed it.
+fn category_row(ui: &mut Ui, rect: Rect, category: Category, open: bool, palette: Palette) -> bool {
+    let response = ui.interact(rect, row_id(category), Sense::CLICK);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, open, category.name()));
+    let hover = widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY));
+    let fill = widgets::tint(ui.ctx(), response.id.with("open"), open, hover, palette.selection);
+    let painter = ui.painter();
+    widgets::fill_unless_clear(painter, rect, RADIUS_ROW, fill);
+    let down = widgets::press_sink(&response);
+    let icon_centre = pos2(rect.left() + SETTINGS_CATEGORY_ROW_PAD + ICON / 2.0, rect.center().y) + down;
+    draw_icon(painter, icon_centre, category.icon(), ICON, palette.on_glass);
+    let family = if open { assets::medium_family() } else { FontFamily::Proportional };
+    painter.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+        pos2(icon_centre.x + ICON / 2.0 + ICON_GAP, rect.center().y + down.y),
+        Align2::LEFT_CENTER,
+        category.name(),
+        font(TEXT, family),
+        palette.on_glass,
+    );
+    overlay::fresh_click(ui, &response)
+}
+
+/// Draws "Open the settings file" at `rect`, in the quiet colour with its icon; says whether a person pressed it.
+fn file_row(ui: &mut Ui, rect: Rect, palette: Palette) -> bool {
+    let response = ui.interact(rect, file_id(), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, OPEN_FILE));
+    let painter = ui.painter();
+    widgets::fill_unless_clear(
+        painter,
+        rect,
+        RADIUS_ROW,
+        widgets::hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)),
+    );
+    focus_ring(painter, rect, RADIUS_ROW, &response, palette);
+    let down = widgets::press_sink(&response);
+    let icon_centre = pos2(rect.left() + SETTINGS_CATEGORY_ROW_PAD + ICON / 2.0, rect.center().y) + down;
+    draw_icon(painter, icon_centre, Icon::FileCog, ICON, palette.quiet);
+    painter.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+        pos2(icon_centre.x + ICON / 2.0 + ICON_GAP, rect.center().y + down.y),
+        Align2::LEFT_CENTER,
+        OPEN_FILE,
+        font(TEXT, FontFamily::Proportional),
+        palette.quiet,
+    );
+    overlay::fresh_click(ui, &response)
+}

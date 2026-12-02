@@ -558,10 +558,27 @@ pub fn show(repos: &mut Repos, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name `--show` opens Settings by, over the demo, on its first category.
+pub const SETTINGS: &str = "settings";
+/// The name `--show` opens Settings by over a settings file with a mistake: nothing is loaded, and Settings shows the
+/// mistake ([`BROKEN_SETTINGS`]).
+pub const SETTINGS_BROKEN: &str = "settings-broken";
+/// The window's own overlays `--show` can open in a demo, by name: they need nothing of the demo's repositories (the
+/// window opens them, `panels::Panels::for_launch`), unlike [`SHOWS`].
+pub const PANEL_SHOWS: [&str; 2] = [SETTINGS, SETTINGS_BROKEN];
+/// The made-up mistake of the settings file in `--show settings-broken`, in the core's words for such a mistake.
+pub const BROKEN_SETTINGS: &str = "line 3: theme is light, dark or system";
+
+/// Whether `--show` knows `name`: one of [`SHOWS`] or of [`PANEL_SHOWS`].
+#[must_use]
+pub fn is_show(name: &str) -> bool {
+    SHOWS.iter().any(|(known, _)| *known == name) || PANEL_SHOWS.contains(&name)
+}
+
 /// What `--show` says of a name it does not know.
 #[must_use]
 pub fn show_error(name: &str) -> String {
-    let names: Vec<&str> = SHOWS.iter().map(|(name, _)| *name).collect();
+    let names: Vec<&str> = SHOWS.iter().map(|(name, _)| *name).chain(PANEL_SHOWS).collect();
     format!("--show knows {}, not {name}", names.join(", "))
 }
 
@@ -761,7 +778,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, not nothing"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, not nothing"
         );
     }
 

@@ -22,7 +22,8 @@ use crate::theme::{
     self, ACTION_GAP, ACTION_HEIGHT, ACTION_PAD, BUTTON_OFF_OPACITY, BUTTON_PAD, BUTTON_RADIUS, CAPSULE_GAP, CAPSULE_PAD, CHECK_MARK, CHECKBOX,
     CHECKBOX_STROKE_OPACITY, DIALOG_FIELD_HEIGHT, DIALOG_FIELD_RADIUS, DIVIDER_HEIGHT, DIVIDER_OPACITY, DIVIDER_WIDTH, FIELD_EDGE_OPACITY, FIELD_PAD,
     FOCUS_GAP, FOCUS_RING, FOLDER_GAP, FOLDER_INSET_PAD, FOLDER_PICK, FOLDER_ROW, FOLDER_ROWS, HAIRLINE, HOVER_OPACITY, ICON, ICON_GAP, LABEL_PAD,
-    MAIN_ACTION_PAD, MOTION_PRESS, MOTION_TINT, PRESS_SINK, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, Surface, TEXT, TEXT_SMALL,
+    MAIN_ACTION_PAD, MOTION_PRESS, MOTION_TINT, PRESS_SINK, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, SWITCH, SWITCH_KNOB,
+    SWITCH_OFF_OPACITY, SWITCH_PAD, Surface, TEXT, TEXT_SMALL,
 };
 
 /// The mark that ends a text cut short.
@@ -68,6 +69,43 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, id_source: impl Hash + std::fmt::Debug,
 #[must_use]
 pub fn box_rect(rect: Rect) -> Rect {
     Rect::from_min_size(pos2(rect.left(), rect.center().y - CHECKBOX / 2.0), Vec2::splat(CHECKBOX))
+}
+
+/// The track of a switch whose hit area is `rect`: a [`SWITCH`] pill centred in it (cut to it when it is smaller).
+#[must_use]
+pub fn switch_track(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.center(), Vec2::from(SWITCH).min(rect.size()).max(Vec2::ZERO))
+}
+
+/// The knob of a switch on `track`, `on` of the way from off (0, at its left end) to on (1, at its right end): a
+/// [`SWITCH_KNOB`] circle's square, [`SWITCH_PAD`] in from the track's edge.
+#[must_use]
+pub fn switch_knob(track: Rect, on: f32) -> Rect {
+    let travel = (track.width() - 2.0 * SWITCH_PAD - SWITCH_KNOB).max(0.0);
+    let left = track.left() + SWITCH_PAD + travel * on.clamp(0.0, 1.0);
+    Rect::from_min_size(pos2(left, track.center().y - SWITCH_KNOB / 2.0), Vec2::splat(SWITCH_KNOB))
+}
+
+/// Draws a switch (the drawing's `toggle`) at `rect`, `on` or off, and says whether a person pressed it in this frame
+/// ([`crate::overlay::fresh_click`]). Off, its track is the text colour at [`SWITCH_OFF_OPACITY`] and the knob sits at
+/// its left; on, the track is the accent and the knob at its right. A change glides the knob and turns the track over
+/// [`theme::MOTION_GLIDE`], eased out. `id` names it: it takes egui's keyboard focus ([`crate::overlay::walk`]), shows the accent's ring
+/// then, and Space (or Enter) presses it. It is drawn only on an overlay, as a dialog's button is.
+pub fn switch(ui: &mut Ui, rect: Rect, on: bool, palette: Palette, id: Id) -> bool {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, ""));
+    let share = motion::flag(ui.ctx(), id.with("on"), on, theme::MOTION_GLIDE, Ease::Out);
+    let track = switch_track(rect);
+    let radius = track.height() / 2.0;
+    let painter = ui.painter();
+    painter.rect_filled(track, radius, motion::mix(palette.on_glass.gamma_multiply(SWITCH_OFF_OPACITY), palette.accent, share));
+    fill_unless_clear(painter, track, radius, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
+    if response.has_focus() {
+        painter.rect_stroke(track.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);
+    }
+    let knob = switch_knob(track, share);
+    painter.circle_filled(knob.center(), SWITCH_KNOB / 2.0, palette.on_dark_glass);
+    crate::overlay::fresh_click(ui, &response)
 }
 
 /// `text`, or its start and "…", whichever is the longest that fits `room` points in `font`; nothing when not
@@ -1340,6 +1378,59 @@ pub(crate) mod tests {
         let ctx = Context::default();
         crate::motion::set_on(&ctx, false);
         ctx
+    }
+
+    #[test]
+    fn a_switchs_track_and_knob_are_the_drawings() {
+        let rect = Rect::from_min_size(egui::pos2(100.0, 50.0), vec2(48.0, 36.0));
+        let track = switch_track(rect);
+        assert_eq!((track.size(), track.center()), (vec2(32.0, 18.0), rect.center()), "the drawing's 32 by 18, centred");
+        let off = switch_knob(track, 0.0);
+        let on = switch_knob(track, 1.0);
+        assert_eq!((off.size(), off.left(), off.center().y), (vec2(14.0, 14.0), track.left() + 2.0, track.center().y));
+        assert_eq!((on.right(), on.center().y), (track.right() - 2.0, track.center().y));
+        let half = switch_knob(track, 0.5);
+        assert!(off.left() < half.left() && half.left() < on.left(), "the knob does not glide between its ends");
+        // Smaller room cuts the track; nothing has a negative size.
+        assert_eq!(switch_track(Rect::from_min_size(egui::Pos2::ZERO, vec2(10.0, 4.0))).size(), vec2(10.0, 4.0));
+    }
+
+    #[test]
+    fn a_switch_takes_the_focus_and_a_click_or_space_presses_it() {
+        let ctx = context();
+        let id = Id::unique("switch-under-test");
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let place = Rect::from_min_size(egui::pos2(300.0, 300.0), vec2(32.0, 18.0));
+        let mut on = false;
+        let frame = |events: Vec<Event>, on: &mut bool| {
+            let input = RawInput { screen_rect: Some(window), events, ..Default::default() };
+            let mut pressed = false;
+            ctx.run_ui(input, |ui| {
+                crate::overlay::show(ui.ctx(), |ui| {
+                    crate::overlay::shield(ui, window, Id::unique("switch-shield"));
+                    crate::overlay::walk(ui, &[id]);
+                    pressed = switch(ui, place, *on, theme::palette(Mode::Light), id);
+                });
+            })
+            .drop_without_applying_deltas();
+            if pressed {
+                *on = !*on;
+            }
+            pressed
+        };
+        let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let button = |pressed| Event::PointerButton { pos: place.center(), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        assert!(!frame(Vec::new(), &mut on));
+        // A click on it.
+        assert!(!frame(vec![Event::PointerMoved(place.center())], &mut on));
+        assert!(!frame(vec![button(true)], &mut on));
+        assert!(frame(vec![button(false)], &mut on), "a click did not press it");
+        assert!(on);
+        // Tab gives it the focus, Space presses it.
+        frame(vec![key(Key::Tab, true), key(Key::Tab, false)], &mut on);
+        assert_eq!(ctx.memory(egui::Memory::focused), Some(id), "Tab did not give it the focus");
+        assert!(frame(vec![key(Key::Space, true), Event::Text(" ".to_owned()), key(Key::Space, false)], &mut on), "Space did not press it");
+        assert!(!on);
     }
 
     #[test]
