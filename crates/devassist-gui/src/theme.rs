@@ -765,8 +765,25 @@ pub const SWITCH: [f32; 2] = [32.0, 18.0];
 pub const SWITCH_PAD: f32 = 2.0;
 /// The knob of a switch, across.
 pub const SWITCH_KNOB: f32 = 14.0;
-/// The strength of the text colour a switch that is off is filled with.
-pub const SWITCH_OFF_OPACITY: f32 = 0.28;
+/// The strength of the text colour a switch that is off is filled with, in the light mode. The drawing has 0.28
+/// (`toggle`); raised to the least that holds 3.0 against the dialog's glass on every backdrop (the user's decision of
+/// 2026-12-02, "strengthen them"; at 0.28 it held 1.91).
+pub const SWITCH_OFF_OPACITY_LIGHT: f32 = 0.45;
+/// The same in the dark mode: the drawing's 0.28 held 2.34; 0.37 holds 3.00 at its lowest (glass, midday).
+pub const SWITCH_OFF_OPACITY_DARK: f32 = 0.37;
+/// The track of a switch that is on, in the dark mode: the accent (#2a66d6, HSL about 219 degrees, 68 percent, 50
+/// percent; the drawing's `$accent`) with its lightness raised to 59 percent, hue and saturation kept. The accent held
+/// 2.19 against the dialog's glass; the white knob on the lighter track still holds 3.0. The light mode keeps the accent.
+pub const SWITCH_ON_DARK: Color32 = Color32::from_rgb(0x50, 0x81, 0xdd);
+/// The line between the chosen tile's ring (and the theme's tick) and the picture under it: this wide, in white
+/// (`on_dark_glass`), which holds 3.0 against the accent in both modes. Not in the drawing: added so the marks hold 3.0
+/// on any photograph (the user's decision of 2026-12-02; the ring alone held 1.00).
+pub const APPEARANCE_MARK_LINE: f32 = 1.0;
+/// The 12-point danger text on a dialog's glass in the dark mode (the core's sentence under a field, or under Settings'
+/// detail): the danger colour [`Palette::danger`] (#ffc8c1, HSL about 7 degrees, 100 percent, 88 percent) with its
+/// lightness raised to 94.5 percent, hue and saturation kept: the least step that holds 6.0 on every backdrop (it held
+/// 4.85 over the night). The user's rule: a miss is settled by nudging the text colour, never a fill.
+pub const DANGER_SMALL_DARK: Color32 = Color32::from_rgb(0xff, 0xe6, 0xe3);
 
 /// A setting's row in Settings' detail (the drawing's `line`): the room above and below its words and its control.
 pub const SETTING_ROW_PAD: f32 = 12.0;
@@ -943,6 +960,14 @@ pub struct Palette {
     pub progress_selected: Color32,
     /// The fill behind a failure.
     pub danger_tint: Color32,
+    /// 12-point text that reports a failure on a dialog's glass: `danger` in the light mode, [`DANGER_SMALL_DARK`] in
+    /// the dark one.
+    pub danger_small: Color32,
+    /// The track of a switch that is off: the text colour at [`SWITCH_OFF_OPACITY_LIGHT`] or
+    /// [`SWITCH_OFF_OPACITY_DARK`].
+    pub switch_off: Color32,
+    /// The track of a switch that is on: the accent in the light mode, [`SWITCH_ON_DARK`] in the dark one.
+    pub switch_on: Color32,
     /// Text that reports success.
     pub ok: Color32,
     /// The colour of the veil laid over the backdrop.
@@ -977,6 +1002,9 @@ pub fn palette(mode: Mode) -> Palette {
             danger_selected: rgb(0x83, 0x1c, 0x16),
             progress_selected: rgb(0x0a, 0x47, 0xa3),
             danger_tint: rgba(0xb3, 0x26, 0x1e, 0x1a),
+            danger_small: rgb(0x83, 0x1c, 0x16),
+            switch_off: rgb(0x00, 0x00, 0x00).gamma_multiply(SWITCH_OFF_OPACITY_LIGHT),
+            switch_on: rgb(0x0a, 0x47, 0xa3),
             ok: rgb(0x1c, 0x6b, 0x3a),
             veil: rgb(0xff, 0xff, 0xff),
             installed: rgb(0x00, 0x00, 0x00).gamma_multiply(ADD_INSTALLED_INK_LIGHT),
@@ -1001,6 +1029,9 @@ pub fn palette(mode: Mode) -> Palette {
             danger_selected: DANGER_SELECTED_DARK,
             progress_selected: PROGRESS_SELECTED_DARK,
             danger_tint: rgba(0x6b, 0x1d, 0x18, 0xcc),
+            danger_small: DANGER_SMALL_DARK,
+            switch_off: rgb(0xff, 0xff, 0xff).gamma_multiply(SWITCH_OFF_OPACITY_DARK),
+            switch_on: SWITCH_ON_DARK,
             ok: rgb(0x77, 0xdb, 0xa0),
             veil: rgb(0x06, 0x0d, 0x18),
             installed: rgb(0xff, 0xff, 0xff).gamma_multiply(ADD_INSTALLED_INK_DARK),
@@ -1211,6 +1242,11 @@ mod tests {
         assert_eq!((light.danger_selected, light.progress_selected), (light.danger, light.progress));
         assert_eq!(dark.danger_selected, Color32::from_rgb(0xff, 0xfa, 0xf9));
         assert_eq!(dark.progress_selected, Color32::from_rgb(0xd4, 0xe1, 0xf7));
+        // The marks strengthened on 2026-12-02 (the user's decision): the switch's tracks, the small danger text.
+        assert_eq!((light.danger_small, dark.danger_small), (light.danger, Color32::from_rgb(0xff, 0xe6, 0xe3)));
+        assert_eq!((light.switch_on, dark.switch_on), (light.accent, Color32::from_rgb(0x50, 0x81, 0xdd)));
+        assert_eq!(light.switch_off, Color32::from_rgb(0, 0, 0).gamma_multiply(SWITCH_OFF_OPACITY_LIGHT));
+        assert_eq!(dark.switch_off, Color32::from_rgb(0xff, 0xff, 0xff).gamma_multiply(SWITCH_OFF_OPACITY_DARK));
         assert_eq!(light.ok, Color32::from_rgb(0x1c, 0x6b, 0x3a));
         assert_eq!(dark.ok, Color32::from_rgb(0x77, 0xdb, 0xa0));
         assert_eq!(light.veil, Color32::from_rgb(0xff, 0xff, 0xff));

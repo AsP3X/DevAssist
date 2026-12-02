@@ -22,8 +22,8 @@ use crate::theme::{
     self, ACTION_GAP, ACTION_HEIGHT, ACTION_PAD, BUTTON_OFF_OPACITY, BUTTON_PAD, BUTTON_RADIUS, CAPSULE_GAP, CAPSULE_PAD, CHECK_MARK, CHECKBOX,
     CHECKBOX_STROKE_OPACITY, DIALOG_FIELD_HEIGHT, DIALOG_FIELD_RADIUS, DIVIDER_HEIGHT, DIVIDER_OPACITY, DIVIDER_WIDTH, FIELD_EDGE_OPACITY, FIELD_PAD,
     FOCUS_GAP, FOCUS_RING, FOLDER_GAP, FOLDER_INSET_PAD, FOLDER_PICK, FOLDER_ROW, FOLDER_ROWS, HAIRLINE, HOVER_OPACITY, ICON, ICON_GAP, LABEL_PAD,
-    MAIN_ACTION_PAD, MOTION_PRESS, MOTION_TINT, PRESS_SINK, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, SWITCH, SWITCH_KNOB,
-    SWITCH_OFF_OPACITY, SWITCH_PAD, Surface, TEXT, TEXT_SMALL,
+    MAIN_ACTION_PAD, MOTION_PRESS, MOTION_TINT, PRESS_SINK, Palette, RADIUS_SMALL, SEGMENT_COUNT_GAP, SEGMENT_PAD, SWITCH, SWITCH_KNOB, SWITCH_PAD,
+    Surface, TEXT, TEXT_SMALL,
 };
 
 /// The mark that ends a text cut short.
@@ -87,7 +87,7 @@ pub fn switch_knob(track: Rect, on: f32) -> Rect {
 }
 
 /// Draws a switch (the drawing's `toggle`) at `rect`, `on` or off, and says whether a person pressed it in this frame
-/// ([`crate::overlay::fresh_click`]). Off, its track is the text colour at [`SWITCH_OFF_OPACITY`] and the knob sits at
+/// ([`crate::overlay::fresh_click`]). Off, its track is [`Palette::switch_off`] and the knob sits at
 /// its left; on, the track is the accent and the knob at its right. A change glides the knob and turns the track over
 /// [`theme::MOTION_GLIDE`], eased out. `id` names it: it takes egui's keyboard focus ([`crate::overlay::walk`]), shows the accent's ring
 /// then, and Space (or Enter) presses it. `name` is what a screen reader says it is (the words beside it). It is drawn
@@ -99,7 +99,7 @@ pub fn switch(ui: &mut Ui, rect: Rect, (on, name): (bool, &str), palette: Palett
     let track = switch_track(rect);
     let radius = track.height() / 2.0;
     let painter = ui.painter();
-    painter.rect_filled(track, radius, motion::mix(palette.on_glass.gamma_multiply(SWITCH_OFF_OPACITY), palette.accent, share));
+    painter.rect_filled(track, radius, motion::mix(palette.switch_off, palette.switch_on, share));
     fill_unless_clear(painter, track, radius, hover_fill(&response, Color32::TRANSPARENT, palette.on_glass.gamma_multiply(HOVER_OPACITY)));
     if response.has_focus() {
         painter.rect_stroke(track.expand(FOCUS_GAP), radius + FOCUS_GAP, Stroke::new(FOCUS_RING, palette.focus), StrokeKind::Outside);

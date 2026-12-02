@@ -85,7 +85,7 @@ impl Line {
         let about_at = pos2(self.words.left(), self.words.top() + self.title.size().y + SETTING_TEXT_GAP);
         painter.galley(about_at, self.about.clone(), palette.quiet);
         if let Some((galley, place)) = &self.under {
-            painter.galley(place.min, galley.clone(), palette.danger);
+            painter.galley(place.min, galley.clone(), palette.danger_small);
         }
         if !last {
             let stroke = Stroke::new(HAIRLINE, palette.on_glass.gamma_multiply(LINE_OPACITY));

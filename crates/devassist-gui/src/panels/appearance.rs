@@ -21,10 +21,10 @@ use crate::assets::{self, Icon};
 use crate::launch::{Overrides, Shown};
 use crate::theme::{
     APPEARANCE_ABOUT_LINE, APPEARANCE_BACKDROP_HEIGHT, APPEARANCE_FOOT, APPEARANCE_GAP, APPEARANCE_HEADING, APPEARANCE_LABEL_LINE,
-    APPEARANCE_LINE_GAP, APPEARANCE_RING, APPEARANCE_SWITCH_ROOM, APPEARANCE_TEXT_GAP, APPEARANCE_THEME_HEIGHT, APPEARANCE_TICK,
-    APPEARANCE_TICK_ICON, APPEARANCE_TICK_INSET, APPEARANCE_TILE_RADIUS, BUTTON_OFF_OPACITY, FOCUS_GAP, FOCUS_RING, HOVER_OPACITY, MOCK_BAR,
-    MOCK_CONTENT_LEFT, MOCK_DARK, MOCK_INSET, MOCK_LIGHT, MOCK_NIGHT, MOCK_PANEL_TOP, MOCK_RADIUS, MOCK_SIDEBAR, Palette, SETTINGS_DETAIL_GAP,
-    SWITCH, SWITCH_OFF_OPACITY, TEXT, TEXT_SMALL,
+    APPEARANCE_LINE_GAP, APPEARANCE_MARK_LINE, APPEARANCE_RING, APPEARANCE_SWITCH_ROOM, APPEARANCE_TEXT_GAP, APPEARANCE_THEME_HEIGHT,
+    APPEARANCE_TICK, APPEARANCE_TICK_ICON, APPEARANCE_TICK_INSET, APPEARANCE_TILE_RADIUS, BUTTON_OFF_OPACITY, FOCUS_GAP, FOCUS_RING, HOVER_OPACITY,
+    MOCK_BAR, MOCK_CONTENT_LEFT, MOCK_DARK, MOCK_INSET, MOCK_LIGHT, MOCK_NIGHT, MOCK_PANEL_TOP, MOCK_RADIUS, MOCK_SIDEBAR, Palette,
+    SETTINGS_DETAIL_GAP, SWITCH, TEXT, TEXT_SMALL,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -385,6 +385,9 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, id: Id, words: (&str, &str), how: TileLo
         );
     }
     if how.chosen {
+        // The white line between the ring and the picture first, then the ring over its outer part.
+        let line = Stroke::new(APPEARANCE_RING + APPEARANCE_MARK_LINE, palette.on_dark_glass);
+        painter.rect_stroke(tile.picture, APPEARANCE_TILE_RADIUS, line, StrokeKind::Inside);
         painter.rect_stroke(tile.picture, APPEARANCE_TILE_RADIUS, Stroke::new(APPEARANCE_RING, palette.accent), StrokeKind::Inside);
     }
     if how.chosen && how.tick {
@@ -392,6 +395,8 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, id: Id, words: (&str, &str), how: TileLo
             tile.picture.right() - APPEARANCE_TICK_INSET - APPEARANCE_TICK / 2.0,
             tile.picture.top() + APPEARANCE_TICK_INSET + APPEARANCE_TICK / 2.0,
         );
+        // The white line round the tick first, between it and the picture.
+        painter.circle_filled(centre, APPEARANCE_TICK / 2.0 + APPEARANCE_MARK_LINE, palette.on_dark_glass);
         painter.circle_filled(centre, APPEARANCE_TICK / 2.0, palette.accent);
         draw_icon(&painter, centre, Icon::Check, APPEARANCE_TICK_ICON, palette.on_dark_glass);
     }
@@ -419,7 +424,7 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, id: Id, words: (&str, &str), how: TileLo
 /// press and never the keyboard.
 fn switch_off(painter: &Painter, rect: Rect, on: bool, palette: Palette) {
     let track = widgets::switch_track(rect);
-    let fill = if on { palette.accent } else { palette.on_glass.gamma_multiply(SWITCH_OFF_OPACITY) };
+    let fill = if on { palette.switch_on } else { palette.switch_off };
     painter.rect_filled(track, track.height() / 2.0, fill.gamma_multiply(BUTTON_OFF_OPACITY));
     let knob = widgets::switch_knob(track, if on { 1.0 } else { 0.0 });
     painter.circle_filled(knob.center(), knob.width() / 2.0, palette.on_dark_glass.gamma_multiply(BUTTON_OFF_OPACITY));

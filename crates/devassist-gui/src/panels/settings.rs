@@ -292,7 +292,8 @@ pub(super) fn show(
     overlay::walk(ui, &ids);
     let painter = ui.painter().clone();
     // What the last press could not do, under the detail; Appearance keeps clear of it.
-    let said = said.map(|said| painter.layout(said.to_owned(), font(TEXT_SMALL, FontFamily::Proportional), palette.danger, places.content.width()));
+    let said =
+        said.map(|said| painter.layout(said.to_owned(), font(TEXT_SMALL, FontFamily::Proportional), palette.danger_small, places.content.width()));
     let room = said.as_ref().map_or(places.content, |galley| {
         Rect::from_min_max(places.content.min, pos2(places.content.right(), places.content.bottom() - galley.size().y - APPEARANCE_GAP))
     });
@@ -348,7 +349,7 @@ pub(super) fn show(
     asked.extend(draw_detail(ui, detail, (room, view), palette, scroll));
     if let Some(galley) = said {
         let at = pos2(places.content.left(), places.content.bottom() - galley.size().y);
-        painter.with_clip_rect(places.content).galley(at, galley, palette.danger);
+        painter.with_clip_rect(places.content).galley(at, galley, palette.danger_small);
     }
 
     if category != plan.category {

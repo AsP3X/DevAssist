@@ -1733,6 +1733,7 @@ fn colour_name(colour: Color32, mode: Mode) -> String {
         (p.chosen_count, "chosen count"),
         (p.danger, "danger"),
         (p.danger_selected, "danger on selection"),
+        (p.danger_small, "danger small"),
         (p.warning, "warning"),
         (p.accent, "accent"),
         (p.selection, "selection"),
@@ -1874,10 +1875,10 @@ fn graphic(shape: &RectShape, palette: Palette) -> Option<(&'static str, f64, Co
         return Some(("graphic: the chosen tile's ring on its picture", LEAST_GRAPHIC, shape.stroke.color, outer, Box::new(inside)));
     }
     let switch = (shape.rect.size() - vec2(theme::SWITCH[0], theme::SWITCH[1])).length() < 1e-3;
-    if switch && shape.fill == palette.accent {
+    if switch && shape.fill == palette.switch_on {
         return Some(("graphic: a switch that is on, its track on the glass", LEAST_GRAPHIC, shape.fill, shape.rect, Box::new(|_| true)));
     }
-    if switch && shape.fill == palette.on_glass.gamma_multiply(theme::SWITCH_OFF_OPACITY) {
+    if switch && shape.fill == palette.switch_off {
         return Some(("graphic: a switch that is off, its track on the glass", LEAST_GRAPHIC, shape.fill, shape.rect, Box::new(|_| true)));
     }
     if shape.stroke.color == palette.focus && (shape.stroke.width - FOCUS_RING).abs() < 1e-3 && shape.stroke_kind == StrokeKind::Outside {
