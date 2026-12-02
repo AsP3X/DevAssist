@@ -1,9 +1,8 @@
 //! Settings ([`super::Panel::Settings`]): a dialog over the window, as the drawing has it (`settingsDialog`). Its header
 //! says "Settings" and that changes are saved at once, with a round close button; a column at its left lists the four
 //! categories ([`Category`]), the open one filled, with "Open the settings file" at its foot; the open category's
-//! settings are at its right: Appearance ([`super::appearance`]), GitHub ([`super::github`]) and Updating
-//! ([`super::updating`]); `DevAssist` is empty in this step (a later step fills it). The detail scrolls when its
-//! settings do not fit.
+//! settings are at its right: Appearance ([`super::appearance`]), GitHub ([`super::github`]), Updating
+//! ([`super::updating`]) and `DevAssist` ([`super::devassist`]). The detail scrolls when its settings do not fit.
 //!
 //! When the settings file has a mistake (nothing is loaded), the detail shows the mistake instead, with "Open the
 //! settings file" and "Read it again", and no control that would write.
@@ -14,7 +13,7 @@
 
 use egui::{Align2, Color32, Event, FontFamily, Id, Key, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
-use super::{Category, appearance, github, updating};
+use super::{Category, appearance, devassist, github, updating};
 use crate::assets::{self, Icon};
 use crate::dialogs::Header;
 use crate::overlay::{self, Kind};
@@ -55,6 +54,9 @@ pub(super) enum Asked {
     GitHub(github::Asked),
     /// Change the minutes between pulls (Updating: one setter of the core).
     Updating(updating::Asked),
+    /// A setting of `DevAssist` (one setter of the core), "Open the settings file" in its row, or a button of the
+    /// version card.
+    DevAssist(devassist::Asked),
 }
 
 /// What Settings draws of Appearance: its state, and the tiles' pictures (by backdrop; `None` until they are made).
@@ -69,7 +71,7 @@ pub(super) struct Appearance<'a> {
 /// What Settings draws in its detail for the open category, while something is loaded: what the category shows and
 /// what it keeps between frames.
 pub(super) enum Detail<'a> {
-    /// Nothing (`DevAssist`, in this step).
+    /// Nothing: nothing is loaded.
     Empty,
     /// Appearance.
     Appearance(Appearance<'a>),
@@ -77,6 +79,8 @@ pub(super) enum Detail<'a> {
     GitHub(&'a github::View, &'a mut github::State),
     /// Updating: what the core has, and the field of minutes.
     Updating(updating::View, &'a mut updating::Draft),
+    /// `DevAssist`: what the core and the updater have, and what it keeps.
+    DevAssist(&'a devassist::View, &'a mut devassist::State),
 }
 
 impl Detail<'_> {
@@ -87,6 +91,7 @@ impl Detail<'_> {
             Detail::Appearance(_) => Some(Category::Appearance),
             Detail::GitHub(..) => Some(Category::GitHub),
             Detail::Updating(..) => Some(Category::Updating),
+            Detail::DevAssist(..) => Some(Category::DevAssist),
         }
     }
 }
@@ -288,6 +293,7 @@ pub(super) fn show(
         Detail::Appearance(shown) => ids.extend(appearance::ids(shown.state)),
         Detail::GitHub(view, state) => ids.extend(github::ids(view, state)),
         Detail::Updating(..) => ids.push(updating::field_id()),
+        Detail::DevAssist(view, _) => ids.extend(devassist::ids(view)),
     }
     overlay::walk(ui, &ids);
     let painter = ui.painter().clone();
@@ -331,7 +337,7 @@ pub(super) fn show(
         asked.push(Asked::OpenFile);
     }
 
-    // The detail: the mistake of a broken file, or the open category's settings (DevAssist is empty in this step).
+    // The detail: the mistake of a broken file, or the open category's settings.
     if let Some(broken) = &plan.broken {
         broken.header.draw(ui, broken.words, palette);
         if widgets::button(ui, broken.open, OPEN_FILE, Kind::Plain, palette, open_id()) {
@@ -390,6 +396,13 @@ fn draw_detail(ui: &mut Ui, detail: Detail<'_>, (room, view): (Rect, Rect), pale
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
             inner.set_clip_rect(view);
             updating::show(&mut inner, &at, shown, draft, palette);
+        }
+        Detail::DevAssist(shown, state) => {
+            let (at, key) = devassist::steer(ui, room, view, shown, state, scroll);
+            asked.extend(key.map(Asked::DevAssist));
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view));
+            inner.set_clip_rect(view);
+            asked.extend(devassist::show(&mut inner, &at, shown, state, palette).into_iter().map(Asked::DevAssist));
         }
     }
     asked

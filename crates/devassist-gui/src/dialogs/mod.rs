@@ -47,7 +47,7 @@
 mod add;
 mod folder;
 mod group;
-mod progress;
+pub(crate) mod progress;
 mod push;
 mod remove;
 

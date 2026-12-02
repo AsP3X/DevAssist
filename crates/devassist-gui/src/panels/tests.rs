@@ -108,6 +108,9 @@ fn a_demo_shown_with_settings_opens_it_and_reads_nothing() {
         let category = match name {
             demo::SETTINGS_GITHUB => Category::GitHub,
             demo::SETTINGS_UPDATING => Category::Updating,
+            demo::SETTINGS_DEVASSIST | demo::VERSION_AVAILABLE | demo::VERSION_INSTALLING | demo::VERSION_INSTALLED | demo::VERSION_FAILED => {
+                Category::DevAssist
+            }
             _ => Category::Appearance,
         };
         assert_eq!(panels.open(), Some(Panel::Settings(category)), "{name}");
@@ -484,9 +487,10 @@ fn broken_with_missing_file() -> (Running, std::path::PathBuf) {
     (window, missing)
 }
 
-/// The sentence "Open the settings file" says for a file that is not there.
-fn not_a_file(path: &std::path::Path) -> String {
-    format!("{} is not a file", path.display())
+/// The sentence "Open the settings file" says for a file that is not there: its own sentence (ruling N3 of the Task 3
+/// review; before Task 6 it was the core's "… is not a file"), whatever the path.
+fn not_a_file(_path: &std::path::Path) -> String {
+    super::devassist::NO_FILE_YET.to_owned()
 }
 
 #[test]
@@ -1762,4 +1766,574 @@ fn github_and_updating_at_rest_ask_for_no_frame() {
         assert!(shows_settings(&window));
         assert!(!window.repaint, "{category:?} at rest asks for frames");
     }
+}
+
+// DevAssist, the version card and the update (Task 6 of the settings plan).
+
+use super::devassist;
+use super::version::{self, Version};
+use devassist_core::repos::state::Queued;
+use devassist_core::update::{Program, Release, UpdateState, Updater, megabytes};
+
+/// The demo's window at rest with Settings open on `DevAssist`, its updater held in `state`, motion off.
+fn devassist_window(state: UpdateState) -> Running {
+    devassist_window_over(Session::demo(demo::repos()), Version::held(state))
+}
+
+/// A window over `session` at rest with Settings open on `DevAssist`, with `version` as its updater, motion off.
+fn devassist_window_over(session: Session, version: Version) -> Running {
+    let mut window = Running::new(false, true, session);
+    *window.pages.panels.version_mut() = version;
+    window.pages.panels.ask(Panel::Settings(Category::DevAssist));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(shows_settings(&window), "Settings is not shown");
+    window
+}
+
+/// `DevAssist`'s places in `window` at its scroll, laid out with the window's faces.
+fn devassist_places(window: &Running) -> devassist::Places {
+    let view = devassist::View::of(window.session.repos().unwrap(), window.pages.panels.version());
+    let draft = window.pages.panels.title_draft().clone();
+    let content = settings_places(window).content;
+    let scroll = window.pages.panels.scroll();
+    let mut places = None;
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size)), ..Default::default() };
+    crate::widgets::tests::context()
+        .run_ui(input, |ui| places = Some(devassist::places(ui.painter(), content, scroll, &view, &draft)))
+        .drop_without_applying_deltas();
+    places.unwrap()
+}
+
+/// The demo's made-up release without the window's file: what every release before the window's first one is.
+fn release_without_window() -> Release {
+    let mut release = demo::release();
+    let name = Program::Window.asset_name(&release.version);
+    release.assets.retain(|asset| asset.name != name);
+    release
+}
+
+/// Every state the card shows, with the words the core says for it.
+fn every_state() -> Vec<UpdateState> {
+    vec![
+        UpdateState::Unknown,
+        UpdateState::Checking,
+        UpdateState::Current,
+        UpdateState::Available(demo::release()),
+        UpdateState::Available(release_without_window()),
+        UpdateState::Installing { release: demo::release(), done: demo::DOWNLOADED.0, total: demo::DOWNLOADED.1 },
+        UpdateState::Installed(demo::NEWER_VERSION.to_owned()),
+        UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()),
+    ]
+}
+
+/// Whether a frame of `window` so far asked the window to close.
+fn closed(window: &Running) -> bool {
+    window.commands.iter().any(|command| matches!(command, egui::ViewportCommand::Close))
+}
+
+/// The window's card button with `label`, where it stands.
+fn card_button(window: &Running, label: &str) -> Rect {
+    devassist_places(window).card.buttons.iter().find(|(_, button, _)| button.label == label).map(|(rect, ..)| *rect).expect(label)
+}
+
+#[test]
+fn the_card_says_each_state_in_the_cores_words_less_the_buttons_that_only_close() {
+    for state in every_state() {
+        let window = devassist_window(state.clone());
+        let words = Updater::held(Program::Window, state.clone()).words();
+        let what = format!("{state:?}");
+        assert!(window.ink(&words.headline).is_some(), "{what}: the headline is not drawn");
+        assert!(window.ink(&version::running()).is_some(), "{what}: the version that runs is not said");
+        if !words.lines.is_empty() {
+            assert!(window.ink(&words.lines.join("\n")).is_some(), "{what}: the lines are not drawn");
+        }
+        for button in &words.buttons {
+            let drawn = window.ink(button.label).is_some();
+            let closes = button.does == devassist_core::update::Action::Close;
+            assert_eq!(drawn, !closes, "{what}: {} drawn {drawn}", button.label);
+        }
+        // The mark before the headline is the core's: none, done or failed.
+        assert_eq!(devassist_places(&window).card.mark.map(|(mark, _)| mark), words.mark, "{what}");
+    }
+}
+
+#[test]
+fn the_bar_shows_how_far_the_download_is_and_its_megabytes() {
+    let (done, total) = demo::DOWNLOADED;
+    let window = devassist_window(UpdateState::Installing { release: demo::release(), done, total });
+    assert!(window.ink(&format!("{} of {}", megabytes(done), megabytes(total))).is_some(), "the megabytes are not said");
+    let places = devassist_places(&window);
+    let (bar, fraction) = places.card.bar.expect("no bar while downloading");
+    #[expect(clippy::cast_precision_loss, reason = "the test's sizes are far below 2^52")]
+    let share = done as f64 / total as f64;
+    assert!(fraction.is_some_and(|fraction| (fraction - share).abs() < 1e-9), "{fraction:?}");
+    assert!((bar.width() - (places.card.rect.width() - 2.0 * crate::theme::SIGNED_IN_PAD)).abs() < 1e-3, "the bar is not across the card");
+    assert!((bar.height() - crate::theme::PROGRESS_HEIGHT).abs() < 1e-3);
+    // Its size not known yet: the track alone. Any other state: no bar.
+    let window = devassist_window(UpdateState::Installing { release: demo::release(), done: 0, total: 0 });
+    assert_eq!(devassist_places(&window).card.bar.map(|(_, fraction)| fraction), Some(None));
+    for state in [UpdateState::Current, UpdateState::Installed(demo::NEWER_VERSION.to_owned())] {
+        assert!(devassist_places(&devassist_window(state)).card.bar.is_none());
+    }
+}
+
+#[test]
+fn install_is_offered_only_with_the_windows_file_and_checksums_else_the_release_page() {
+    let mut without_sums = demo::release();
+    without_sums.sums = None;
+    for (release, offered) in
+        [(demo::release(), devassist_core::update::SYSTEM_HAS_DOWNLOADS), (release_without_window(), false), (without_sums, false)]
+    {
+        let window = devassist_window(UpdateState::Available(release.clone()));
+        let what = format!("{:?}", release.assets.iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>());
+        assert_eq!(window.ink("Install").is_some(), offered, "{what}: Install");
+        assert_eq!(window.ink("Open the release page").is_some(), !offered, "{what}: the release page");
+    }
+}
+
+#[test]
+fn the_release_page_opens_only_from_a_live_updater_and_a_failure_is_said() {
+    let release = release_without_window();
+    // Held (a demo): the press opens nothing.
+    let before = version::tests::tried();
+    let mut window = devassist_window(UpdateState::Available(release.clone()));
+    window.click(card_button(&window, "Open the release page").center(), 0.6);
+    assert_eq!(window.pages.panels.version().updater().state(), &UpdateState::Available(release.clone()));
+    assert_eq!(version::tests::tried(), before, "a held updater opened a page");
+    // Live: through the seam, once; what it could not do is said in the card in the danger colour.
+    let live = Version::held(UpdateState::Available(release.clone())).live_with(version::tests::refused());
+    let mut window = devassist_window_over(Session::demo(demo::repos()), live);
+    window.click(card_button(&window, "Open the release page").center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(version::tests::tried().1, before.1 + 1, "the page was not asked for once");
+    let (_, colour) = window.ink(version::tests::REFUSED).expect("the failure is not said");
+    assert_eq!(colour, crate::theme::palette(Mode::Light).danger_small);
+}
+
+#[test]
+fn the_status_bar_says_the_news_with_a_capital_and_a_click_opens_devassist() {
+    assert_eq!(version::notice_words("version 9.0.0 is out"), "Version 9.0.0 is out");
+    assert_eq!(version::notice_words("version 9.0.0 runs after a restart"), "Version 9.0.0 runs after a restart");
+    // The core's own words stay as the terminal app says them.
+    let held = Updater::held(Program::Window, UpdateState::Available(demo::release()));
+    assert_eq!(held.notice().as_deref(), Some("version 0.7.0 is out"));
+    for (state, news) in [
+        (UpdateState::Available(demo::release()), Some("Version 0.7.0 is out")),
+        (UpdateState::Installed(demo::NEWER_VERSION.to_owned()), Some("Version 0.7.0 runs after a restart")),
+        (UpdateState::Current, None),
+        (UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()), None),
+    ] {
+        let mut window = demo_window();
+        window.pages.panels.hold_version(state.clone());
+        window.frame(0.01, Vec::new());
+        let status = window.layout().status;
+        let drawn = news.and_then(|news| window.ink(news));
+        assert_eq!(drawn.is_some(), news.is_some(), "{state:?}");
+        let Some((at, _)) = drawn else { continue };
+        assert!(status.contains(at) && at.x > status.center().x, "{state:?}: the news is not at the status bar's right end");
+        let before = page_state(&window);
+        window.click(pos2(at.x + 10.0, status.center().y), 0.6);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "{state:?}: the click did not open the card");
+        assert_eq!(page_state(&window), before, "{state:?}: the click reached the page");
+        // Under Settings the news takes no press: the click lands on the scrim, which closes Settings.
+        window.pages.panels.ask(Panel::Settings(Category::Appearance));
+        window.frame(0.01, Vec::new());
+        window.click(pos2(at.x + 10.0, status.center().y), 0.6);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.pages.panels.open(), None, "{state:?}: the news was pressed under Settings");
+    }
+}
+
+#[test]
+fn restart_waits_for_the_running_work_then_settles_closes_the_session_and_starts_the_new_version() {
+    let installed = || UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    let live = || Version::held(installed()).live_with(version::tests::agreeing());
+    let mut window = devassist_window_over(Session::demo(demo::repos()), live());
+    let before = version::tests::tried();
+    // Work waits: the button is off, says so, takes no press and no keyboard.
+    window.session.repos_mut().unwrap().queue.push_back(Queued::Refresh);
+    window.frame(0.01, Vec::new());
+    assert!(window.ink(version::WAITS).is_some() && window.ink("Restart now").is_none(), "the button does not say it waits");
+    window.click(card_button(&window, "Restart now").center(), 0.6);
+    for _ in 0..8 {
+        press(&mut window, Key::Tab, None);
+        assert_ne!(focused(&window), Some(version::button_id(0)), "Tab reached the button that is off");
+    }
+    assert_eq!(version::tests::tried(), before, "a program was started while work waits");
+    assert!(!window.session.repos().unwrap().should_quit && !closed(&window));
+    // The work is done: a title half typed is saved, the session closes, the new version starts with this one's options,
+    // and the window closes.
+    window.session.repos_mut().unwrap().queue.clear();
+    window.frame(0.01, Vec::new());
+    for _ in 0..6 {
+        if focused(&window) == Some(devassist::field_id()) {
+            break;
+        }
+        press(&mut window, Key::Tab, None);
+    }
+    type_text(&mut window, "Desk");
+    window.click(card_button(&window, "Restart now").center(), 0.6);
+    let repos = window.session.repos().unwrap();
+    assert_eq!(repos.custom_title.as_deref(), Some("Desk"), "the half-typed title was lost");
+    assert!(repos.should_quit, "the session was not closed");
+    assert_eq!(version::tests::tried().0, before.0 + 1, "the new version was not started once");
+    let (exe, args) = devassist_core::update::restart_command().unwrap();
+    assert_eq!(version::tests::started(), Some((exe, args)), "not started as `update::restart_command` says");
+    assert!(closed(&window), "the window did not close");
+    // A start that fails is said in the card, and the window stays.
+    let refused = Version::held(installed()).live_with(version::tests::refused());
+    let mut window = devassist_window_over(Session::demo(demo::repos()), refused);
+    window.click(card_button(&window, "Restart now").center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert!(window.ink(version::tests::REFUSED).is_some(), "the failed start is not said");
+    assert!(!closed(&window), "the window closed");
+    // A held updater (a demo) never restarts.
+    let before = version::tests::tried();
+    let mut window = devassist_window(installed());
+    window.click(card_button(&window, "Restart now").center(), 0.6);
+    assert_eq!(version::tests::tried(), before);
+    assert!(!window.session.repos().unwrap().should_quit && !closed(&window));
+}
+
+#[test]
+fn nothing_looks_for_an_update_in_a_demo_a_picture_a_frame_log_or_with_no_update_check() {
+    use crate::launch::Launch;
+    use version::Start;
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    let live = |update_check: bool| {
+        let settings = devassist_core::config::Settings { update_check, ..devassist_core::repos::state::testing::test_settings() };
+        Session::Live(Box::new(devassist_core::repos::state::Repos::offline(settings)))
+    };
+    let picture = Launch { screenshot: Some(std::env::temp_dir().join("devassist-gui-never-written.png")), ..Launch::default() };
+    let demo_launch = Launch { demo: true, ..Launch::default() };
+    let bench = Launch { demo: true, bench: Some(std::env::temp_dir().join("devassist-gui-never-written.log")), ..Launch::default() };
+    let no_check = Launch { no_update_check: true, ..Launch::default() };
+    let cases = [
+        ("a demo", &demo_launch, Session::demo(demo::repos()), Start::Held),
+        ("a picture", &picture, live(true), Start::Held),
+        ("a frame log", &bench, Session::demo(demo::repos()), Start::Held),
+        ("--no-update-check", &no_check, live(true), Start::Live { look: false }),
+        ("look at start off", &Launch::default(), live(false), Start::Live { look: false }),
+        ("a broken settings file", &Launch::default(), Session::Broken("x".to_owned()), Start::Live { look: false }),
+        ("a window looked at", &Launch::default(), live(true), Start::Live { look: true }),
+    ];
+    for (what, launch, mut session, start) in cases {
+        assert_eq!(version::start_for(launch, &session), start, "{what}");
+        let mut panels = Panels::for_launch(launch);
+        panels.start_update(launch, &session);
+        assert_eq!(panels.version().live(), start != Start::Held, "{what}");
+        // A test build's updater is held whatever the start: it never looks.
+        assert_eq!(panels.version().updater().state(), &UpdateState::Unknown, "{what}");
+        assert_eq!(panels.tick_version(), (false, None), "{what}");
+        session.close();
+    }
+    assert_eq!(demo::tests::reached_now(), before, "a program ran, the network was asked, or the disk read");
+}
+
+#[test]
+fn try_again_looks_again_and_each_failure_says_the_cores_words_and_leaves_nothing_half_shown() {
+    let reasons = [
+        "could not reach GitHub: connection refused".to_owned(),
+        format!("Version {} has no download for this system. Get it from {}", demo::NEWER_VERSION, demo::release().page),
+        format!("Version {} has no checksum file, so the download cannot be verified.", demo::NEWER_VERSION),
+        demo::CHECKSUM_FAILED.to_owned(),
+        "could not write the download: the disk is full".to_owned(),
+        "could not move devassist.exe aside: Access is denied. (os error 5)".to_owned(),
+    ];
+    let danger = crate::theme::palette(Mode::Light).danger_small;
+    for reason in reasons {
+        let mut window = devassist_window(UpdateState::Failed(reason.clone()));
+        let (_, colour) = window.ink(&reason).unwrap_or_else(|| panic!("{reason}: not said"));
+        assert_eq!(colour, danger, "{reason}");
+        assert!(window.ink("That did not work.").is_some(), "{reason}");
+        window.click(card_button(&window, "Try again").center(), 0.6);
+        assert_eq!(window.pages.panels.version().done, [version::Asked::Look], "{reason}: Try again did not look");
+        // The look under way: the card says so, and nothing of the failure stays.
+        window.pages.panels.version_mut().updater_mut().state = UpdateState::Checking;
+        window.frame(0.01, Vec::new());
+        assert!(window.ink("Looking for a newer version…").is_some(), "{reason}");
+        for gone in [reason.as_str(), "That did not work.", "Try again"] {
+            assert!(window.ink(gone).is_none(), "{reason}: {gone} is still shown");
+        }
+    }
+}
+
+#[test]
+fn a_look_under_way_keeps_no_frames_coming_and_a_download_asks_for_them() {
+    let mut checking = Version::held(UpdateState::Checking).live_with(version::tests::refused());
+    let downloading = |live: bool| {
+        let held = Version::held(UpdateState::Installing { release: demo::release(), done: 1, total: 2 });
+        if live { held.live_with(version::tests::refused()) } else { held }
+    };
+    assert_eq!(checking.tick(), (false, None), "a look under way keeps the window awake");
+    assert_eq!(downloading(true).tick(), (false, Some(crate::theme::TICK_BUSY)), "a download asks for no frames");
+    assert_eq!(downloading(false).tick(), (false, None), "a held download (a demo's) asks for frames");
+    // The card at rest, in each state: no frame asked for.
+    for state in every_state() {
+        let mut window = Running::new(true, true, Session::demo(demo::repos()));
+        window.pages.panels.hold_version(state.clone());
+        window.pages.panels.ask(Panel::Settings(Category::DevAssist));
+        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+            window.frame(after, Vec::new());
+        }
+        assert!(shows_settings(&window));
+        assert!(!window.repaint, "{state:?}: the card at rest asks for frames");
+    }
+}
+
+/// Gives the title's field the keyboard by Tab and empties it.
+fn into_title(window: &mut Running) {
+    for _ in 0..8 {
+        if focused(window) == Some(devassist::field_id()) {
+            break;
+        }
+        press(window, Key::Tab, None);
+    }
+    assert_eq!(focused(window), Some(devassist::field_id()), "Tab did not reach the title");
+    for _ in 0..(window.pages.panels.title_draft().text.chars().count() + 2) {
+        press(window, Key::Backspace, None);
+    }
+    assert_eq!(window.pages.panels.title_draft().text, "", "the field is not empty");
+}
+
+#[test]
+fn the_title_saves_on_enter_or_when_the_field_loses_the_keyboard_and_esc_puts_the_old_value_back() {
+    let mut window = devassist_window(UpdateState::Current);
+    let title = |window: &Running| {
+        let repos = window.session.repos().unwrap();
+        (repos.title.clone(), repos.custom_title.clone())
+    };
+    assert!(window.ink(devassist::TITLE).is_some() && window.ink(devassist_core::repos::form::Field::Title.hint()).is_some());
+    // Empty, the field shows the default as its hint.
+    into_title(&mut window);
+    window.frame(0.01, Vec::new());
+    // (The category's row says "DevAssist" too: the field is drawn after it, so its hint is the last one painted.)
+    let (hint, _) = window.ink(devassist_core::config::APP_NAME).expect("no DevAssist drawn");
+    assert!(devassist_places(&window).field.contains(hint), "the default is not the field's hint");
+    // Enter saves, once.
+    type_text(&mut window, "Desk");
+    let was = stamp(&window);
+    press(&mut window, Key::Enter, None);
+    assert_eq!((title(&window), stamp(&window)), (("Desk".to_owned(), Some("Desk".to_owned())), was + 1));
+    // Esc puts the old value back; Settings stays.
+    into_title(&mut window);
+    type_text(&mut window, "Tools");
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    let draft = window.pages.panels.title_draft();
+    assert_eq!((draft.text.as_str(), draft.editing), ("Desk", false));
+    assert_eq!(title(&window).1.as_deref(), Some("Desk"));
+    assert!(window.pages.panels.open().is_some(), "Esc closed Settings");
+    // Losing the keyboard (Tab) saves.
+    into_title(&mut window);
+    type_text(&mut window, "Bench");
+    press(&mut window, Key::Tab, None);
+    window.frame(0.01, Vec::new());
+    assert_eq!(title(&window).1.as_deref(), Some("Bench"), "the field that lost the keyboard did not save");
+    // Empty is the default.
+    into_title(&mut window);
+    press(&mut window, Key::Enter, None);
+    assert_eq!(title(&window), (devassist_core::config::APP_NAME.to_owned(), None));
+}
+
+#[test]
+fn a_half_typed_title_is_saved_whichever_way_it_goes_and_kept_when_the_window_loses_its_focus() {
+    let other_category = |window: &mut Running| window.click(settings_places(window).rows[Category::GitHub.index()].center(), 0.6);
+    for typed in ["Desk", ""] {
+        let expected = (!typed.is_empty()).then(|| typed.to_owned());
+        for away in [Some(Away::Close), Some(Away::Scrim), Some(Away::Dialog), None] {
+            let mut window = devassist_window(UpdateState::Current);
+            window.session.repos_mut().unwrap().set_title_text("Before").unwrap();
+            window.frame(0.01, Vec::new());
+            into_title(&mut window);
+            type_text(&mut window, typed);
+            let was = stamp(&window);
+            if let Some(away) = away {
+                go_away(&mut window, away);
+            } else {
+                other_category(&mut window);
+                window.frame(0.01, Vec::new());
+            }
+            let what = format!("{away:?} with {typed:?}");
+            assert_eq!((window.session.repos().unwrap().custom_title.clone(), stamp(&window)), (expected.clone(), was + 1), "{what}");
+            let draft = window.pages.panels.title_draft();
+            assert!(!draft.editing && draft.error.is_none(), "{what}: the field still holds what was typed");
+        }
+    }
+    // The window loses its focus: the text stays, nothing is saved; Settings closed later, it is saved.
+    let mut window = devassist_window(UpdateState::Current);
+    into_title(&mut window);
+    type_text(&mut window, "Desk");
+    let was = stamp(&window);
+    go_away(&mut window, Away::Unfocused);
+    window.frame(0.01, vec![Event::WindowFocused(true)]);
+    window.frame(0.01, Vec::new());
+    let draft = window.pages.panels.title_draft();
+    assert_eq!((draft.text.as_str(), draft.editing, stamp(&window)), ("Desk", true, was), "the field changed or saved");
+    assert_ne!(focused(&window), Some(devassist::field_id()), "the field keeps the keyboard");
+    go_away(&mut window, Away::Close);
+    assert_eq!(window.session.repos().unwrap().custom_title.as_deref(), Some("Desk"), "not settled on close");
+    // A window that closes saves it too.
+    let mut window = devassist_window(UpdateState::Current);
+    into_title(&mut window);
+    type_text(&mut window, "Shut");
+    window.pages.panels.settle_now(&mut window.session);
+    assert_eq!(window.session.repos().unwrap().custom_title.as_deref(), Some("Shut"));
+}
+
+#[test]
+fn the_switch_saves_look_at_start_once_per_press() {
+    let mut window = devassist_window(UpdateState::Current);
+    let on = window.session.repos().unwrap().update_check();
+    for turn in [!on, on] {
+        let was = stamp(&window);
+        window.click(devassist_places(&window).switch.center(), 0.6);
+        assert_eq!((window.session.repos().unwrap().update_check(), stamp(&window)), (turn, was + 1));
+    }
+    assert!(window.ink(devassist::LOOK_AT_START).is_some() && window.ink(devassist::LOOK_ABOUT).is_some());
+}
+
+#[test]
+fn open_the_settings_file_says_there_is_none_yet_and_opens_nothing_in_a_demo() {
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    // A live session whose settings file was never written.
+    let mut repos = devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings());
+    devassist_core::repos::state::testing::hold_github(&mut repos);
+    assert!(!repos.config_path.exists());
+    let mut window = devassist_window_over(Session::Live(Box::new(repos)), Version::default());
+    window.click(devassist_places(&window).open.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.said.as_deref(), Some(devassist::NO_FILE_YET));
+    assert!(window.ink(devassist::NO_FILE_YET).is_some(), "the sentence is not drawn");
+    window.session.close();
+    // A demo: nothing.
+    let mut window = devassist_window(UpdateState::Current);
+    window.click(devassist_places(&window).open.center(), 0.6);
+    assert_eq!(window.pages.panels.said, None);
+    assert_eq!(demo::tests::reached_now(), before, "a program ran, the network was asked, or the disk read");
+}
+
+#[test]
+fn the_settings_files_path_is_cut_in_the_middle_to_fit() {
+    let long = std::env::temp_dir().join("a folder with a rather long name for the settings").join("and another one under it").join("devassist.toml");
+    let settings = devassist_core::config::Settings { config_path: long.clone(), ..devassist_core::repos::state::testing::test_settings() };
+    let mut repos = devassist_core::repos::state::Repos::offline(settings);
+    devassist_core::repos::state::testing::hold_github(&mut repos);
+    let mut window = Running::new(false, true, Session::Live(Box::new(repos)));
+    window.size = vec2(MIN_WINDOW[0], MIN_WINDOW[1]);
+    window.pages.panels.ask(Panel::Settings(Category::DevAssist));
+    for after in [0.0, 0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    let places = devassist_places(&window);
+    let full = long.display().to_string();
+    assert!(places.path.contains('…') && places.path.chars().count() < full.chars().count(), "not cut: {}", places.path);
+    assert!(places.path.ends_with("devassist.toml"), "the file's name is cut: {}", places.path);
+    assert!(window.ink(&places.path).is_some(), "the cut path is not drawn");
+    let file = &places.lines[2];
+    assert!(file.about.size().x <= file.words.width() + 1e-3, "the cut path does not fit");
+    assert!(file.words.right() < places.open.left(), "the path runs under the button");
+    window.session.close();
+}
+
+#[test]
+fn long_release_notes_scroll_inside_the_card_and_the_detail_stays() {
+    let mut release = demo::release();
+    release.notes = (1..=30).map(|line| format!("Change number {line}.")).collect::<Vec<_>>().join("\n");
+    let mut window = devassist_window(UpdateState::Available(release));
+    // A window low enough that the detail does not fit either: the wheel could move both.
+    window.size = vec2(960.0, 400.0);
+    for after in [0.1, 0.1] {
+        window.frame(after, Vec::new());
+    }
+    assert!(devassist_places(&window).height > settings_places(&window).content.height(), "the detail fits: nothing to test");
+    let lines = devassist_places(&window).card.lines.expect("no notes");
+    assert!((lines.view.height() - crate::theme::VERSION_NOTES_MOST).abs() < 1e-3 && lines.most > 0.0, "the notes are not cut to the card");
+    for _ in 0..10 {
+        window.frame(0.05, vec![Event::PointerMoved(lines.view.center()), crate::dialogs::testing::wheel(-200.0)]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    let scrolled = window.pages.panels.devassist.notes_scroll;
+    assert!((scrolled - lines.most).abs() < 1e-3, "the notes scrolled {scrolled} of {}", lines.most);
+    assert!(window.pages.panels.scroll().abs() < 1e-3, "the detail scrolled with the notes");
+    // Over the rows under the card, the wheel moves the detail.
+    // (The card's headline: in view, and not over the notes.)
+    let below = devassist_places(&window).card.headline.1 + vec2(4.0, 4.0);
+    for _ in 0..10 {
+        window.frame(0.05, vec![Event::PointerMoved(below), crate::dialogs::testing::wheel(-200.0)]);
+    }
+    for _ in 0..10 {
+        window.frame(0.1, Vec::new());
+    }
+    assert!(window.pages.panels.scroll() > 0.0, "the detail did not scroll");
+    // Another state: the notes start at their top again.
+    window.pages.panels.version_mut().updater_mut().state = UpdateState::Current;
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.devassist.notes_scroll.abs() < 1e-3);
+}
+
+#[test]
+fn a_demo_shown_with_the_card_holds_its_updater_in_the_shows_state() {
+    use crate::launch::Launch;
+    for name in [demo::SETTINGS_DEVASSIST, demo::VERSION_AVAILABLE, demo::VERSION_INSTALLING, demo::VERSION_INSTALLED, demo::VERSION_FAILED] {
+        let launch = Launch { demo: true, show: Some(name.to_owned()), ..Launch::default() };
+        let session = Session::start(Err("ignored in a demo".into()), &launch);
+        let mut panels = Panels::for_launch(&launch);
+        panels.start_update(&launch, &session);
+        assert_eq!(panels.open(), Some(Panel::Settings(Category::DevAssist)), "{name}");
+        assert!(!panels.version().live(), "{name}: the demo's updater is not held");
+        assert_eq!(Some(panels.version().updater().state().clone()), demo::version_shown(name), "{name}");
+    }
+}
+
+#[test]
+fn the_demo_walks_devassist_and_nothing_is_reached() {
+    let _live = crate::session::tests::live_git();
+    let before = demo::tests::reached_now();
+    let tried = version::tests::tried();
+    // Every button of the card in each of its states.
+    for (state, label) in [
+        (UpdateState::Current, "Look again"),
+        (UpdateState::Available(demo::release()), if devassist_core::update::SYSTEM_HAS_DOWNLOADS { "Install" } else { "Open the release page" }),
+        (UpdateState::Available(release_without_window()), "Open the release page"),
+        (UpdateState::Installed(demo::NEWER_VERSION.to_owned()), "Restart now"),
+        (UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()), "Try again"),
+    ] {
+        let mut window = devassist_window(state.clone());
+        window.click(card_button(&window, label).center(), 0.6);
+        window.frame(0.01, Vec::new());
+        assert_eq!(window.pages.panels.version().updater().state(), &state, "{label}: the held updater changed");
+        assert!(!closed(&window) && window.pages.panels.version().said().is_none(), "{label}");
+    }
+    // The switch, the title (Enter, Esc), "Open the settings file", and the status bar's news.
+    let mut window = devassist_window(UpdateState::Available(demo::release()));
+    let places = devassist_places(&window);
+    window.click(places.switch.center(), 0.6);
+    into_title(&mut window);
+    type_text(&mut window, "Desk");
+    press(&mut window, Key::Enter, None);
+    into_title(&mut window);
+    type_text(&mut window, "Tools");
+    press(&mut window, Key::Escape, None);
+    window.click(devassist_places(&window).open.center(), 0.6);
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none());
+    let (at, _) = window.ink("Version 0.7.0 is out").expect("no news");
+    window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)));
+    let repos = window.session.repos().unwrap();
+    assert_eq!(repos.custom_title.as_deref(), Some("Desk"), "the walk did not press what it pressed");
+    assert!(repos.work_held() && !repos.busy && repos.queue.is_empty(), "the demo's work is no longer held");
+    assert!(!repos.config_path.exists(), "the demo wrote its settings");
+    assert_eq!(version::tests::tried(), tried, "a program was started or a page opened");
+    assert_eq!(demo::tests::reached_now(), before, "a program ran, the network was asked, or the disk read");
 }

@@ -1,8 +1,10 @@
 //! The `DevAssist` window.
 //!
-//! `devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--demo [--show NAME]]`
+//! `devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--no-update-check] [--demo [--show NAME]]`
 //!
 //! `--page NAME` opens the window on that page (home, repositories, queue, last-update) instead of Repositories.
+//!
+//! `--no-update-check` does not look for a newer version at this start, as the terminal app's option of that name.
 //!
 //! `--no-motion` draws every change at its end at once, nothing in the window moving; a `--screenshot` run is
 //! drawn so too.

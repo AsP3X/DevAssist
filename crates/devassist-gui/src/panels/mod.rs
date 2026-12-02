@@ -19,17 +19,22 @@
 //! it.
 //!
 //! In this step only Settings is drawn, with its categories, Appearance ([`appearance`]), GitHub ([`github`]), Updating
-//! ([`updating`]) and the empty detail of `DevAssist` (a later step fills it). A text field of GitHub or Updating that
-//! holds something not saved when Settings closes, shows another category, gives way to a dialog of the core's, or the
-//! window loses its focus is saved when it is right and dropped when it is not ([`after`] settles it). Go to a tool and
-//! Help ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing
-//! (Tasks 7 and 8 of the plan build them).
+//! ([`updating`]) and `DevAssist` ([`devassist`], with the version card of [`version`]). A text field of GitHub, Updating
+//! or `DevAssist` that holds something not saved when Settings closes, shows another category, or gives way to a dialog
+//! of the core's is saved when it is right and dropped when it is not ([`after`] settles it). Go to a tool and Help
+//! ([`Panel::Palette`], [`Panel::Help`]) are known here but not built yet: asking for them does nothing (Tasks 7 and 8
+//! of the plan build them).
+//!
+//! [`Panels`] also keeps the window's updater ([`version::Version`]), not the session: "Read it again" makes a new
+//! session, and a download under way must not be lost with the old one.
 
 pub mod appearance;
+pub mod devassist;
 pub mod github;
 mod rows;
 mod settings;
 pub mod updating;
+pub mod version;
 
 use egui::{Context, Event, Id, LayerId, Modifiers};
 
@@ -110,8 +115,8 @@ pub enum Panel {
     Help,
 }
 
-/// Which of the window's overlays is open, and what each keeps between frames.
-#[derive(Clone, Debug, Default)]
+/// Which of the window's overlays is open, and what each keeps between frames; and the window's updater.
+#[derive(Debug, Default)]
 pub struct Panels {
     /// The panel the window shows, if any.
     open: Option<Panel>,
@@ -132,6 +137,10 @@ pub struct Panels {
     github: github::State,
     /// Updating's field of minutes.
     updating: updating::Draft,
+    /// `DevAssist`'s title field and the scroll of the card's lines.
+    devassist: devassist::State,
+    /// The window's updater and what the card's last press could not do.
+    version: version::Version,
 }
 
 impl Panels {
@@ -142,21 +151,66 @@ impl Panels {
     }
 
     /// The panels a window started with `launch` begins with: Settings open in a demo shown with `--show settings` or
-    /// `--show settings-broken` (on Appearance), `--show settings-github` (on GitHub) or `--show settings-updating` (on
-    /// Updating); reading and opening the file `--config` names (else the usual one), nothing in a demo.
+    /// `--show settings-broken` (on Appearance), `--show settings-github` (on GitHub), `--show settings-updating` (on
+    /// Updating), `--show settings-devassist` or one of the `--show version-…` (on `DevAssist`, its updater held in what
+    /// the show says: `demo::version_shown`); reading and opening the file `--config` names (else the usual one), nothing
+    /// in a demo. The updater is held until [`Panels::start_update`].
     #[must_use]
     pub fn for_launch(launch: &crate::launch::Launch) -> Panels {
         let mut panels = Panels { overrides: launch.overrides(), ..Panels::new(Reload::of(launch)) };
         let shown = launch.show.as_deref().filter(|name| launch.demo && crate::demo::PANEL_SHOWS.contains(name));
         if let Some(name) = shown {
+            let held = crate::demo::version_shown(name);
             let category = match name {
                 crate::demo::SETTINGS_GITHUB => Category::GitHub,
                 crate::demo::SETTINGS_UPDATING => Category::Updating,
+                _ if held.is_some() => Category::DevAssist,
                 _ => Category::Appearance,
             };
+            if let Some(state) = held {
+                panels.hold_version(state);
+            }
             panels.ask(Panel::Settings(category));
         }
         panels
+    }
+
+    /// Starts the updater of a window started with `launch` over `session` (`version::start_for`): in a window that is
+    /// looked at, the core's own, which clears away what an update left and looks quietly when the settings say so and
+    /// `--no-update-check` was not given; held (as it is) in a demo, a picture and a frame log.
+    pub fn start_update(&mut self, launch: &crate::launch::Launch, session: &Session) {
+        if version::start_for(launch, session) != version::Start::Held {
+            self.version = version::Version::start(launch, session);
+        }
+    }
+
+    /// Holds the updater in `state`: it never looks or installs (a demo's version card, a picture of it).
+    pub fn hold_version(&mut self, state: devassist_core::update::UpdateState) {
+        self.version = version::Version::held(state);
+    }
+
+    /// The window's updater.
+    #[must_use]
+    pub fn version(&self) -> &version::Version {
+        &self.version
+    }
+
+    /// The window's updater, for the tests.
+    #[cfg(test)]
+    pub(crate) fn version_mut(&mut self) -> &mut version::Version {
+        &mut self.version
+    }
+
+    /// The news about a newer version for the status bar's right end, while there is one ("Version 9.0.0 is out").
+    #[must_use]
+    pub fn version_notice(&self) -> Option<String> {
+        self.version.notice()
+    }
+
+    /// Takes in what the updater's threads sent: whether something changed, and how soon to look again
+    /// (`version::Version::tick`).
+    pub fn tick_version(&mut self) -> (bool, Option<std::time::Duration>) {
+        self.version.tick()
     }
 
     /// The panel the window shows, if any.
@@ -210,12 +264,14 @@ impl Panels {
         &self.reload
     }
 
-    /// Settles what the fields of GitHub and Updating hold, whatever is shown, for a window that closes: what is right
-    /// is saved in `session`, what is not is dropped. A right one the core could not write is said on the status line.
+    /// Settles what the fields of GitHub, Updating and `DevAssist` hold, whatever is shown, for a window that closes (or
+    /// restarts into a new version): what is right is saved in `session`, what is not is dropped. A right one the core
+    /// could not write is said on the status line.
     pub fn settle_now(&mut self, session: &mut Session) {
         if let Some(repos) = session.repos_mut() {
             github::settle(&mut self.github, repos);
             updating::settle(&mut self.updating, repos);
+            devassist::settle(&mut self.devassist.draft, repos);
         }
     }
 
@@ -239,6 +295,12 @@ impl Panels {
             }
             Category::Appearance | Category::DevAssist => {}
         }
+    }
+
+    /// What `DevAssist`'s title field holds, for the tests.
+    #[cfg(test)]
+    pub(crate) fn title_draft(&self) -> &devassist::Draft {
+        &self.devassist.draft
     }
 }
 
@@ -341,6 +403,8 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
     sync(ctx, panels);
     // A field of a category no longer shown (Settings closed by a dialog of the core's, say) is settled first.
     settle(ctx, session, panels);
+    // DevAssist, while something is loaded: in the frame it comes, the updater looks (a held one does not).
+    panels.version.showing(panels.open == Some(Panel::Settings(Category::DevAssist)) && session.repos().is_some());
     let Some(open) = panels.open else { return };
     let window = ctx.content_rect();
     // Settings' places do not depend on its category: one changed since the plan is drawn on the planned places.
@@ -368,6 +432,7 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
         github::View::of(repos)
     });
     let updating_view = session.repos().filter(|_| category == Category::Updating).map(updating::View::of);
+    let devassist_view = session.repos().filter(|_| category == Category::DevAssist).map(|repos| devassist::View::of(repos, &panels.version));
     let mut asked = Vec::new();
     overlay::show(ctx, |ui| {
         let scrim = overlay::shield(ui, window, shield_id());
@@ -377,18 +442,21 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
             overlay::glass(ui, drawn);
             overlay::pane(ui, pane, Id::unique("panel-pane"));
             ui.set_clip_rect(pane);
-            let detail = match (&state, &github_view, updating_view) {
+            let detail = match (&state, &github_view, updating_view, &devassist_view) {
                 (Some(state), ..) => settings::Detail::Appearance(settings::Appearance { state, textures: textures.as_deref().map(Vec::as_slice) }),
-                (None, Some(view), _) => settings::Detail::GitHub(view, &mut panels.github),
-                (None, None, Some(view)) => settings::Detail::Updating(view, &mut panels.updating),
-                (None, None, None) => settings::Detail::Empty,
+                (None, Some(view), ..) => settings::Detail::GitHub(view, &mut panels.github),
+                (None, None, Some(view), _) => settings::Detail::Updating(view, &mut panels.updating),
+                (None, None, None, Some(view)) => settings::Detail::DevAssist(view, &mut panels.devassist),
+                (None, None, None, None) => settings::Detail::Empty,
             };
             asked = settings::show(ui, &plan.0, palette, (panels.said.as_deref(), scrim), detail, &mut panels.scroll);
         });
     });
-    let set = asked.iter().any(|did| matches!(did, settings::Asked::Set(_) | settings::Asked::GitHub(_) | settings::Asked::Updating(_)));
+    let set = asked.iter().any(|did| {
+        matches!(did, settings::Asked::Set(_) | settings::Asked::GitHub(_) | settings::Asked::Updating(_) | settings::Asked::DevAssist(_))
+    });
     for did in asked {
-        do_asked(did, session, panels);
+        do_asked(ctx, did, session, panels);
     }
     // Closed, or on another category now: what a field holds is settled in this frame.
     settle(ctx, session, panels);
@@ -403,14 +471,17 @@ pub fn after(ctx: &Context, planned: Option<Plan>, session: &mut Session, drawn:
 }
 
 /// Does what a press or a key in Settings asked: closes it, shows another category, opens the settings file with the
-/// system's own program (nothing while the core holds its work, as in a demo), or reads the file again.
-fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
+/// system's own program (nothing while the core holds its work, as in a demo), reads the file again, calls a setter, or
+/// does what a button of the version card asked.
+fn do_asked(ctx: &Context, did: settings::Asked, session: &mut Session, panels: &mut Panels) {
     match did {
         settings::Asked::Close => panels.close(),
         settings::Asked::Show(category) => panels.ask(Panel::Settings(category)),
-        settings::Asked::OpenFile => {
-            if let Some(path) = settings_file(session, &panels.reload) {
-                panels.said = devassist_core::sys::open::file(&path).err();
+        settings::Asked::OpenFile | settings::Asked::DevAssist(devassist::Asked::OpenFile) => open_file(session, panels),
+        settings::Asked::DevAssist(devassist::Asked::Card(asked)) => card_asked(ctx, asked, session, panels),
+        settings::Asked::DevAssist(asked) => {
+            if let Some(repos) = session.repos_mut() {
+                panels.said = devassist::apply(&asked, repos, &mut panels.devassist.draft).err();
             }
         }
         settings::Asked::ReadAgain => session.read_again(&panels.reload),
@@ -432,14 +503,44 @@ fn do_asked(did: settings::Asked, session: &mut Session, panels: &mut Panels) {
     }
 }
 
-/// Settles what the fields of GitHub and Updating hold when their category is not shown (Settings closed, another
+/// Opens the settings file with the system's own program: nothing while the core holds its work (a demo, a picture).
+/// When there is no file yet (nothing was ever changed), says so in its own sentence ([`devassist::NO_FILE_YET`]).
+fn open_file(session: &Session, panels: &mut Panels) {
+    if let Some(path) = settings_file(session, &panels.reload) {
+        panels.said = if path.exists() { devassist_core::sys::open::file(&path).err() } else { Some(devassist::NO_FILE_YET.to_owned()) };
+    }
+}
+
+/// Does what a button of the version card asked: looks, installs or opens the release page (`version::Version::apply`);
+/// "Restart now" only while no work runs or waits and the updater is the core's own and has installed a version: then
+/// the fields are settled, the session closes as on a normal close, the new version starts with this one's options
+/// (`update::restart_command`) and this window closes. What could not be done is said in the card, and the window stays.
+fn card_asked(ctx: &Context, asked: version::Asked, session: &mut Session, panels: &mut Panels) {
+    if asked != version::Asked::Restart {
+        panels.version.apply(asked);
+        return;
+    }
+    #[cfg(test)]
+    panels.version.done.push(asked);
+    let working = session.repos().is_some_and(|repos| repos.running_len() > 0);
+    if working || !panels.version.may_restart() {
+        return;
+    }
+    panels.settle_now(session);
+    session.close();
+    if panels.version.restart(devassist_core::update::restart_command()).is_ok() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+/// Settles what the fields of GitHub, Updating and `DevAssist` hold when their category is not shown (Settings closed, another
 /// category, a dialog of the core's took the overlay): what is right is saved, what is not is dropped. With nothing
 /// loaded there is nothing to save: they are emptied. When the window loses its focus (no decision of the person's),
 /// a field shown keeps its text and its mistake and saves nothing: it only gives up the keyboard.
 fn settle(ctx: &Context, session: &mut Session, panels: &mut Panels) {
     let away = ctx.input(|input| !input.focused || input.events.iter().any(|event| matches!(event, Event::WindowFocused(false))));
     let shown = |category| panels.open == Some(Panel::Settings(category));
-    let (github_shown, updating_shown) = (shown(Category::GitHub), shown(Category::Updating));
+    let (github_shown, updating_shown, devassist_shown) = (shown(Category::GitHub), shown(Category::Updating), shown(Category::DevAssist));
     if let Some(repos) = session.repos_mut() {
         if !github_shown {
             github::settle(&mut panels.github, repos);
@@ -447,14 +548,19 @@ fn settle(ctx: &Context, session: &mut Session, panels: &mut Panels) {
         if !updating_shown {
             updating::settle(&mut panels.updating, repos);
         }
+        if !devassist_shown {
+            devassist::settle(&mut panels.devassist.draft, repos);
+        }
     } else {
         panels.github = github::State::default();
         panels.updating = updating::Draft::default();
+        panels.devassist = devassist::State::default();
     }
     if away {
         github::window_left(&mut panels.github);
         updating::window_left(&mut panels.updating);
-        let fields = [github::field_id(github::List::Accounts), github::field_id(github::List::Pinned), updating::field_id()];
+        devassist::window_left(&mut panels.devassist.draft);
+        let fields = [github::field_id(github::List::Accounts), github::field_id(github::List::Pinned), updating::field_id(), devassist::field_id()];
         ctx.memory_mut(|memory| {
             for field in fields {
                 memory.surrender_focus(field);

@@ -120,7 +120,12 @@ pub fn focus_moved(ui: &Ui) -> bool {
 /// and, in the frame the keyboard goes to another control, brings `focused` (where the control with the keyboard is at
 /// the scroll it had) into view. Only then: the wheel may move away from the control that keeps the keyboard.
 pub fn steer(ui: &Ui, view: Rect, most: f32, scroll: &mut f32, focused: impl Fn(f32) -> Option<Rect>) {
-    if ui.rect_contains_pointer(view) {
+    steer_with(ui, (view, true), most, scroll, focused);
+}
+
+/// [`steer`], the wheel heard only when `wheel` (it is not while something inside the detail scrolls by it).
+pub fn steer_with(ui: &Ui, (view, wheel): (Rect, bool), most: f32, scroll: &mut f32, focused: impl Fn(f32) -> Option<Rect>) {
+    if wheel && ui.rect_contains_pointer(view) {
         *scroll -= ui.input(|input| input.smooth_scroll_delta().y);
     }
     *scroll = scroll.clamp(0.0, most);

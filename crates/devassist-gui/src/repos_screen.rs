@@ -1566,7 +1566,7 @@ mod tests {
         let layout = shell::layout(vec2(WINDOW[0], WINDOW[1]), true, true);
         let output = ctx.run_ui(input, |ui| {
             let (mut sidebar, mut page) = (true, shell::Page::Repositories);
-            shell::draw(ui, &layout, &mut sidebar, &mut page, shell::Shown { mode, listed: 0, status: Some(&shown_status), back: None });
+            shell::draw(ui, &layout, &mut sidebar, &mut page, shell::Shown { mode, listed: 0, status: Some(&shown_status), back: None, news: None });
         });
         let colour = output.shapes.iter().find_map(|clipped| match &clipped.shape {
             egui::Shape::Text(text) if text.galley.text() == shown_status.text => Some(text.fallback_color),

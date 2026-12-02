@@ -821,6 +821,9 @@ pub const CHIP_GAP: f32 = 6.0;
 pub const CHIP_ICON: f32 = 14.0;
 /// The field a chip row's "+" turns into: its width (not drawn; built to the chip's height). Tuning, not design.
 pub const CHIP_FIELD_WIDTH: f32 = 200.0;
+/// The version card at the top of `DevAssist` (not drawn; built to the sign-in panel's pattern, whose round, room and
+/// gaps it takes): the most height its release notes take before they scroll inside the card. Tuning, not design.
+pub const VERSION_NOTES_MOST: f32 = 120.0;
 /// A choice of a few options (the drawing's `choice`): its height, its ends round.
 pub const CHOICE_HEIGHT: f32 = 32.0;
 /// The room around a choice's options, inside it.

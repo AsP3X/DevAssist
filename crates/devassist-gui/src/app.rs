@@ -18,7 +18,7 @@ use crate::last_screen;
 use crate::launch::{self, Launch};
 use crate::motion;
 use crate::overlay;
-use crate::panels::{self, Panels};
+use crate::panels::{self, Category, Panel, Panels};
 use crate::queue_screen;
 use crate::repos_screen::{self, Screen};
 use crate::repos_view::Status;
@@ -205,13 +205,16 @@ impl App {
         let notice = window_warning(&settings);
         let session = Session::start(settings, launch);
         bench::mark("the session is started");
+        // The updater: the core's own in a window that is looked at (it may look quietly now), held otherwise.
+        let mut panels = Panels::for_launch(launch);
+        panels.start_update(launch, &session);
         App {
             baker,
             visuals: None,
             shot: launch.screenshot.clone().map(screenshot::Job::new),
             start: Instant::now(),
             session,
-            pages: Pages { page: launch.page(), sidebar_shown: !launch.sidebar_hidden, panels: Panels::for_launch(launch), ..Pages::default() },
+            pages: Pages { page: launch.page(), sidebar_shown: !launch.sidebar_hidden, panels, ..Pages::default() },
             dialogs: Dialogs::default(),
             notice,
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
@@ -238,8 +241,14 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // What the core's workers sent is taken in once a frame, and the next frame is asked for in time.
-        ctx.request_repaint_after(self.session.tick());
+        // What the core's workers sent is taken in once a frame, and the next frame is asked for in time; so is what the
+        // updater's threads sent (a download asks for frames while it runs, a look never keeps the window awake).
+        let (changed, soon) = self.pages.panels.tick_version();
+        let next = self.session.tick();
+        ctx.request_repaint_after(soon.map_or(next, |soon| soon.min(next)));
+        if changed {
+            ctx.request_repaint();
+        }
         if let Some(code) = self.shot.as_mut().and_then(|job| job.frame(ctx)) {
             // The picture is the whole job. The repositories are closed first (running git is asked to stop), then
             // the process leaves at once.
@@ -452,11 +461,15 @@ impl Pages {
         let status = notice.or_else(|| planned.status.clone()).or_else(|| repos_screen::status(session));
         // The queue's badge counts the whole list: what runs, with or without a job, and what waits.
         let listed = session.repos().map_or(0, Repos::running_len);
-        let shown = Shown { mode, listed, status: status.as_ref(), back: planned.title.as_deref() };
+        let news = self.panels.version_notice();
+        let shown = Shown { mode, listed, status: status.as_ref(), back: planned.title.as_deref(), news: news.as_deref() };
         let pressed = shell::draw(ui, &planned.layout, &mut self.sidebar_shown, &mut self.page, shown);
         let back = pressed.back;
         if pressed.foot == Some(shell::Foot::Settings) {
             apply(vec![shell::Command::Open(self.panels.settings())], session, &mut self.page, &mut self.panels);
+        }
+        if pressed.news {
+            apply(vec![shell::Command::Open(Panel::Settings(Category::DevAssist))], session, &mut self.page, &mut self.panels);
         }
         // Under an open overlay the screen has no keyboard and takes no press.
         let keys = !overlay::is_open(&ctx);
@@ -865,6 +878,8 @@ pub(crate) mod tests {
         pub(crate) clock: launch::Clock,
         /// The look the last frame showed.
         pub(crate) look: launch::Shown,
+        /// What the frames so far asked of the window itself (close it, say), in order.
+        pub(crate) commands: Vec<egui::ViewportCommand>,
     }
 
     /// How long one frame of a [`Running`] window took: its egui pass (the bake in it included), the bake alone, and the
@@ -903,6 +918,7 @@ pub(crate) mod tests {
                 // Noon, half an hour before one.
                 clock: launch::Clock::at(std::time::Duration::from_mins(12 * 60 + 30), 0),
                 look: launch::look(None, &launch::Overrides::default(), false, 12),
+                commands: Vec::new(),
             }
         }
 
@@ -949,6 +965,9 @@ pub(crate) mod tests {
             self.look = look;
             let pass = start.elapsed();
             self.delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
+            if let Some(viewport) = output.viewport_output.get(&egui::ViewportId::ROOT) {
+                self.commands.extend(viewport.commands.iter().cloned());
+            }
             self.repaint = self.delay.is_zero();
             self.wanted = wanted;
             if self.measure {

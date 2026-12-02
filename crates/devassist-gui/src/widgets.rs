@@ -256,7 +256,13 @@ pub fn ellipsis_in(painter: &Painter, text: &str, font: &FontId, room: f32) -> S
 /// `room` points in `font`; nothing when no shortening fits.
 #[must_use]
 pub fn path_to_fit(path: &str, font: &FontId, room: f32, ui: &Ui) -> String {
-    let fits = |candidate: &str| width(ui.painter(), candidate, font) <= room;
+    path_to_fit_in(ui.painter(), path, font, room)
+}
+
+/// [`path_to_fit`], measured with `painter`'s faces.
+#[must_use]
+pub fn path_to_fit_in(painter: &Painter, path: &str, font: &FontId, room: f32) -> String {
+    let fits = |candidate: &str| width(painter, candidate, font) <= room;
     if fits(path) {
         return path.to_owned();
     }

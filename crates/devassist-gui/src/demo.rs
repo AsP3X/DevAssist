@@ -571,9 +571,79 @@ pub const SETTINGS_BROKEN: &str = "settings-broken";
 pub const SETTINGS_GITHUB: &str = "settings-github";
 /// The name `--show` opens Settings by, over the demo, on Updating.
 pub const SETTINGS_UPDATING: &str = "settings-updating";
+/// The name `--show` opens Settings by, over the demo, on `DevAssist`: the version card says this is the latest version.
+pub const SETTINGS_DEVASSIST: &str = "settings-devassist";
+/// The name `--show` opens Settings by, on `DevAssist`, with a made-up newer version ([`release`]) available.
+pub const VERSION_AVAILABLE: &str = "version-available";
+/// The same, with the made-up version being downloaded: its bar part way.
+pub const VERSION_INSTALLING: &str = "version-installing";
+/// The same, with the made-up version installed: it runs after a restart.
+pub const VERSION_INSTALLED: &str = "version-installed";
+/// The same, with the made-up install failed, in the core's words for a download that did not match its checksum.
+pub const VERSION_FAILED: &str = "version-failed";
 /// The window's own overlays `--show` can open in a demo, by name: they need nothing of the demo's repositories (the
 /// window opens them, `panels::Panels::for_launch`), unlike [`SHOWS`].
-pub const PANEL_SHOWS: [&str; 4] = [SETTINGS, SETTINGS_BROKEN, SETTINGS_GITHUB, SETTINGS_UPDATING];
+pub const PANEL_SHOWS: [&str; 9] = [
+    SETTINGS,
+    SETTINGS_BROKEN,
+    SETTINGS_GITHUB,
+    SETTINGS_UPDATING,
+    SETTINGS_DEVASSIST,
+    VERSION_AVAILABLE,
+    VERSION_INSTALLING,
+    VERSION_INSTALLED,
+    VERSION_FAILED,
+];
+/// The made-up newer version of the demo's version card.
+pub const NEWER_VERSION: &str = "0.7.0";
+/// How much of the made-up download is done in `--show version-installing`, and its whole size, in bytes.
+pub const DOWNLOADED: (u64, u64) = (14_680_064, 24_117_248);
+/// The core's sentence for a download that did not match its checksum: the reason `--show version-failed` gives.
+pub const CHECKSUM_FAILED: &str = "The download does not match its checksum. Nothing was changed.";
+
+/// A made-up release of [`NEWER_VERSION`], with notes long enough to scroll in the card, the window's file and the
+/// terminal app's for Windows, and the checksum file. Nothing is fetched: it is never downloaded.
+#[must_use]
+pub fn release() -> devassist_core::update::Release {
+    use devassist_core::update::{Asset, Program, Release};
+    let asset = |name: String, size: u64| Asset { name: name.clone(), url: format!("https://example.invalid/{name}"), size };
+    let window = asset(Program::Window.asset_name(NEWER_VERSION), DOWNLOADED.1);
+    let terminal = asset(Program::Terminal.asset_name(NEWER_VERSION), DOWNLOADED.1 / 2);
+    let sums = asset("SHA256SUMS.txt".to_owned(), 256);
+    Release {
+        version: NEWER_VERSION.to_owned(),
+        notes: [
+            "Settings in the window: Appearance, GitHub, Updating and DevAssist.",
+            "The backdrop can follow the time of day.",
+            "Who is signed in to GitHub, and through what.",
+            "The version card: look, install and restart from the window.",
+            "Pull watched repositories every few minutes, set in the window.",
+            "The title in the top left can be changed.",
+            "Faster frames while a dialog is open.",
+            "Fixes: a field keeps its text when the window loses focus.",
+        ]
+        .join("\n"),
+        page: format!("https://github.com/{}/releases/tag/v{NEWER_VERSION}", devassist_core::update::REPOSITORY),
+        download: Some(terminal.clone()),
+        sums: Some(sums.clone()),
+        assets: vec![terminal, window, sums],
+    }
+}
+
+/// What the version card of the demo shows for the `--show` name `name`: this is the latest version on `DevAssist`, the
+/// made-up [`release`] available, downloading, installed or failed; `None` for a name that is no show of the card.
+#[must_use]
+pub fn version_shown(name: &str) -> Option<devassist_core::update::UpdateState> {
+    use devassist_core::update::UpdateState;
+    match name {
+        SETTINGS_DEVASSIST => Some(UpdateState::Current),
+        VERSION_AVAILABLE => Some(UpdateState::Available(release())),
+        VERSION_INSTALLING => Some(UpdateState::Installing { release: release(), done: DOWNLOADED.0, total: DOWNLOADED.1 }),
+        VERSION_INSTALLED => Some(UpdateState::Installed(NEWER_VERSION.to_owned())),
+        VERSION_FAILED => Some(UpdateState::Failed(CHECKSUM_FAILED.to_owned())),
+        _ => None,
+    }
+}
 /// The accounts the demo's Settings lists, as the drawing has them.
 pub const ACCOUNTS: [&str; 2] = ["AsP3X", "artcraft-org"];
 /// The account the demo is signed in to GitHub as, through the GitHub CLI, as the drawing has it: made up, nothing is
@@ -791,7 +861,7 @@ pub(crate) mod tests {
         assert!(repos.mode == Mode::Progress && !repos.waiting());
         assert_eq!(
             show(&mut repos, "nothing").unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, not nothing"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, not nothing"
         );
     }
 

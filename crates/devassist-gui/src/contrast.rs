@@ -610,10 +610,11 @@ fn every_shot_measured_before_the_pages_had_screens_is_drawn_on_the_repositories
     // The 82 shots of a4396ec measure what they measured: on Repositories, its table or its forks, before every shot of
     // another page; with them the two played dialog shots Task 6 put back (left out at a4396ec for their misses), and
     // Settings' two over the table.
-    // Appearance's second shot (Task 4 of the settings plan) is the 87th; GitHub's two and Updating's two (Task 5) follow.
-    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 91);
-    assert!(SHOTS[..91].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
-    assert!(SHOTS[91..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
+    // Appearance's second shot (Task 4 of the settings plan) is the 87th; GitHub's two and Updating's two (Task 5) follow,
+    // then DevAssist's six (Task 6).
+    assert_eq!(SHOTS.iter().filter(|shot| shot.page == Page::Repositories).count(), 97);
+    assert!(SHOTS[..97].iter().all(|shot| shot.page == Page::Repositories), "a shot moved to another page");
+    assert!(SHOTS[97..].iter().all(|shot| shot.over == Over::Page), "a shot of another page measures less than its page");
 }
 
 #[test]
@@ -752,6 +753,9 @@ enum Over {
     /// Settings over the demo on this category; with a made-up mistake under its field when `true`
     /// (`Panels::show_mistake`).
     SettingsOn(Category, bool),
+    /// Settings over the demo on `DevAssist`, its version card held in what this `--show` name says
+    /// (`demo::version_shown`).
+    Version(&'static str),
 }
 
 /// Where a right click opened the row's menu in a shot over [`Over::MenuAt`]: on a repository's row of the table.
@@ -826,6 +830,7 @@ impl Over {
                 | Over::Rows(_)
                 | Over::Settings(_)
                 | Over::SettingsOn(..)
+                | Over::Version(_)
         )
     }
 
@@ -883,7 +888,7 @@ struct Shot {
 /// hint, "Push" off), and with an address the core refused (its reason in the danger colour where the note was); the
 /// Add and the Import dialog with their folder field's rows shown on their own glass, the first row lit and under
 /// the pointer; the progress dialog of a fetch of forks paused, counting, ended, and into a folder it cuts.
-const SHOTS: [Shot; 105] = [
+const SHOTS: [Shot; 112] = [
     Shot {
         page: Page::Repositories,
         name: "screen",
@@ -1414,11 +1419,26 @@ const SHOTS: [Shot; 105] = [
     // interval of 0 typed, the core's sentence under the field in the danger colour.
     Shot { page: Page::Repositories, name: "settings updating", over: Over::SettingsOn(Category::Updating, false), set_up: |_| {} },
     Shot { page: Page::Repositories, name: "settings updating mistake", over: Over::SettingsOn(Category::Updating, true), set_up: |_| {} },
+    // DevAssist (`--show settings-devassist` and the `--show version-…`): the version card in each state, with the
+    // switch, the title's field and the settings file's row under it; "Restart now" off while work waits.
+    Shot { page: Page::Repositories, name: "settings devassist", over: Over::Version(demo::SETTINGS_DEVASSIST), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "version available", over: Over::Version(demo::VERSION_AVAILABLE), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "version installing", over: Over::Version(demo::VERSION_INSTALLING), set_up: |_| {} },
+    Shot { page: Page::Repositories, name: "version installed", over: Over::Version(demo::VERSION_INSTALLED), set_up: |_| {} },
+    Shot {
+        page: Page::Repositories,
+        name: "version restart waits",
+        over: Over::Version(demo::VERSION_INSTALLED),
+        set_up: |repos| repos.queue.push_back(devassist_core::repos::state::Queued::Refresh),
+    },
+    Shot { page: Page::Repositories, name: "version failed", over: Over::Version(demo::VERSION_FAILED), set_up: |_| {} },
     // Home: its headline and the line under it on the bare backdrop, the tool card, and "Running now" with the drawing's
     // run and the update waiting after it (`--show running`), with nothing running, and with the run asked to stop
     // ("Cancelling…", off).
     Shot { page: Page::Home, name: "home running", over: Over::Page, set_up: |repos| demo::show(repos, demo::RUNNING).unwrap() },
     Shot { page: Page::Home, name: "home nothing running", over: Over::Page, set_up: |_| {} },
+    // The news about a newer version at the status bar's right end, with its icon (`version-available`).
+    Shot { page: Page::Home, name: VERSION_NEWS_SHOT, over: Over::Page, set_up: |_| {} },
     // Cancelling as the core makes it: a player listens, and Cancel all asks the run to stop and drops what waits.
     Shot {
         page: Page::Home,
@@ -2258,6 +2278,12 @@ fn shot_session(shot: &Shot) -> (Session, Panels) {
             panels.show_mistake(category);
         }
     }
+    if let Over::Version(name) = shot.over {
+        if let Some(state) = demo::version_shown(name) {
+            panels.hold_version(state);
+        }
+        panels.ask(Panel::Settings(Category::DevAssist));
+    }
     (session, panels)
 }
 
@@ -2305,7 +2331,11 @@ fn draw_shell(ui: &mut egui::Ui, shot: &Shot, layout: &shell::Layout, session: &
     }
     let status = forks.and(session.repos()).and_then(forks_screen::status).or_else(|| repos_screen::status(session));
     let listed = session.repos().map_or(0, Repos::running_len);
-    let shown = ShellShown { mode, listed, status: status.as_ref(), back: forks.map(forks_screen::Plan::title) };
+    // The news as the window says it for the demo's made-up newer version.
+    let news = (shot.name == VERSION_NEWS_SHOT)
+        .then(|| crate::panels::version::Version::held(devassist_core::update::UpdateState::Available(demo::release())).notice())
+        .flatten();
+    let shown = ShellShown { mode, listed, status: status.as_ref(), back: forks.map(forks_screen::Plan::title), news: news.as_deref() };
     let mut page = shot.page;
     shell::draw(ui, layout, &mut true, &mut page, shown);
 }
@@ -3017,7 +3047,8 @@ fn measured_text(
         | Over::Rows(_)
         | Over::ForkMenu(_)
         | Over::Settings(_)
-        | Over::SettingsOn(..) => on_overlay,
+        | Over::SettingsOn(..)
+        | Over::Version(_) => on_overlay,
         Over::Menu | Over::MenuPressed | Over::MenuAt(_) => on_overlay || words == dots,
         Over::Forks(_) => forks_measured(shot, layout, at),
         Over::Page => layout.panel.contains(at) || layout.status.contains(at),
@@ -3266,6 +3297,16 @@ fn the_updating_shots_hold_their_contrast_on_all_six_backdrops() {
     the_shots_of_a_page_hold_their_contrast("Updating", |shot| matches!(shot.over, Over::SettingsOn(Category::Updating, _)));
 }
 
+/// Not one of the two whole sweeps: `DevAssist`'s shots alone (Settings over the demo, on `DevAssist`: the version card in
+/// each state, "Restart now" off while work waits, the switch, the title's field and the settings file's row), with
+/// the bar's fill on its track, and Home's status bar with the news of a newer version at its right end. For a task
+/// that changes `DevAssist` or the version card: run by hand with `--ignored`.
+#[test]
+#[ignore = "DevAssist's shots alone; the whole sweep measures them too"]
+fn the_devassist_shots_hold_their_contrast_on_all_six_backdrops() {
+    the_shots_of_a_page_hold_their_contrast("DevAssist", |shot| matches!(shot.over, Over::Version(_)) || shot.name == VERSION_NEWS_SHOT);
+}
+
 /// Measures the shots of `page` (those `only` takes) alone through the sweep's own code, frosted and (where the shader runs) as glass, prints
 /// each place with its lowest contrast, the 5th percentile and the median, and fails on a miss as the sweep does.
 fn the_shots_of_a_page_hold_their_contrast(page: &str, only: fn(&Shot) -> bool) {
@@ -3329,6 +3370,8 @@ fn every_text_of_the_dialogs_the_menu_and_the_selection_bar_holds_its_contrast_o
 /// The picture of the demo's menu (`--show menu`) with the window around it, its top row and status bar: no shot,
 /// as the shots of the menu draw no shell under it.
 const WHOLE_MENU: &str = "menu in the whole window";
+/// The shot of Home whose status bar has the news about a newer version at its right end.
+const VERSION_NEWS_SHOT: &str = "home with the news of a newer version";
 
 /// Not a check: pictures of `--demo --show menu` in the smallest window the app allows, light and dark, the shell
 /// drawn under the menu as the window draws it, drawn as the shots are (the glass frosted on the CPU, on the first

@@ -10,7 +10,7 @@ use crate::shell::Page;
 use crate::theme::Mode;
 
 /// How the command line is written.
-pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--demo [--show NAME]]";
+pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--no-update-check] [--demo [--show NAME]]";
 /// What `--bench` says when it is given without `--demo`, or with `--show` or `--screenshot`.
 const BENCH_ALONE: &str = "--bench is for the demo alone: add --demo, without --show or --screenshot";
 /// What `--bench` says when it is given with `--page`: its script plays on the Repositories page.
@@ -45,6 +45,9 @@ pub struct Launch {
     /// Where the demo writes its frame log (`crate::bench`), playing its script, before it closes: a hidden option for
     /// measuring, with `--demo` alone only.
     pub bench: Option<PathBuf>,
+    /// The window does not look for a newer version at this start, whatever the settings say (`--no-update-check`, as
+    /// the terminal app takes it).
+    pub no_update_check: bool,
 }
 
 /// Reads the command line `args`, without the program's own name.
@@ -64,6 +67,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
             "--no-blur" => launch.no_blur = true,
             "--no-sidebar" => launch.sidebar_hidden = true,
             "--no-motion" => launch.no_motion = true,
+            "--no-update-check" => launch.no_update_check = true,
             "--demo" => launch.demo = true,
             "--page" => launch.page = Some(page_named(&args.next().ok_or("--page needs the name of a page")?)?),
             "--show" => launch.show = Some(args.next().ok_or("--show needs the name of a dialog, menu or screen")?),
@@ -262,6 +266,15 @@ mod tests {
     }
 
     #[test]
+    fn no_update_check_is_read_as_the_terminal_app_reads_it() {
+        let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned())).unwrap();
+        assert!(args(&["--no-update-check"]).no_update_check);
+        assert!(!args(&[]).no_update_check);
+        assert!(args(&["--config", "c.toml", "--no-update-check", "--dark"]).no_update_check);
+        assert!(USAGE.contains("[--no-update-check]"));
+    }
+
+    #[test]
     fn no_motion_and_a_screenshot_each_stop_the_motion() {
         let args = |list: &[&str]| parse(list.iter().map(|arg| (*arg).to_owned())).unwrap();
         assert!(args(&["--no-motion"]).no_motion);
@@ -284,8 +297,11 @@ mod tests {
         assert_eq!(args(&["--demo", "--show", "forks-fetching"]).unwrap().show.as_deref(), Some("forks-fetching"));
         assert_eq!(
             args(&["--demo", "--show", "drawer"]).unwrap_err(),
-            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, not drawer"
+            "--show knows progress, progress-hidden, remove, group, menu, migrate, add, add-folder, import, move, push, forks, forks-fetching, running, settings, settings-broken, settings-github, settings-updating, settings-devassist, version-available, version-installing, version-installed, version-failed, not drawer"
         );
+        for name in ["settings-devassist", "version-available", "version-installing", "version-installed", "version-failed"] {
+            assert_eq!(args(&["--demo", "--show", name]).unwrap().show.as_deref(), Some(name));
+        }
         // The window's own overlays.
         assert_eq!(args(&["--demo", "--show", "settings"]).unwrap().show.as_deref(), Some("settings"));
         assert_eq!(args(&["--demo", "--show", "settings-broken"]).unwrap().show.as_deref(), Some("settings-broken"));
