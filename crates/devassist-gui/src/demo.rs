@@ -600,24 +600,39 @@ pub const PANEL_SHOWS: [&str; 11] = [
     PALETTE,
     HELP,
 ];
-/// The made-up newer version of the demo's version card.
-pub const NEWER_VERSION: &str = "0.7.0";
+/// The made-up newer version of the demo's version card: always one minor version above the one that runs
+/// (`update::VERSION`), so the card never offers the version it says is running.
+#[must_use]
+pub fn newer_version() -> String {
+    one_minor_above(devassist_core::update::VERSION)
+}
+
+/// The version one minor above `version` (`0.7.0` gives `0.8.0`). A version that is not `major.minor…` numbers gets
+/// `.1` added, which still sorts above it.
+fn one_minor_above(version: &str) -> String {
+    let mut parts = version.split('.');
+    match (parts.next().map(str::parse::<u64>), parts.next().map(str::parse::<u64>)) {
+        (Some(Ok(major)), Some(Ok(minor))) => format!("{major}.{}.0", minor.saturating_add(1)),
+        _ => format!("{version}.1"),
+    }
+}
 /// How much of the made-up download is done in `--show version-installing`, and its whole size, in bytes.
 pub const DOWNLOADED: (u64, u64) = (14_680_064, 24_117_248);
 /// The core's sentence for a download that did not match its checksum: the reason `--show version-failed` gives.
 pub const CHECKSUM_FAILED: &str = "The download does not match its checksum. Nothing was changed.";
 
-/// A made-up release of [`NEWER_VERSION`], with notes long enough to scroll in the card, the window's file and the
+/// A made-up release of [`newer_version`], with notes long enough to scroll in the card, the window's file and the
 /// terminal app's for Windows, and the checksum file. Nothing is fetched: it is never downloaded.
 #[must_use]
 pub fn release() -> devassist_core::update::Release {
     use devassist_core::update::{Asset, Program, Release};
     let asset = |name: String, size: u64| Asset { name: name.clone(), url: format!("https://example.invalid/{name}"), size };
-    let window = asset(Program::Window.asset_name(NEWER_VERSION), DOWNLOADED.1);
-    let terminal = asset(Program::Terminal.asset_name(NEWER_VERSION), DOWNLOADED.1 / 2);
+    let newer = newer_version();
+    let window = asset(Program::Window.asset_name(&newer), DOWNLOADED.1);
+    let terminal = asset(Program::Terminal.asset_name(&newer), DOWNLOADED.1 / 2);
     let sums = asset("SHA256SUMS.txt".to_owned(), 256);
     Release {
-        version: NEWER_VERSION.to_owned(),
+        version: newer.clone(),
         notes: [
             "Settings in the window: Appearance, GitHub, Updating and DevAssist.",
             "The backdrop can follow the time of day.",
@@ -629,7 +644,7 @@ pub fn release() -> devassist_core::update::Release {
             "Fixes: a field keeps its text when the window loses focus.",
         ]
         .join("\n"),
-        page: format!("https://github.com/{}/releases/tag/v{NEWER_VERSION}", devassist_core::update::REPOSITORY),
+        page: format!("https://github.com/{}/releases/tag/v{newer}", devassist_core::update::REPOSITORY),
         download: Some(terminal.clone()),
         sums: Some(sums.clone()),
         assets: vec![terminal, window, sums],
@@ -645,7 +660,7 @@ pub fn version_shown(name: &str) -> Option<devassist_core::update::UpdateState> 
         SETTINGS_DEVASSIST => Some(UpdateState::Current),
         VERSION_AVAILABLE => Some(UpdateState::Available(release())),
         VERSION_INSTALLING => Some(UpdateState::Installing { release: release(), done: DOWNLOADED.0, total: DOWNLOADED.1 }),
-        VERSION_INSTALLED => Some(UpdateState::Installed(NEWER_VERSION.to_owned())),
+        VERSION_INSTALLED => Some(UpdateState::Installed(newer_version())),
         VERSION_FAILED => Some(UpdateState::Failed(CHECKSUM_FAILED.to_owned())),
         _ => None,
     }

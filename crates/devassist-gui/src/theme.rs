@@ -665,6 +665,10 @@ pub const TICK_IDLE: Duration = Duration::from_secs(1);
 pub const SWAP_WAIT_MOST: Duration = Duration::from_secs(5);
 /// How often a closing window looks again whether that move is done.
 pub const SWAP_WAIT_STEP: Duration = Duration::from_millis(20);
+/// How long the window keeps the computer's time zone before it reads it again, while the backdrop follows the time
+/// (the controller's ruling N6 of the whole-branch review: once a minute is enough). It is read again sooner when the
+/// hour changes, since summer time starts and ends on the hour.
+pub const TIME_ZONE_KEPT: Duration = Duration::from_secs(60);
 /// How long after a live start the window clears away what an update left once more: the old program may still have
 /// held its file at the start (the controller's ruling N2 of the Task 6 review: about five seconds).
 pub const CLEAN_UP_AGAIN: Duration = Duration::from_secs(5);

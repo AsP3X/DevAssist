@@ -920,7 +920,9 @@ saved when it is right, dropped when it is not.
 While work runs or waits, the button reads "Waits for the running work" and
 is off. If the new version cannot be started, the card says why and the
 window stays open. A window closed while an update moves its files into place
-waits for that to finish, five seconds at most.
+waits for that to finish, five seconds at most. A window closed before that,
+while the update still downloads, moves nothing: the update is not put in
+place, and the next start clears away its download.
 
 ### Motion
 

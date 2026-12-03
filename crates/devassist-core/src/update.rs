@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -28,6 +28,48 @@ use crate::sys::paths::same_path;
 #[cfg(any(test, feature = "testing"))]
 pub use state::Msg;
 pub use state::{Action, Button, Install, Mark, UpdateState, Updater, Words, megabytes};
+
+/// The gate's mark while an install moves files into place (or puts them back).
+const GATE_SWAPPING: u8 = 1;
+/// The gate's mark once the program has begun to close.
+const GATE_CLOSING: u8 = 2;
+
+/// What an install and a closing program agree on, so the program never ends in the middle of a swap. The install
+/// takes the swap only while the program is not closing; a closing program marks that first, and then waits only for
+/// a swap that was already taken. Either the program sees the swap and waits, or the install sees the closing and
+/// moves nothing.
+#[derive(Debug, Default)]
+pub struct SwapGate(AtomicU8);
+
+impl SwapGate {
+    /// True while an install moves files into place, or puts them back after a failure.
+    pub fn swapping(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & GATE_SWAPPING != 0
+    }
+
+    /// True once the program has begun to close (`close`).
+    pub fn closing(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & GATE_CLOSING != 0
+    }
+
+    /// Marks that the program is closing: no swap may start from now on. True when a swap was already taken; the
+    /// program must then wait until `swapping` clears before it ends.
+    pub fn close(&self) -> bool {
+        self.0.fetch_or(GATE_CLOSING, Ordering::SeqCst) & GATE_SWAPPING != 0
+    }
+
+    /// Takes the swap, only from idle: false when the program is closing (or a swap is already taken).
+    fn take(&self) -> bool {
+        self.0
+            .compare_exchange(0, GATE_SWAPPING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Gives the swap back. A closing mark stays.
+    fn give_back(&self) {
+        self.0.fetch_and(!GATE_SWAPPING, Ordering::SeqCst);
+    }
+}
 
 /// The repository whose releases are the updates.
 pub const REPOSITORY: &str = "AsP3X/DevAssist";
@@ -336,24 +378,19 @@ pub fn install_for(
     token: Option<&str>,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
-    install_for_marking(
-        release,
-        running,
-        token,
-        &AtomicBool::new(false),
-        on_progress,
-    )
+    install_for_marking(release, running, token, &SwapGate::default(), on_progress)
 }
 
-/// `install_for`, with `swapping` set for as long as files are being
-/// moved into place (or put back after a failure). While it is set, the
-/// program's file may be missing for a moment: a program must not end
-/// then (`Updater::swapping`).
+/// `install_for`, with the swap taken on `gate` for as long as files are
+/// being moved into place (or put back after a failure). While it is
+/// taken, the program's file may be missing for a moment: a program must
+/// not end then (`SwapGate`). When the program is already closing, nothing
+/// is moved.
 pub fn install_for_marking(
     release: &Release,
     running: Program,
     token: Option<&str>,
-    swapping: &AtomicBool,
+    swapping: &SwapGate,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let exe = running_exe()?;
@@ -441,28 +478,31 @@ fn install_plan_from(
     install_plan_with(
         plan,
         source,
-        (&AtomicBool::new(false), &mut |from, to| {
-            fs::rename(from, to)
-        }),
+        (&SwapGate::default(), &mut |from, to| fs::rename(from, to)),
         on_progress,
     )
 }
 
-/// Clears the swap's flag when the swap ends, however it ends.
-struct SwapMark<'a>(&'a AtomicBool);
+/// Gives the swap back when the swap ends, however it ends.
+struct SwapMark<'a>(&'a SwapGate);
 
 impl Drop for SwapMark<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.give_back();
     }
 }
 
-/// `install_plan_from`, with `swapping` set for the whole swap (putting
-/// files back after a failure included), and `rename` doing each move.
+/// What an install says when the program began to close before the swap.
+const CLOSING_SAID: &str =
+    "DevAssist was closing, so the update was not put in place. Nothing was changed.";
+
+/// `install_plan_from`, with the swap taken on `swapping` for the whole
+/// swap (putting files back after a failure included), and `rename` doing
+/// each move.
 fn install_plan_with(
     plan: &Plan,
     source: &mut dyn Source,
-    (swapping, rename): (&AtomicBool, Rename),
+    (swapping, rename): (&SwapGate, Rename),
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let listed = source.text(&plan.sums)?;
@@ -497,7 +537,10 @@ fn install_plan_with(
         }
         // From the last byte downloaded until the last file is moved, the program must not end. That covers
         // the checksums too: a program closed during them would otherwise not wait for the swap after them.
-        swapping.store(true, Ordering::SeqCst);
+        // The swap is taken only while the program is not closing; otherwise nothing is moved.
+        if !swapping.take() {
+            return Err(CLOSING_SAID.to_string());
+        }
         let _mark = SwapMark(swapping);
         for (fresh, expected) in fresh.iter().zip(&expected) {
             if !sha256_file(fresh)?.eq_ignore_ascii_case(expected) {
@@ -1324,16 +1367,18 @@ mod tests {
             _: &Release,
             _: Program,
             _: Option<&str>,
-            swapping: &AtomicBool,
+            swapping: &SwapGate,
             _: &mut dyn FnMut(u64, u64),
         ) -> Result<(), String> {
-            swapping.store(true, Ordering::SeqCst);
+            if !swapping.take() {
+                return Err(CLOSING_SAID.to_string());
+            }
             STEP.store(1, Ordering::SeqCst);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while STEP.load(Ordering::SeqCst) != 2 && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            swapping.store(false, Ordering::SeqCst);
+            swapping.give_back();
             Ok(())
         }
         assert!(reaches_nothing(|| {
@@ -1351,11 +1396,12 @@ mod tests {
                 );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            // The flag the install set is the updater's own.
+            // The gate the install took is the updater's own, and closing now finds the swap under way.
             assert!(
                 updater.swapping(),
-                "the install was not handed the updater's flag"
+                "the install was not handed the updater's gate"
             );
+            assert!(updater.close(), "closing did not see the swap under way");
             STEP.store(2, Ordering::SeqCst);
             while !matches!(updater.state, UpdateState::Installed(_)) {
                 assert!(
@@ -1378,11 +1424,11 @@ mod tests {
                 let folder = both_programs();
                 let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
                 let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
-                let swapping = AtomicBool::new(false);
+                let swapping = SwapGate::default();
                 // Each move, with whether the mark was set when it was made.
                 let mut moves: Vec<(String, bool)> = Vec::new();
                 let mut rename = |from: &Path, to: &Path| {
-                    moves.push((to.display().to_string(), swapping.load(Ordering::SeqCst)));
+                    moves.push((to.display().to_string(), swapping.swapping()));
                     // The terminal app cannot be moved aside when asked to fail.
                     if fails && from.file_name() == Some(std::ffi::OsStr::new(terminal)) {
                         return Err(std::io::Error::other("in use"));
@@ -1392,7 +1438,7 @@ mod tests {
                 let result =
                     install_plan_with(&plan, &mut fake, (&swapping, &mut rename), |_, _| {
                         // The download is no part of the swap.
-                        assert!(!swapping.load(Ordering::SeqCst));
+                        assert!(!swapping.swapping());
                     });
                 assert_eq!(result.is_err(), fails);
                 assert!(!moves.is_empty(), "nothing was moved");
@@ -1400,10 +1446,7 @@ mod tests {
                     moves.iter().all(|(_, marked)| *marked),
                     "a move outside the mark: {moves:?}"
                 );
-                assert!(
-                    !swapping.load(Ordering::SeqCst),
-                    "the mark stays after the swap"
-                );
+                assert!(!swapping.swapping(), "the mark stays after the swap");
                 if fails {
                     // The window was put back under the mark too.
                     assert_eq!(
@@ -1420,28 +1463,117 @@ mod tests {
             let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
             let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
             fake.wrong = Some(TERMINAL_FILE);
-            let swapping = AtomicBool::new(false);
+            let swapping = SwapGate::default();
             let mut moved = 0;
             let mut rename = |from: &Path, to: &Path| {
                 moved += 1;
                 fs::rename(from, to)
             };
             let result = install_plan_with(&plan, &mut fake, (&swapping, &mut rename), |_, _| {
-                assert!(
-                    !swapping.load(Ordering::SeqCst),
-                    "marked during the download"
-                );
+                assert!(!swapping.swapping(), "marked during the download");
             });
             assert!(result.is_err());
             assert_eq!(moved, 0, "a file was moved after a failed checksum");
             assert!(
-                !swapping.load(Ordering::SeqCst),
+                !swapping.swapping(),
                 "the mark stays after a failed checksum"
             );
         }));
         // An updater that installs nothing marks nothing.
         assert!(!Updater::new(Program::Window, || None).swapping());
         assert!(!Updater::held(Program::Window, UpdateState::Unknown).swapping());
+    }
+
+    #[test]
+    fn a_program_that_began_to_close_before_the_swap_gets_nothing_moved() {
+        let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        assert!(reaches_nothing(|| {
+            let folder = both_programs();
+            let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+            let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
+            let gate = SwapGate::default();
+            // The window closes while the download runs: no swap is under way, so it need not wait.
+            assert!(!gate.close(), "closing found a swap that was never taken");
+            let mut moved = 0;
+            let mut rename = |from: &Path, to: &Path| {
+                moved += 1;
+                fs::rename(from, to)
+            };
+            let result = install_plan_with(&plan, &mut fake, (&gate, &mut rename), |_, _| {});
+            assert_eq!(result, Err(CLOSING_SAID.to_string()));
+            assert_eq!(
+                moved, 0,
+                "a file was moved after the program began to close"
+            );
+            assert!(!gate.swapping() && gate.closing());
+            // Both programs are as they were, and no download is left beside them.
+            assert_eq!(
+                fs::read_to_string(folder.program(Program::Window)).unwrap(),
+                "old window"
+            );
+            let mut expected = vec![
+                Program::Terminal.file_name().to_string(),
+                Program::Window.file_name().to_string(),
+            ];
+            expected.sort();
+            assert_eq!(folder.names(), expected);
+        }));
+    }
+
+    #[test]
+    fn a_program_that_begins_to_close_during_the_swap_waits_until_it_ends() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let release = made_up(&[TERMINAL_FILE, WINDOW_FILE]);
+        assert!(reaches_nothing(|| {
+            let folder = both_programs();
+            let plan = plan_on(&release, Program::Window, &folder.0, true).unwrap();
+            let mut fake = Fake::new(&[TERMINAL_FILE, WINDOW_FILE]);
+            let gate = SwapGate::default();
+            let moved = AtomicUsize::new(0);
+            let (swap_began, hear_swap) = mpsc::channel::<()>();
+            let (closed, hear_closed) = mpsc::channel::<()>();
+            let (result, (found_swap, moved_when_done)) = std::thread::scope(|scope| {
+                // The closing program: it closes once the swap has begun, waits while it runs, and counts the moves
+                // made by the time it stops waiting.
+                let (gate, moved) = (&gate, &moved);
+                let closer = scope.spawn(move || {
+                    hear_swap.recv().unwrap();
+                    let found = gate.close();
+                    closed.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while gate.swapping() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    (found, moved.load(Ordering::SeqCst))
+                });
+                let mut rename = |from: &Path, to: &Path| {
+                    if moved.load(Ordering::SeqCst) == 0 {
+                        // The first move waits until the program has begun to close.
+                        swap_began.send(()).unwrap();
+                        hear_closed.recv().unwrap();
+                    }
+                    let done = fs::rename(from, to);
+                    moved.fetch_add(1, Ordering::SeqCst);
+                    done
+                };
+                let result = install_plan_with(&plan, &mut fake, (gate, &mut rename), |_, _| {});
+                (result, closer.join().unwrap())
+            });
+            assert_eq!(result, Ok(()));
+            assert!(found_swap, "closing did not see the swap under way");
+            // Two old copies moved aside and two new ones put in their place, all before the program stopped waiting.
+            assert_eq!(moved_when_done, 4);
+            assert_eq!(moved.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                fs::read(folder.program(Program::Window)).unwrap(),
+                content(WINDOW_FILE)
+            );
+            // The closing mark stays: no later swap may start.
+            assert!(gate.closing() && !gate.swapping());
+            assert!(!gate.take());
+        }));
     }
 
     #[test]

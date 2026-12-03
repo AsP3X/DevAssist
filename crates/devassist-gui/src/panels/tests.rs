@@ -321,6 +321,7 @@ fn an_idle_window_with_settings_open_asks_for_no_frame() {
         }
         assert!(shows_settings(&window));
         assert!(!window.repaint, "Settings at rest asks for frames");
+        assert_eq!(window.delay, std::time::Duration::MAX, "Settings at rest asks for a frame later");
     }
 }
 
@@ -781,12 +782,15 @@ fn with_the_clock_choosing_the_window_asks_for_one_frame_at_the_next_hour() {
         window.frame(0.5, Vec::new());
     }
     assert!(!window.repaint && window.delay == std::time::Duration::MAX, "Appearance at rest asks for a frame: {:?}", window.delay);
+    // A backdrop that does not follow the time reads no clock, so no time zone.
+    assert_eq!(window.clock_reads, 0, "the clock was read for a fixed backdrop");
     window.session.repos_mut().unwrap().set_backdrop(BACKDROP_BY_TIME).unwrap();
     for _ in 0..3 {
         window.frame(0.5, Vec::new());
     }
     assert_eq!(window.look.backdrop, backdrop_at(12));
     assert!(!window.repaint && window.delay == window.clock.to_next, "not one frame at the next hour: {:?}", window.delay);
+    assert!(window.clock_reads > 0, "the backdrop follows the time but no clock was read");
     // The hour comes: the next picture, and again one frame at the hour after.
     window.clock = Clock::at(std::time::Duration::from_hours(20), 0);
     for _ in 0..3 {
@@ -1842,6 +1846,7 @@ fn github_and_updating_at_rest_ask_for_no_frame() {
         }
         assert!(shows_settings(&window));
         assert!(!window.repaint, "{category:?} at rest asks for frames");
+        assert_eq!(window.delay, std::time::Duration::MAX, "{category:?} at rest asks for a frame later");
     }
 }
 
@@ -1900,7 +1905,7 @@ fn every_state() -> Vec<UpdateState> {
         UpdateState::Available(demo::release()),
         UpdateState::Available(release_without_window()),
         UpdateState::Installing { release: demo::release(), done: demo::DOWNLOADED.0, total: demo::DOWNLOADED.1 },
-        UpdateState::Installed(demo::NEWER_VERSION.to_owned()),
+        UpdateState::Installed(demo::newer_version()),
         UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()),
     ]
 }
@@ -1951,7 +1956,7 @@ fn the_bar_shows_how_far_the_download_is_and_its_megabytes() {
     // Its size not known yet: the track alone. Any other state: no bar.
     let window = devassist_window(UpdateState::Installing { release: demo::release(), done: 0, total: 0 });
     assert_eq!(devassist_places(&window).card.bar.map(|(_, fraction)| fraction), Some(None));
-    for state in [UpdateState::Current, UpdateState::Installed(demo::NEWER_VERSION.to_owned())] {
+    for state in [UpdateState::Current, UpdateState::Installed(demo::newer_version())] {
         assert!(devassist_places(&devassist_window(state)).card.bar.is_none());
     }
 }
@@ -1989,16 +1994,32 @@ fn the_release_page_opens_only_from_a_live_updater_and_a_failure_is_said() {
     assert_eq!(colour, crate::theme::palette(Mode::Light).danger_small);
 }
 
+/// What the status bar says while the demo's newer version is out.
+fn news_out() -> String {
+    format!("Version {} is out", demo::newer_version())
+}
+
+#[test]
+fn the_demos_newer_version_is_one_minor_above_the_running_one() {
+    let newer = demo::newer_version();
+    assert!(devassist_core::update::is_newer(&newer, devassist_core::update::VERSION), "{newer} is not newer");
+    let [major, minor] = [0, 1].map(|at| devassist_core::update::VERSION.split('.').nth(at).unwrap().parse::<u64>().unwrap());
+    assert_eq!(newer, format!("{major}.{}.0", minor + 1));
+    assert_eq!(demo::release().version, newer);
+}
+
 #[test]
 fn the_status_bar_says_the_news_with_a_capital_and_a_click_opens_devassist() {
     assert_eq!(version::notice_words("version 9.0.0 is out"), "Version 9.0.0 is out");
     assert_eq!(version::notice_words("version 9.0.0 runs after a restart"), "Version 9.0.0 runs after a restart");
     // The core's own words stay as the terminal app says them.
     let held = Updater::held(Program::Window, UpdateState::Available(demo::release()));
-    assert_eq!(held.notice().as_deref(), Some("version 0.7.0 is out"));
+    let newer = demo::newer_version();
+    assert_eq!(held.notice(), Some(format!("version {newer} is out")));
+    let (out, after_restart) = (format!("Version {newer} is out"), format!("Version {newer} runs after a restart"));
     for (state, news) in [
-        (UpdateState::Available(demo::release()), Some("Version 0.7.0 is out")),
-        (UpdateState::Installed(demo::NEWER_VERSION.to_owned()), Some("Version 0.7.0 runs after a restart")),
+        (UpdateState::Available(demo::release()), Some(out.as_str())),
+        (UpdateState::Installed(newer.clone()), Some(after_restart.as_str())),
         (UpdateState::Current, None),
         (UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()), None),
     ] {
@@ -2026,7 +2047,7 @@ fn the_status_bar_says_the_news_with_a_capital_and_a_click_opens_devassist() {
 
 #[test]
 fn restart_waits_for_the_running_work_then_settles_closes_the_session_and_starts_the_new_version() {
-    let installed = || UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    let installed = || UpdateState::Installed(demo::newer_version());
     let live = || Version::held(installed()).live_with(version::tests::agreeing());
     let mut window = devassist_window_over(Session::demo(demo::repos()), live());
     let before = version::tests::tried();
@@ -2117,8 +2138,8 @@ fn nothing_looks_for_an_update_in_a_demo_a_picture_a_frame_log_or_with_no_update
 fn try_again_looks_again_and_each_failure_says_the_cores_words_and_leaves_nothing_half_shown() {
     let reasons = [
         "could not reach GitHub: connection refused".to_owned(),
-        format!("Version {} has no download for this system. Get it from {}", demo::NEWER_VERSION, demo::release().page),
-        format!("Version {} has no checksum file, so the download cannot be verified.", demo::NEWER_VERSION),
+        format!("Version {} has no download for this system. Get it from {}", demo::newer_version(), demo::release().page),
+        format!("Version {} has no checksum file, so the download cannot be verified.", demo::newer_version()),
         demo::CHECKSUM_FAILED.to_owned(),
         "could not write the download: the disk is full".to_owned(),
         "could not move devassist.exe aside: Access is denied. (os error 5)".to_owned(),
@@ -2161,6 +2182,7 @@ fn a_look_under_way_keeps_no_frames_coming_and_a_download_asks_for_them() {
         }
         assert!(shows_settings(&window));
         assert!(!window.repaint, "{state:?}: the card at rest asks for frames");
+        assert_eq!(window.delay, std::time::Duration::MAX, "{state:?}: the card at rest asks for a frame later");
     }
 }
 
@@ -2298,6 +2320,25 @@ fn open_the_settings_file_says_there_is_none_yet_and_opens_nothing_in_a_demo() {
 }
 
 #[test]
+fn open_the_settings_file_goes_through_the_test_stand_in_and_starts_no_program() {
+    let _live = crate::session::tests::live_git();
+    // A live session whose settings file is there (a test's own file in the temporary folder).
+    let mut repos = devassist_core::repos::state::Repos::offline(devassist_core::repos::state::testing::test_settings());
+    devassist_core::repos::state::testing::hold_github(&mut repos);
+    let path = repos.config_path.clone();
+    std::fs::write(&path, "").unwrap();
+    let (opened, programs) = (version::tests::files_opened(), demo::tests::reached_now()[0]);
+    let mut window = devassist_window_over(Session::Live(Box::new(repos)), Version::default());
+    window.click(devassist_places(&window).open.center(), 0.6);
+    window.frame(0.01, Vec::new());
+    window.session.close();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(version::tests::files_opened(), opened + 1, "the file was not asked for once through the stand-in");
+    assert_eq!(window.pages.panels.said.as_deref(), Some(version::tests::REFUSED));
+    assert_eq!(demo::tests::reached_now()[0], programs, "a program was started");
+}
+
+#[test]
 fn the_settings_files_path_is_cut_in_the_middle_to_fit() {
     let long = std::env::temp_dir().join("a folder with a rather long name for the settings").join("and another one under it").join("devassist.toml");
     let settings = devassist_core::config::Settings { config_path: long.clone(), ..devassist_core::repos::state::testing::test_settings() };
@@ -2382,7 +2423,7 @@ fn the_demo_walks_devassist_and_nothing_is_reached() {
         (UpdateState::Current, "Look again"),
         (UpdateState::Available(demo::release()), if devassist_core::update::SYSTEM_HAS_DOWNLOADS { "Install" } else { "Open the release page" }),
         (UpdateState::Available(release_without_window()), "Open the release page"),
-        (UpdateState::Installed(demo::NEWER_VERSION.to_owned()), "Restart now"),
+        (UpdateState::Installed(demo::newer_version()), "Restart now"),
         (UpdateState::Failed(demo::CHECKSUM_FAILED.to_owned()), "Try again"),
     ] {
         let mut window = devassist_window(state.clone());
@@ -2405,7 +2446,7 @@ fn the_demo_walks_devassist_and_nothing_is_reached() {
     press(&mut window, Key::Escape, None);
     window.frame(0.01, Vec::new());
     assert!(window.pages.panels.open().is_none());
-    let (at, _) = window.ink("Version 0.7.0 is out").expect("no news");
+    let (at, _) = window.ink(&news_out()).expect("no news");
     window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
     window.frame(0.01, Vec::new());
     assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)));
@@ -2571,7 +2612,7 @@ fn a_click_on_the_news_opens_devassist_also_while_a_run_makes_the_bar_a_button()
         for after in [0.0, 0.1, 0.1] {
             window.frame(after, Vec::new());
         }
-        let (at, _) = window.ink("Version 0.7.0 is out").unwrap_or_else(|| panic!("{page:?}: no news"));
+        let (at, _) = window.ink(&news_out()).unwrap_or_else(|| panic!("{page:?}: no news"));
         window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
         window.frame(0.01, Vec::new());
         assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "{page:?}: the news was not pressed");
@@ -2601,7 +2642,7 @@ fn a_settings_path_that_is_a_folder_gives_the_cores_sentence() {
 #[test]
 fn restart_is_off_with_work_without_a_job_and_with_a_hidden_run() {
     type SetUp = (&'static str, fn(&mut devassist_core::repos::state::Repos));
-    let installed = || UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    let installed = || UpdateState::Installed(demo::newer_version());
     let set_ups: [SetUp; 2] = [
         ("work without a job", |repos| devassist_core::repos::state::testing::works_without_a_job(repos, "Deleting old-tool")),
         ("a hidden run", |repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap()),
@@ -2634,7 +2675,7 @@ fn the_second_clean_up_waits_while_a_download_runs_and_comes_once_after_it() {
     assert_eq!(version::tests::cleaned(), before, "a download's file was cleared away while it ran");
     assert!(version.clean_again().is_some(), "the second clean-up was dropped");
     // The download ended: the next tick clears away, once.
-    version.updater_mut().state = UpdateState::Installed(demo::NEWER_VERSION.to_owned());
+    version.updater_mut().state = UpdateState::Installed(demo::newer_version());
     assert_eq!(version.tick(), (false, None));
     assert_eq!(version::tests::cleaned(), before + 1, "not cleared once the download ended");
     assert!(version.clean_again().is_none());
@@ -2660,7 +2701,7 @@ fn a_click_on_the_news_over_the_forks_opens_devassist_and_the_rest_of_the_bar_sh
     }
     assert!(window.session.repos().is_some_and(|repos| repos.forks.is_some() && repos.job.is_some()), "the forks and their fetch are not there");
     assert!(dialogs::which(window.session.repos().unwrap()).is_none(), "the fetch's dialog is open");
-    let (at, _) = window.ink("Version 0.7.0 is out").expect("no news over the forks");
+    let (at, _) = window.ink(&news_out()).expect("no news over the forks");
     window.click(pos2(at.x + 10.0, window.layout().status.center().y), 0.6);
     window.frame(0.01, Vec::new());
     assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "the news was not pressed");

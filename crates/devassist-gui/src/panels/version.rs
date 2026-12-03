@@ -82,6 +82,8 @@ pub struct Outside {
     pub start: fn(&Path, &[OsString]) -> Result<(), String>,
     /// Opens the web page in the browser.
     pub open: fn(&str) -> Result<(), String>,
+    /// Opens the file with the system's own program (the settings file).
+    pub file: fn(&Path) -> Result<(), String>,
 }
 
 impl Default for Outside {
@@ -89,7 +91,7 @@ impl Default for Outside {
     fn default() -> Outside {
         #[cfg(not(test))]
         {
-            Outside { start: start_program, open: devassist_core::sys::open::url }
+            Outside { start: start_program, open: devassist_core::sys::open::url, file: devassist_core::sys::open::file }
         }
         #[cfg(test)]
         {
@@ -327,11 +329,20 @@ impl Version {
         self.shown = now;
     }
 
-    /// Waits until the updater no longer moves files into place (`Updater::swapping`), at most [`SWAP_WAIT_MOST`]: a
-    /// window that ends half way through could leave no program to start. Gives whether the move is done.
+    /// The window is closing: marks that on the updater first (`Updater::close`), so no install starts moving files
+    /// from now on, then waits for a move already under way to end, at most [`SWAP_WAIT_MOST`]: a window that ends half
+    /// way through could leave no program to start. Gives whether no move is left.
     #[must_use]
     pub fn wait_for_swap(&self) -> bool {
-        wait_while(|| self.updater.swapping(), SWAP_WAIT_MOST)
+        !self.updater.close() || wait_while(|| self.updater.swapping(), SWAP_WAIT_MOST)
+    }
+
+    /// Opens the file `path` with the system's own program, through [`Outside::file`]: a test build opens nothing.
+    ///
+    /// # Errors
+    /// The sentence, when it could not be opened.
+    pub fn open_file(&self, path: &Path) -> Result<(), String> {
+        (self.outside.file)(path)
     }
 
     /// What the card shows now, with "Restart now" off while work runs (`working`).
@@ -590,6 +601,8 @@ pub(crate) mod tests {
         static STARTED: std::cell::RefCell<Option<(std::path::PathBuf, Vec<OsString>)>> = const { std::cell::RefCell::new(None) };
         /// How often this thread asked to clear away what an update left (a test build clears nothing).
         static CLEANED: Cell<usize> = const { Cell::new(0) };
+        /// How often this thread's stand-ins were asked to open a file.
+        static FILES: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Counts one asking to clear away what an update left, on this thread.
@@ -616,6 +629,11 @@ pub(crate) mod tests {
                 TRIED.with(|tried| tried.set((tried.get().0, tried.get().1 + 1)));
                 Err(REFUSED.to_owned())
             },
+            file: |path| {
+                FILES.with(|files| files.set(files.get() + 1));
+                not_a_file(path)?;
+                Err(REFUSED.to_owned())
+            },
         }
     }
 
@@ -631,7 +649,22 @@ pub(crate) mod tests {
                 TRIED.with(|tried| tried.set((tried.get().0, tried.get().1 + 1)));
                 Ok(())
             },
+            file: |path| {
+                FILES.with(|files| files.set(files.get() + 1));
+                not_a_file(path)
+            },
         }
+    }
+
+    /// What the core's `sys::open::file` says of a path that is not a file, in its words, before it would start
+    /// anything; the stand-ins say it too, without calling it.
+    fn not_a_file(path: &Path) -> Result<(), String> {
+        if path.is_file() { Ok(()) } else { Err(format!("{} is not a file", path.display())) }
+    }
+
+    /// How often this thread's stand-ins were asked to open a file so far.
+    pub(crate) fn files_opened() -> usize {
+        FILES.with(Cell::get)
     }
 
     /// How often this thread's stand-ins were asked to start a program and to open a page so far.

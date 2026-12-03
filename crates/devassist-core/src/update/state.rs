@@ -2,11 +2,9 @@
 //! installs it, and what each state says. The programs add their own keys
 //! and drawing on top.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use super::{Program, Release};
+use super::{Program, Release, SwapGate};
 use crate::task::worker::Worker;
+use std::sync::Arc;
 
 /// What is known about a newer version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,9 +190,9 @@ pub struct Updater {
     token: fn() -> Option<String>,
     /// Never looks or installs: the state stays what it was given.
     held: bool,
-    /// Set by the install thread while it moves files into place (or puts
-    /// them back): a program must not end then (`swapping`).
-    swapping: Arc<AtomicBool>,
+    /// Taken by the install thread while it moves files into place (or
+    /// puts them back): a program must not end then (`swapping`, `close`).
+    swapping: Arc<SwapGate>,
     /// What does the install on the worker: `install_for_marking`, or a
     /// test's stand-in (`install_through`).
     install: Install,
@@ -202,21 +200,16 @@ pub struct Updater {
 }
 
 /// What an install runs on the worker: the release, this program, the
-/// token, the flag to set while files are moved, and where progress goes.
-pub type Install = fn(
-    &Release,
-    Program,
-    Option<&str>,
-    &AtomicBool,
-    &mut dyn FnMut(u64, u64),
-) -> Result<(), String>;
+/// token, the gate to take while files are moved, and where progress goes.
+pub type Install =
+    fn(&Release, Program, Option<&str>, &SwapGate, &mut dyn FnMut(u64, u64)) -> Result<(), String>;
 
 /// The real install: `update::install_for_marking`.
 fn install_for_real(
     release: &Release,
     program: Program,
     token: Option<&str>,
-    swapping: &AtomicBool,
+    swapping: &SwapGate,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     super::install_for_marking(release, program, token, swapping, on_progress)
@@ -231,7 +224,7 @@ impl Updater {
             program,
             token,
             held: false,
-            swapping: Arc::new(AtomicBool::new(false)),
+            swapping: Arc::new(SwapGate::default()),
             install: install_for_real,
             worker: Worker::default(),
         }
@@ -249,7 +242,14 @@ impl Updater {
     /// after a failure. During that short time a program's file may be
     /// missing, so the program must wait for this to clear before it ends.
     pub fn swapping(&self) -> bool {
-        self.swapping.load(Ordering::SeqCst)
+        self.swapping.swapping()
+    }
+
+    /// The program begins to close: no install may start moving files from
+    /// now on. True when one already is; the program must then wait until
+    /// `swapping` clears before it ends.
+    pub fn close(&self) -> bool {
+        self.swapping.close()
     }
 
     /// An updater that stays in `state`: it never looks or installs. For

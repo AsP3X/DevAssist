@@ -1,13 +1,13 @@
 //! What the window is started with: its command line, and the look it opens in.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use devassist_core::config::{BACKDROP_BY_TIME, BACKDROPS, Look, Settings, backdrop_at};
 
 use crate::demo;
 use crate::shell::Page;
-use crate::theme::Mode;
+use crate::theme::{Mode, TIME_ZONE_KEPT};
 
 /// How the command line is written.
 pub const USAGE: &str = "usage: devassist-gui [--config PATH] [--screenshot OUT.png] [--light|--dark] [--backdrop KEY] [--no-blur] [--no-sidebar] [--no-motion] [--page NAME] [--no-update-check] [--demo [--show NAME]]";
@@ -63,7 +63,12 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Launch, String> {
             "--screenshot" => launch.screenshot = Some(PathBuf::from(args.next().ok_or("--screenshot needs a file name")?)),
             "--light" => launch.mode = Some(Mode::Light),
             "--dark" => launch.mode = Some(Mode::Dark),
-            "--backdrop" => launch.backdrop = Some(args.next().ok_or_else(|| format!("--backdrop needs a key: {}", BACKDROPS.join(", ")))?),
+            "--backdrop" => {
+                launch.backdrop =
+                    Some(args.next().ok_or_else(|| {
+                        format!("--backdrop needs a key: {}, or {BACKDROP_BY_TIME} to follow the time of day", BACKDROPS.join(", "))
+                    })?);
+            }
             "--no-blur" => launch.no_blur = true,
             "--no-sidebar" => launch.sidebar_hidden = true,
             "--no-motion" => launch.no_motion = true,
@@ -183,6 +188,38 @@ impl Clock {
     }
 }
 
+/// The computer's local clock for a window that runs: the time zone is read at most once every [`TIME_ZONE_KEPT`],
+/// and again as soon as the hour changes (summer time starts and ends on the hour), so a change of the time zone is
+/// still followed.
+#[derive(Debug, Default)]
+pub struct LocalTime {
+    /// The time zone last read: when, the offset, and the hour it gave then.
+    kept: Option<(Instant, i64, u32)>,
+}
+
+impl LocalTime {
+    /// The clock now ([`Clock::now`]), the time zone read only when the kept one is too old.
+    pub fn clock(&mut self) -> Clock {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        self.clock_at(Instant::now(), since, local_offset)
+    }
+
+    /// The clock at `since_epoch`, it being `now`; `read` reads the time zone when the kept one is too old or the hour
+    /// has changed since it was read.
+    pub fn clock_at(&mut self, now: Instant, since_epoch: Duration, read: impl FnOnce() -> Option<i64>) -> Clock {
+        if let Some((read_at, offset, hour)) = self.kept {
+            let clock = Clock::at(since_epoch, offset);
+            if clock.hour == hour && now.saturating_duration_since(read_at) < TIME_ZONE_KEPT {
+                return clock;
+            }
+        }
+        let offset = read().unwrap_or(0);
+        let clock = Clock::at(since_epoch, offset);
+        self.kept = Some((now, offset, clock.hour));
+        clock
+    }
+}
+
 /// How many seconds the computer's local time is ahead of UTC now (behind, when negative). `None` where the `time`
 /// crate cannot tell: on Unix in a program that runs several threads, as the window does; the hour is then UTC's.
 #[must_use]
@@ -261,7 +298,9 @@ mod tests {
         assert!(!l.demo);
         assert_eq!(parse(std::iter::empty()).unwrap(), Launch::default());
         assert_eq!(parse(["--config".to_string()].into_iter()).unwrap_err(), "--config needs a file name");
-        assert!(parse(["--backdrop".to_string()].into_iter()).unwrap_err().starts_with("--backdrop needs a key"));
+        let missing = parse(["--backdrop".to_string()].into_iter()).unwrap_err();
+        assert!(missing.starts_with("--backdrop needs a key"), "{missing}");
+        assert!(missing.contains(&format!("or {BACKDROP_BY_TIME} to follow the time of day")), "{missing} does not name the time");
         assert_eq!(parse(["stray".to_string()].into_iter()).unwrap_err(), "unexpected argument stray");
     }
 
@@ -436,5 +475,36 @@ mod tests {
         // An offset ahead of UTC moves the hour, round the day.
         assert_eq!(Clock::at(Duration::from_hours(23), 2 * 3_600).hour, 1);
         assert_eq!(Clock::at(Duration::from_secs(3_600), -2 * 3_600).hour, 23);
+    }
+
+    #[test]
+    fn the_time_zone_is_read_once_a_minute_and_again_when_the_hour_changes() {
+        let start = Instant::now();
+        let mut local = LocalTime::default();
+        let mut reads = 0;
+        let clock = |local: &mut LocalTime, after: Duration, since: Duration, reads: &mut usize| {
+            local.clock_at(start + after, since, || {
+                *reads += 1;
+                Some(2 * 3_600)
+            })
+        };
+        // 12:10 UTC, two hours ahead: 14 o'clock. The first ask reads it.
+        let ten_past = Duration::from_mins(12 * 60 + 10);
+        assert_eq!(clock(&mut local, Duration::ZERO, ten_past, &mut reads).hour, 14);
+        assert_eq!(reads, 1);
+        // Asked again and again within the minute: kept, not read.
+        for second in 1..60 {
+            let since = ten_past + Duration::from_secs(second);
+            assert_eq!(clock(&mut local, Duration::from_secs(second), since, &mut reads).hour, 14);
+        }
+        assert_eq!(reads, 1, "the time zone was read more than once in a minute");
+        // A minute on: read again.
+        clock(&mut local, TIME_ZONE_KEPT, ten_past + TIME_ZONE_KEPT, &mut reads);
+        assert_eq!(reads, 2);
+        // The hour changes within the minute (summer time starts and ends on the hour): read again at once.
+        let next_hour = Duration::from_hours(13);
+        let after = TIME_ZONE_KEPT + Duration::from_secs(1);
+        assert_eq!(clock(&mut local, after, next_hour, &mut reads).hour, 15);
+        assert_eq!(reads, 3);
     }
 }

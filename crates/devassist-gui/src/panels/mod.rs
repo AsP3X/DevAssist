@@ -236,8 +236,8 @@ impl Panels {
         self.version.tick()
     }
 
-    /// For a window that closes: waits until an update no longer moves files into place, at most a few seconds
-    /// (`version::Version::wait_for_swap`). Gives whether the move is done.
+    /// For a window that closes: tells the updater so, so no update starts moving files from now on, then waits for a
+    /// move already under way, at most a few seconds (`version::Version::wait_for_swap`). Gives whether no move is left.
     #[must_use]
     pub fn wait_for_swap(&self) -> bool {
         self.version.wait_for_swap()
@@ -704,11 +704,12 @@ fn do_asked(ctx: &Context, did: settings::Asked, session: &mut Session, panels: 
     }
 }
 
-/// Opens the settings file with the system's own program: nothing while the core holds its work (a demo, a picture).
-/// When there is no file yet (nothing was ever changed), says so in its own sentence ([`devassist::NO_FILE_YET`]).
+/// Opens the settings file with the system's own program, through the card's way out (`version::Version::open_file`,
+/// which opens nothing in a test build): nothing while the core holds its work (a demo, a picture). When there is no
+/// file yet (nothing was ever changed), says so in its own sentence ([`devassist::NO_FILE_YET`]).
 fn open_file(session: &Session, panels: &mut Panels) {
     if let Some(path) = settings_file(session, &panels.reload) {
-        panels.said = if path.exists() { devassist_core::sys::open::file(&path).err() } else { Some(devassist::NO_FILE_YET.to_owned()) };
+        panels.said = if path.exists() { panels.version.open_file(&path).err() } else { Some(devassist::NO_FILE_YET.to_owned()) };
     }
 }
 

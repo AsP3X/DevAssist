@@ -81,15 +81,24 @@ pub fn notice_kept(notice: Option<String>, session: &Session) -> Option<String> 
 /// The look of this frame: the settings of `session` (the default look while nothing is loaded), with `overrides` (the
 /// command line's) over them, the computer's theme as `ctx` hears it now (it may change at any time, at sunset say), and
 /// the hour of `clock`. Worked out at every frame, so a setting changed in Settings, a settings file read again or a
-/// change of the computer's theme shows in the next frame, through one bake. While the backdrop follows the time,
-/// asks for one frame when the hour changes, and for no other.
-pub(crate) fn look_now(ctx: &egui::Context, session: &Session, overrides: &launch::Overrides, clock: launch::Clock) -> launch::Shown {
+/// change of the computer's theme shows in the next frame, through one bake. `clock` is asked only while the backdrop
+/// follows the time; it then asks for one frame when the hour changes, and for no other.
+pub(crate) fn look_now(
+    ctx: &egui::Context,
+    session: &Session,
+    overrides: &launch::Overrides,
+    clock: impl FnOnce() -> launch::Clock,
+) -> launch::Shown {
     let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
-    let shown = launch::look(session.repos().map(Repos::look), overrides, system_dark, clock.hour);
-    if shown.by_time {
-        ctx.request_repaint_after(clock.to_next);
+    let look = session.repos().map(Repos::look);
+    // The hour matters only to a backdrop that follows the time: no clock is read for any other.
+    let shown = launch::look(look, overrides, system_dark, 0);
+    if !shown.by_time {
+        return shown;
     }
-    shown
+    let clock = clock();
+    ctx.request_repaint_after(clock.to_next);
+    launch::look(look, overrides, system_dark, clock.hour)
 }
 
 /// The title the window shows for `session`: the settings' title (`Repos::title`, `DevAssist` unless the person chose
@@ -208,6 +217,8 @@ pub struct App {
     bench: Option<bench::Log>,
     /// The title the system's window has now ([`title_change`]).
     window_title: String,
+    /// The computer's clock, for a backdrop that follows the time; it keeps the time zone a while.
+    local_time: launch::LocalTime,
 }
 
 impl App {
@@ -238,6 +249,7 @@ impl App {
             folder_focus: launch.demo && launch.show.as_deref() == Some(demo::ADD_FOLDER),
             bench: launch.bench.clone().filter(|_| launch.demo).map(bench::Log::new),
             window_title: TITLE.to_owned(),
+            local_time: launch::LocalTime::default(),
         }
     }
 }
@@ -281,8 +293,8 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // A value typed in Settings and not saved yet: saved when it is right, dropped when it is not.
         self.pages.panels.settle_now(&mut self.session);
-        // An update that is moving files into place is let finish (a few seconds at most): ended half way, it could
-        // leave no program to start.
+        // The updater hears that the window closes, so no update starts moving files from now on; one already moving
+        // them is let finish (a few seconds at most): ended half way, it could leave no program to start.
         if !self.pages.panels.wait_for_swap() {
             log::warn!("an update was still moving files into place as the window closed");
         }
@@ -296,7 +308,8 @@ impl eframe::App for App {
         if let Some(command) = title_change(&mut self.window_title, window_title(&self.session)) {
             ctx.send_viewport_cmd(command);
         }
-        let shown = look_now(&ctx, &self.session, self.pages.panels.overrides(), launch::Clock::now());
+        let local_time = &mut self.local_time;
+        let shown = look_now(&ctx, &self.session, self.pages.panels.overrides(), || local_time.clock());
         let mode = shown.mode;
         pin_visuals(&ctx, mode, &mut self.visuals);
 
@@ -310,7 +323,8 @@ impl eframe::App for App {
         // The dialog or the menu the core's mode asks for, on any screen: opened now when the core's workers asked for
         // it. The menu stands under the row's button the screen placed in the last frame.
         let dialog = dialogs::before(&ctx, self.session.repos(), self.pages.menu_anchor(), &mut self.dialogs);
-        // The window's own overlay (Settings), opened now by `,`; never beside a dialog of the core's.
+        // The window's own overlay (Settings, Go to a tool or Help), opened now by its key; never beside a dialog of the
+        // core's.
         let panel = panels::before(&ctx, &self.session, &mut self.pages.panels, self.pages.page);
         let mut wants = planned.wants();
         for want in dialog.iter().flat_map(dialogs::Plan::wants).chain(panel.iter().flat_map(panels::Plan::wants)) {
@@ -367,7 +381,7 @@ pub(crate) struct Pages {
     /// The swap of the screens in the screen's place (the table and the forks, the pages the sidebar chooses): the page
     /// that went and the page that comes.
     swap: Swap<On>,
-    /// The window's own overlays (Settings), which the sidebar's foot rows open.
+    /// The window's own overlays (Settings, Go to a tool and Help), which their keys and the sidebar's foot rows open.
     pub(crate) panels: Panels,
 }
 
@@ -935,6 +949,8 @@ pub(crate) mod tests {
         pub(crate) system: Option<egui::Theme>,
         /// The clock the frames read the hour from.
         pub(crate) clock: launch::Clock,
+        /// How many times the frames so far read the clock: only while the backdrop follows the time.
+        pub(crate) clock_reads: usize,
         /// The look the last frame showed.
         pub(crate) look: launch::Shown,
         /// What the frames so far asked of the window itself (close it, say), in order.
@@ -978,6 +994,7 @@ pub(crate) mod tests {
                 system: None,
                 // Noon, half an hour before one.
                 clock: launch::Clock::at(std::time::Duration::from_mins(12 * 60 + 30), 0),
+                clock_reads: 0,
                 look: launch::look(None, &launch::Overrides::default(), false, 12),
                 commands: Vec::new(),
                 visuals: None,
@@ -992,6 +1009,7 @@ pub(crate) mod tests {
             let counted = self.baker.counts();
             let (pages, session, dialogs, baker) = (&mut self.pages, &mut self.session, &mut self.dialogs, &mut self.baker);
             let (size, time, clock) = (self.size, self.time, self.clock);
+            let clock_reads = &mut self.clock_reads;
             let pinned = &mut self.visuals;
             let mut wanted = Vec::new();
             let mut look = self.look.clone();
@@ -999,7 +1017,10 @@ pub(crate) mod tests {
             let start = Instant::now();
             let mut output = self.ctx.clone().run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
-                let shown = look_now(&ctx, session, pages.panels.overrides(), clock);
+                let shown = look_now(&ctx, session, pages.panels.overrides(), || {
+                    *clock_reads += 1;
+                    clock
+                });
                 let mode = shown.mode;
                 pin_visuals(&ctx, mode, pinned);
                 let painter = ctx.layer_painter(LayerId::background());
@@ -1660,8 +1681,9 @@ pub(crate) mod tests {
         assert!(window.delay <= std::time::Duration::from_secs(1), "the clock is not kept: {:?}", window.delay);
     }
 
-    /// The window's own overlays, as `--show` opens them (Settings over the demo, and over a broken settings file), at
-    /// rest: each asks for no frame.
+    /// The window's own overlays, as `--show` opens them (Settings over the demo and over a broken settings file, each
+    /// category, the version card in each state, Go to a tool and Help), at rest: each asks for no frame, neither at
+    /// once nor later.
     fn panel_shows_at_rest() {
         // Appearance's tiles once their pictures are made: until then a frame looks again a little later.
         crate::baker::wait_for_tile_pictures();
@@ -1674,6 +1696,7 @@ pub(crate) mod tests {
             }
             assert!(window.pages.panels.open().is_some() && overlay::is_open(&window.ctx), "{name} is not open");
             assert!(!window.repaint, "{name} at rest asks for frames");
+            assert_eq!(window.delay, std::time::Duration::MAX, "{name} at rest asks for a frame later");
         }
     }
 
