@@ -125,13 +125,16 @@ What changed in each version of DevAssist. The format follows
   app does; `--no-update-check` skips it. A newer version shows at the right
   end of the status bar, and a click on it opens the version card. The card
   can look again, install the new version, open the release page, and
-  **Restart now** into the new version once it is installed. Releases do not
-  carry the window's program yet, so for now the card offers the release page
-  instead of **Install**.
+  **Restart now** into the new version once it is installed.
 - `devassist-gui --demo --show` also opens `settings`, `settings-github`,
   `settings-updating`, `settings-devassist`, `settings-broken`,
   `version-available`, `version-installing`, `version-installed`,
   `version-failed`, `palette` and `help`.
+- **The window is in the downloads.** The setup wizard and the MSI install
+  both programs, the window and the terminal app. A release also offers the
+  window on its own, as `devassist-gui-<version>-win64.exe`.
+- **DevAssist has its own icon.** The installers, both programs and the
+  window's title bar show it.
 
 ### Changed
 
@@ -231,6 +234,9 @@ What changed in each version of DevAssist. The format follows
   name.
 - A settings file with `backdrop = time` is refused by a DevAssist older than
   this version.
+- In the Start menu, "DevAssist" now opens the window. The terminal app is
+  "DevAssist Terminal". `devassist` in a terminal is still the terminal app.
+- In a low window, Settings no longer lies over the status bar.
 
 ### Fixed
 

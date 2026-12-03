@@ -12,8 +12,8 @@ and volumes, with live logs. It works with the keyboard and with the mouse.
 A window is being built; it shows your repositories and can update, watch,
 open, group and remove them, add them from GitHub, import clones you already
 have, move them to another folder and push one to another Git service. It
-shows the forks of a repository too and brings them up to date; the settings
-are still done in the terminal app. It is not part of the downloads.
+shows the forks of a repository too and brings them up to date, and it has
+its own Settings. The installers put it beside the terminal app.
 
 ```
  DevAssist   in 3 folders
@@ -74,9 +74,18 @@ Download from the [latest release](https://github.com/AsP3X/DevAssist/releases/l
 
 | File | Use it when |
 |---|---|
-| `devassist-<version>-setup.exe` | You want a setup wizard. It can install for you only, without administrator rights. **Recommended:** this is the install that can update itself. |
-| `devassist-<version>-x64.msi` | You want a Windows Installer package for all users, for example to deploy it. |
-| `devassist-<version>-x64.exe` | You want just the program. Put it anywhere and run it. |
+| `devassist-<version>-setup.exe` | You want a setup wizard. It installs both programs, the window and the terminal app. It can install for you only, without administrator rights. **Recommended:** this is the install that can update itself. |
+| `devassist-<version>-x64.msi` | You want a Windows Installer package for all users, for example to deploy it. It installs both programs. |
+| `devassist-<version>-x64.exe` | You want just the terminal app. Put it anywhere and run it. |
+| `devassist-gui-<version>-win64.exe` | You want just the window. Put it anywhere and run it. |
+
+Both installers add two entries to the Start menu: **DevAssist** opens the
+window, and **DevAssist Terminal** opens the terminal app. The MSI always puts
+the install folder on your `PATH`; the wizard asks first. Then `devassist` in
+a terminal starts the terminal app.
+
+If you take the two plain programs, put them in the same folder. Then an
+update in one of them updates both.
 
 Each release lists the SHA-256 of its files in `SHA256SUMS.txt`. The files are
 not code-signed, so Windows SmartScreen may ask for confirmation on first run.
@@ -86,8 +95,9 @@ there, but that is not tested; see [Building](docs/BUILDING.md).
 
 ## Quick start
 
-1. Run `devassist` in Windows Terminal or PowerShell, or start **DevAssist**
-   from the Start menu.
+1. Run `devassist` in Windows Terminal or PowerShell, or start **DevAssist
+   Terminal** from the Start menu. (**DevAssist** in the Start menu opens the
+   window.)
 2. The first start asks which GitHub accounts to list. Your signed-in account
    is suggested.
 3. Press `a` to add a repository. Pick one (or several with `Space`), press
@@ -129,8 +139,10 @@ buttons, scroll with the wheel, and drag across any text to copy it.
 
 DevAssist looks for a newer version when it starts. When there is one, the
 header says so. Press `v`, then `Enter`: it downloads the new program, checks
-it against the release's checksum, and puts it in place. `Enter` once more
-restarts into the new version.
+it against the release's checksum, and puts it in place. If the window
+(`devassist-gui.exe`) is in the same folder, it is updated too. `Enter` once
+more restarts into the new version. The window updates itself the same way,
+from Settings (see [the window](docs/USAGE.md#a-newer-version)).
 
 This works when DevAssist can write to its own folder, which is the case for
 the setup wizard's "just for me" install and for the plain executable. An

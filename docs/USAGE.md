@@ -547,8 +547,19 @@ The filter also looks inside folded groups.
 ## The window (being built)
 
 `devassist-gui` is a second program: a window that shows the same list of
-repositories. It is not in the downloads. Build it from the source (see
-[BUILDING.md](BUILDING.md)) and start it:
+repositories. Each release has it in three ways:
+
+| File | What you get |
+|---|---|
+| `devassist-<version>-setup.exe` | The setup wizard. It installs the window and the terminal app |
+| `devassist-<version>-x64.msi` | The Windows Installer package, for all users. It installs both programs too |
+| `devassist-gui-<version>-win64.exe` | Just the window. Put it anywhere and run it |
+
+After either installer, the Start menu has two entries: **DevAssist** opens
+the window, and **DevAssist Terminal** opens the terminal app. `devassist` in
+a terminal is the terminal app, when the install folder is on your `PATH`.
+
+From the source (see [BUILDING.md](BUILDING.md)) you start it with:
 
 ```
 cargo run -p devassist-gui
@@ -897,8 +908,7 @@ says one of these:
 - "Version 0.8.0 is available.", with the release's notes, which scroll inside
   the card when they are long, and **Install**. When the release has no
   window program for your system, or no checksum file, the card offers **Open
-  the release page** instead. Releases do not carry the window yet, so for
-  now this is what it offers.
+  the release page** instead.
 - "Downloading version 0.8.0…", with a bar and how far it is ("14.0 MB of 23.0
   MB").
 - "Version 0.8.0 is installed." and "It runs the next time DevAssist starts.",

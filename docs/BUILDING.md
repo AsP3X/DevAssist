@@ -36,8 +36,8 @@ their forks. It has its own Settings, Go to a tool and Help, and it can look
 for a newer version and install it. What the program does by itself it also
 does here: it fetches every repository when it starts, and it pulls the
 repositories you watch when their interval is over, as the terminal app does
-(see the window in [USAGE.md](USAGE.md)). It is not in the installers or the
-release downloads.
+(see the window in [USAGE.md](USAGE.md)). The installers carry it beside the
+terminal app, and a release offers it as a plain download of its own.
 
 ```
 cargo run -p devassist-gui
@@ -337,14 +337,21 @@ On Windows a release build has no console; start it with
 
 ## Installers
 
-`installer\build.ps1` builds the release executable and both installers into
-`target\installer`:
+`installer\build.ps1` builds both programs, the window and the terminal app,
+with
+
+```
+cargo build --release --locked -p devassist -p devassist-gui
+```
+
+and then both installers. It writes these five files to `target\installer`:
 
 | File | Made with |
 |---|---|
-| `devassist-<version>-x64.msi` | [WiX Toolset](https://wixtoolset.org/) 4 or 5, from `installer\devassist.wxs` |
-| `devassist-<version>-setup.exe` | [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer, from `installer\devassist.iss` |
-| `devassist-<version>-x64.exe` | A copy of the release executable; this is what self-update downloads |
+| `devassist-<version>-x64.msi` | [WiX Toolset](https://wixtoolset.org/) 4 or 5, from `installer\devassist.wxs`; both programs |
+| `devassist-<version>-setup.exe` | [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer, from `installer\devassist.iss`; both programs |
+| `devassist-<version>-x64.exe` | A copy of `target\release\devassist.exe`, the terminal app; its self-update downloads this |
+| `devassist-gui-<version>-win64.exe` | A copy of `target\release\devassist-gui.exe`, the window; its self-update downloads this |
 | `SHA256SUMS.txt` | The SHA-256 of the files above |
 
 ```
@@ -353,8 +360,39 @@ winget install JRSoftware.InnoSetup
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
-The version comes from `Cargo.toml`. An installer whose tool is missing is
-skipped, and the script says how to get the tool.
+The version comes from `Cargo.toml`. With `-SkipBuild` the script uses the two
+executables already in `target\release`. It stops if either one is missing.
+An installer whose tool is missing is skipped, and the script says how to get
+the tool and exits with 1.
+
+`installer\check.ps1` checks what `build.ps1` wrote. The release workflow runs
+it before it publishes anything. It only reads: it never runs an installer or
+a program. It exits with 0 when all is well. Otherwise it prints one
+`check: ...` line for each problem and exits with 1. It checks that:
+
+- the folder holds exactly the five files, none empty;
+- `SHA256SUMS.txt` has LF line endings and the right hash for each of the
+  other four files;
+- the two plain programs are byte for byte the files in `target\release`;
+- the MSI installs both programs, its shortcut "DevAssist" opens the window
+  and "DevAssist Terminal" the terminal app, its `UpgradeCode` and version
+  are right, and it has the one PATH entry;
+- `devassist.iss` has the fixed `AppId`, both programs, the same two Start
+  menu entries, `CloseApplications=yes`, the clean-up of `*.old*` files on
+  uninstall, and the icon.
+
+```
+powershell -ExecutionPolicy Bypass -File installer\check.ps1
+```
+
+Its parameters are all optional:
+
+| Parameter | Default |
+|---|---|
+| `-Version` | The version in `Cargo.toml` |
+| `-Folder` | `target\installer` |
+| `-Release` | `target\release`, where the plain programs are compared from |
+| `-Script` | `installer\devassist.iss` |
 
 WiX 5.0.2 is named on purpose: from version 6 on, the WiX project asks
 organisations for a maintenance fee.
@@ -362,6 +400,33 @@ organisations for a maintenance fee.
 Two identifiers in the installer files must never change, because they are how
 Windows recognises a newer version of the same program: the `UpgradeCode` in
 `devassist.wxs` and the `AppId` in `devassist.iss`.
+
+### The icon
+
+DevAssist's icon was drawn in Quill (`docs/design/devassist-gui.quill`, board
+"App icon", frame "icon-final"). Its files are in the repository:
+
+| File | What it is |
+|---|---|
+| `installer/icon/devassist-<size>.png` | The icon at 16, 24, 32, 48, 64, 128, 256 and 1024 pixels, each drawn for its size |
+| `installer/devassist.ico` | The Windows icon file, with the sizes 16, 24, 32, 48, 64 and 256 |
+| `installer/icon/make-ico.py` | Packs the PNGs into the `.ico`, without scaling them. Python standard library only |
+
+After changing a picture, make the `.ico` again:
+
+```
+python installer/icon/make-ico.py installer/devassist.ico installer/icon/devassist-16.png installer/icon/devassist-24.png installer/icon/devassist-32.png installer/icon/devassist-48.png installer/icon/devassist-64.png installer/icon/devassist-256.png
+```
+
+The setup wizard's own `.exe` and the MSI's entry in Programs and Features
+use the `.ico`. The wizard's entry in Programs and Features shows the icon
+inside `devassist-gui.exe`.
+
+Each program carries the icon inside its `.exe`. A build script puts it
+there: `build.rs` in the root package and in `crates/devassist-gui`. It uses
+the build dependency `winresource` (`=0.1.34`, under
+`[target.'cfg(windows)'.build-dependencies]`, so only Windows builds use it).
+The window also shows the 256 pixel picture in its title bar.
 
 ## Project layout
 
@@ -519,7 +584,11 @@ window never writes the settings file itself.
 
 | File | What is in it |
 |---|---|
-| `installer/` | The installer definitions and their build script |
+| `installer/build.ps1` | Builds both programs and the five release files |
+| `installer/check.ps1` | Checks the five files before they are published |
+| `installer/devassist.wxs`, `devassist.iss` | The MSI and the setup wizard |
+| `installer/devassist.ico`, `installer/icon/` | DevAssist's icon, and the PNGs and `make-ico.py` it is made from |
+| `build.rs`, `crates/devassist-gui/build.rs` | Put the icon into each program's `.exe` (Windows only) |
 | `.github/workflows/` | CI and the release build |
 
 A tool is a feature in the code. It is built from atoms and never imports

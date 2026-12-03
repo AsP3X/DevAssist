@@ -11,7 +11,8 @@ and publishes it; installed copies of DevAssist then find it on their own.
    That section becomes the release notes, and it is what people see in the
    app before they install the update.
 3. Commit, and push to `master`. Wait for CI to pass.
-4. Tag that commit and push the tag:
+4. Go through "Before the tag" below.
+5. Tag that commit and push the tag:
 
    ```
    git tag v1.2.3
@@ -26,15 +27,22 @@ stops if they differ.
 `.github/workflows/release.yml` runs on a tag that looks like `v1.2.3`:
 
 1. Checks that the tag matches `Cargo.toml`.
-2. Runs the tests.
-3. Builds the release executable and both installers with `installer\build.ps1`.
-4. Publishes a GitHub release for the tag with these files:
+2. Takes the release notes from `CHANGELOG.md`.
+3. Runs the tests.
+4. Builds both programs, the window and the terminal app, and both installers
+   with `installer\build.ps1`.
+5. Checks what was built with `installer\check.ps1`: exactly the five files
+   below, the right checksums, both programs in both installers, and the
+   Start menu entries. If anything is wrong, the workflow stops here and
+   nothing is published.
+6. Publishes a GitHub release for the tag with these files:
 
    | File | For |
    |---|---|
-   | `devassist-<version>-setup.exe` | People installing with the wizard |
-   | `devassist-<version>-x64.msi` | Installing for all users, deployment |
-   | `devassist-<version>-x64.exe` | The plain program, and self-update |
+   | `devassist-<version>-setup.exe` | People installing with the wizard; both programs |
+   | `devassist-<version>-x64.msi` | Installing for all users, deployment; both programs |
+   | `devassist-<version>-x64.exe` | The plain terminal app, and its self-update |
+   | `devassist-gui-<version>-win64.exe` | The plain window, and its self-update |
    | `SHA256SUMS.txt` | Checking any of the files |
 
 Versions follow [semantic versioning](https://semver.org/). A release must not
@@ -43,34 +51,85 @@ it: the app asks GitHub for the latest full release.
 
 ## How self-update works
 
-The code is in `crates/devassist-core/src/update.rs`; the dialog is in `src/shell/updater.rs`.
+Both programs update themselves the same way. The code is in
+`crates/devassist-core/src/update.rs`. The terminal app's dialog is in
+`src/shell/updater.rs`. The window's version card (in Settings, under
+DevAssist) is in `crates/devassist-gui/src/panels/version.rs`.
 
-1. **Look.** At start-up, and when the user presses `v`, the app asks
-   `https://api.github.com/repos/AsP3X/DevAssist/releases/latest`. If the tag
-   is a higher version than the running one, an update is available.
-2. **Download.** When the user confirms, it downloads
-   `devassist-<version>-x64.exe` next to the running executable, as
-   `devassist.exe.new`.
-3. **Check.** It downloads `SHA256SUMS.txt` and compares the SHA-256 of the
-   download with the listed one. On a mismatch nothing is changed.
+1. **Look.** The program asks
+   `https://api.github.com/repos/AsP3X/DevAssist/releases/latest`. Both
+   programs do this at start-up, unless the check is switched off. The
+   terminal app also does it when the user presses `v`, and the window when
+   Settings opens on DevAssist. If the tag is a higher version than the
+   running one, an update is available.
+2. **Download.** When the user confirms, the program downloads its own file
+   from the release into the folder it runs from:
+
+   | Program | On disk | Release file |
+   |---|---|---|
+   | The terminal app | `devassist.exe` | `devassist-<version>-x64.exe` |
+   | The window | `devassist-gui.exe` | `devassist-gui-<version>-win64.exe` |
+
+   If the other program's file is in the same folder and the release has it,
+   that file is downloaded too. Each download is saved as
+   `<name>.<process id>.new`, for example `devassist.exe.1234.new`.
+3. **Check.** It downloads `SHA256SUMS.txt` and compares the SHA-256 of every
+   download with the listed one. On a mismatch nothing is changed and no
+   `.new` file is left.
 4. **Swap.** Windows does not allow overwriting a running program, but it
-   allows renaming it. The running file becomes `devassist.exe.old`, the new
-   one becomes `devassist.exe`. If that fails, the old file is put back.
-5. **Restart.** The app offers to restart. The leftover `.old` file is deleted
-   at the next start.
+   allows renaming it. The running program goes first: its file is renamed to
+   `devassist.exe.old` (or `devassist-gui.exe.old`), and the new file takes
+   its name. Then the other program, the same way. If an old copy is still in
+   use, the next name is taken: `.old1` up to `.old9`. If one file cannot be
+   put in place, the ones before it are put back, so the old version still
+   runs.
+5. **Restart.** The program offers to restart. Leftover `.old` and `.new`
+   files are deleted at the next start. The other program's `.old` files are
+   only deleted while that program's own file is there.
 
 Things that follow from this design:
 
-- The file names matter. The updater looks for a file ending in `-x64.exe`
-  that is not the setup, and for `SHA256SUMS.txt`. Do not rename them.
-- The app must be able to write to its own folder. An install in
-  `Program Files` cannot update itself; the app says so and names the release
-  page.
+- The file names matter. Each program looks for its own file by its exact
+  name, and for `SHA256SUMS.txt`. Do not rename them.
+- The window's file must not end in `-x64.exe`. A terminal app of 0.7.0 or
+  older takes the first file whose name ends in `-x64.exe` and is not the
+  setup. If the window's file ended that way, such a terminal app could
+  download the window in its own place. That is why the window's file ends
+  in `-win64.exe`.
+- A release must have all five files. A program whose file is missing from
+  the release cannot install the update. `check.ps1` stops a release that
+  misses one.
+- The program must be able to write to its own folder. An install in
+  `Program Files` (the MSI, or the wizard for all users) cannot update
+  itself. The update stops before anything changes. It says that DevAssist
+  is installed for all users and that updating needs the installer, and it
+  names the release page.
 - The checksum guards against a broken download. What makes the download
-  trustworthy is that it comes from this repository's releases over HTTPS. The
-  files are not code-signed.
+  trustworthy is that it comes from this repository's releases over HTTPS.
+  The files are not code-signed.
 - Only 64-bit Windows has a download. On other systems the app reports that
   the release has none.
+
+## Before the tag
+
+No test and no workflow runs an installer. Before you push the tag, build
+the five files with `installer\build.ps1`, check them with
+`installer\check.ps1`, and try these by hand:
+
+- Run `devassist-<version>-setup.exe` "just for me" over an installed 0.7.0.
+  Then check: "DevAssist" in the Start menu opens the window, and "DevAssist
+  Terminal" opens the terminal app. The icon shows. `devassist` in a new
+  terminal starts the terminal app. An uninstall leaves no folder behind.
+- Start both programs, then run the wizard. It should offer to close them
+  before it copies anything.
+- Run the MSI on a machine or account where an install for all users is
+  wanted. An update there should say that it needs the installer and name
+  the release page.
+- Start the window on your real settings file and change a setting.
+
+A real self-update of the window can first be tried with the release after
+the first one that carries the window. The running version must be older
+than a published release that has the window's file.
 
 ## Signing
 

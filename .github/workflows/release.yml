@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag like v1.2.3 builds the program and both installers and
-# publishes them as a GitHub release. Installed copies of DevAssist find
-# the release on their own. See docs/RELEASING.md.
+# Pushing a tag like v1.2.3 builds both programs (the window and the
+# terminal app) and both installers, checks them and publishes them as a
+# GitHub release. Installed copies of DevAssist find the release on their
+# own. See docs/RELEASING.md.
 
 on:
   push:
@@ -61,9 +62,13 @@ jobs:
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
-      - name: Build the program and the installers
+      - name: Build the programs and the installers
         shell: pwsh
         run: ./installer/build.ps1
+
+      - name: Check what was built
+        shell: pwsh
+        run: ./installer/check.ps1
 
       - name: Publish the release
         shell: pwsh
