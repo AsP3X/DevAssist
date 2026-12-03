@@ -18,7 +18,7 @@ eframe = { version = "0.37", default-features = false, features = ["default_font
 serde_json = { version = "=1.0.154" }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 png = "=0.18.1"
-log = "=0.4.34"
+log = "=0.4.35"
 # MUST stay the exact version eframe resolves to, or two wgpu copies would be built and their types differ.
 wgpu = { version = "=30.0.2", default-features = false, features = ["glsl"] }
 # Puts the icon and the name into the Windows program files (build scripts only), the version Quill uses.
