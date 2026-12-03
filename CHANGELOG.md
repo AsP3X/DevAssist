@@ -96,6 +96,42 @@ What changed in each version of DevAssist. The format follows
 - `devassist-gui --page NAME` opens the window on a page (`home`,
   `repositories`, `queue`, `last-update`); `--demo --show` also
   opens `running` and `progress-hidden`.
+- **The window has Settings.** **Settings** at the sidebar's foot, or `,`,
+  opens it, with four categories. Each change is saved at once; there is no
+  Save button. **Appearance** has the theme (Light, Dark, System), six
+  backdrops and the blur, and the window changes its look while it runs.
+  **GitHub** shows who DevAssist is signed in to GitHub as, and through what,
+  and has the accounts and pinned repositories (chips with an "x" and a "+"),
+  how clones are fetched, and saving pull requests. **Updating** has the
+  minutes between pulls of the watched repositories. **DevAssist** has the
+  version card, the look for a newer version at start, the title, and the
+  settings file. A field that holds a mistake shows why under it and saves
+  nothing. With a settings file that has a mistake, Settings shows it, with
+  **Open the settings file** and **Read it again**.
+- **The backdrop can follow the time of day** (`backdrop = time`), by the
+  computer's local hour: sunrise from 5, midday from 10, golden hour from 16,
+  blue hour from 19 and night from 22. In Settings it is the switch **Change
+  with the time of day**; on the command line, `--backdrop time`.
+- **The title shows in the window**: in the sidebar's top row and in the
+  window's title bar.
+- **Go to a tool in the window.** The palette key (`Ctrl-P` unless
+  `palette_key` says otherwise), **Go to a tool** at the sidebar's foot, or the
+  field in Home's top row opens a list of the pages, the four categories of
+  Settings, Help and Version. Typing narrows it; `Enter` goes there.
+- **Help in the window.** `?`, or **Help** at the sidebar's foot, opens
+  "Keys": the keys that work everywhere, then those of the page you are on,
+  then the other pages'.
+- **The window looks for a newer version** at start, quietly, as the terminal
+  app does; `--no-update-check` skips it. A newer version shows at the right
+  end of the status bar, and a click on it opens the version card. The card
+  can look again, install the new version, open the release page, and
+  **Restart now** into the new version once it is installed. Releases do not
+  carry the window's program yet, so for now the card offers the release page
+  instead of **Install**.
+- `devassist-gui --demo --show` also opens `settings`, `settings-github`,
+  `settings-updating`, `settings-devassist`, `settings-broken`,
+  `version-available`, `version-installing`, `version-installed`,
+  `version-failed`, `palette` and `help`.
 
 ### Changed
 
@@ -180,6 +216,21 @@ What changed in each version of DevAssist. The format follows
 - The demo no longer refuses an update or a fetch of forks: it plays them (see
   Added). Everything else in it still says "This is a demo. Nothing is run or
   changed."
+- On Windows, an update from the terminal app also replaces the window
+  (`devassist-gui.exe`) when it lies in the same folder and the release
+  carries it, and the window's update replaces the terminal app beside it the
+  same way. Each file is checked against the release's checksums before any
+  is put in place; if one cannot be put in place, the others are put back.
+- An update moves the old program aside under the first free name (`.old`,
+  `.old1`, …), so an old copy that still runs does not block it, and each
+  download has a name of its own. What an update leaves behind is cleared
+  away at the next start; another program's old copy only while that
+  program's own file is there.
+- The Title hint in the terminal app's settings dialog says "Shown in the top
+  left. Empty uses DevAssist." It said that an empty title uses the folder's
+  name.
+- A settings file with `backdrop = time` is refused by a DevAssist older than
+  this version.
 
 ### Fixed
 

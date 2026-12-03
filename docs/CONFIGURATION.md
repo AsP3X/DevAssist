@@ -19,6 +19,16 @@ changed in the meantime stays. Options given at start, such as `--title`, are
 not written to the file. Comments you add by hand are lost when it is
 rewritten.
 
+The window (`devassist-gui`) writes the same file. Its Settings change one
+setting at a time, and each change is written at once: the window reads the
+file again first and changes only that one setting, so what the terminal app
+or a hand edit wrote in the meantime stays. If the file has a mistake by then,
+the window writes nothing and says why. See "Settings" in [Usage](USAGE.md).
+
+Three settings are set in the file only, in both programs: `palette_key`,
+`start` and `clone_dir`. The window uses `palette_key`; `start` is the
+terminal app's.
+
 ## The settings file
 
 One `key = value` per line. Lines that start with `#` are comments.
@@ -45,16 +55,16 @@ pull_requests = on
 
 | Key | Meaning |
 |---|---|
-| `title` | The heading shown in the app. Default: `DevAssist`. |
+| `title` | The heading shown in the app, and in the window's sidebar and title bar. Default: `DevAssist`. |
 | `owner` | A GitHub user or organisation whose repositories the Add dialog lists. Repeat for several. `org` is the same key. |
 | `owners = none` | List no account. Repositories are then added by `owner/name`. |
 | `repo` | One repository to list in Add as well, as `owner/name`. |
 | `protocol` | How clones are fetched: `auto`, `https` or `ssh`. `auto` follows what your existing clones use, and falls back to https. |
-| `update_check` | `on` or `off`. Whether DevAssist looks for a newer version when it starts. Default: on. |
-| `palette_key` | The key that opens the palette, the list that takes you to a tool. Default: `ctrl-p`. Write `ctrl-`, `alt-` or `shift-` and a letter or digit, or `f1` to `f12` alone or with one of those: `ctrl-k`, `alt-t`, `f2`, `ctrl-shift-p`. A letter or digit needs `ctrl` or `alt`, so that typing stays typing, and `ctrl-c` is taken. A key your terminal keeps for itself never reaches DevAssist. |
+| `update_check` | `on` or `off`. Whether DevAssist, the terminal app and the window, looks for a newer version when it starts. Default: on. |
+| `palette_key` | The key that opens the palette, the list that takes you to a tool (in the window: Go to a tool). Default: `ctrl-p`. Write `ctrl-`, `alt-` or `shift-` and a letter or digit, or `f1` to `f12` alone or with one of those: `ctrl-k`, `alt-t`, `f2`, `ctrl-shift-p`. A letter or digit needs `ctrl` or `alt`, so that typing stays typing, and `ctrl-c` is taken. A key your terminal keeps for itself never reaches DevAssist. |
 | `start` | Where DevAssist starts: `home` for the welcome screen, or a tool's name, `repos` or `docker`. Default: `home`. A name no tool has starts at home. |
 | `theme` | `light`, `dark` or `system`. Whether the window is light or dark, or follows the system. Default: `system`. The terminal app keeps this setting and does not use it; it is for the window. |
-| `backdrop` | `lake`, `midday`, `golden`, `dusk`, `night`, `forest` or `time`. The picture behind the window; `time` picks it by the clock (`lake` from 5, `midday` from 10, `golden` from 16, `dusk` from 19, `night` from 22). Default: `lake`. The terminal app keeps this setting and does not use it; it is for the window. |
+| `backdrop` | `lake`, `midday`, `golden`, `dusk`, `night`, `forest` or `time`. The picture behind the window. `time` follows the time of day on the computer's local clock: `lake` from 5, `midday` from 10, `golden` from 16, `dusk` from 19, `night` from 22; `forest` is only chosen by hand. Default: `lake`. The terminal app keeps this setting and does not use it; it is for the window. A DevAssist older than the one that brought `time` refuses a settings file that holds `backdrop = time`, as it refuses any value it does not know. |
 | `blur` | `on` or `off`. Whether the window blurs the picture behind it. Default: on. The terminal app keeps this setting and does not use it; it is for the window. |
 | `clone_dir` | The folder the Add dialog offers for a new clone. It follows the folder you used last. |
 | `checkout` | The path of a clone on the list. One line per clone. |

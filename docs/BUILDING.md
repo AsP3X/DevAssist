@@ -32,10 +32,12 @@ cargo run -- --config scratch.toml
 `devassist-gui` is a second program, a window in a "liquid glass" design. It
 shows your repositories and acts on them: update, watch, open, group and
 remove, and it adds, imports, moves and pushes them, and shows and updates
-their forks. What the program does by itself it also does here: it fetches
-every repository when it starts, and it pulls the repositories you watch when
-their interval is over, as the terminal app does (see the window in
-[USAGE.md](USAGE.md)). It is not in the installers or the release downloads.
+their forks. It has its own Settings, Go to a tool and Help, and it can look
+for a newer version and install it. What the program does by itself it also
+does here: it fetches every repository when it starts, and it pulls the
+repositories you watch when their interval is over, as the terminal app does
+(see the window in [USAGE.md](USAGE.md)). It is not in the installers or the
+release downloads.
 
 ```
 cargo run -p devassist-gui
@@ -44,6 +46,10 @@ cargo run -p devassist-gui
 The first build fetches the window's dependencies. They include two fork
 repositories from GitHub, a fork of egui (eight crates) and a fork of winit,
 pinned by commit in the `[patch.crates-io]` table of the root `Cargo.toml`.
+The window also depends on the `time` crate (with its `local-offset`
+feature) for one thing: the computer's local hour, which the backdrop that
+follows the time of day needs. Where `time` cannot read the local offset (on
+Unix in a program with several threads), the hour is UTC's.
 The window draws through wgpu and needs a wgpu adapter to open at all.
 When the glass shader cannot run on it, the window draws its glass panes
 frosted instead.
@@ -53,17 +59,22 @@ frosted instead.
 | `--config PATH` | Reads the settings from this file |
 | `--screenshot OUT.png` | Saves a picture of the window and exits. It only reads your repositories: it fetches nothing, pulls nothing and writes no settings |
 | `--light`, `--dark` | Light or dark, whatever the settings say |
-| `--backdrop KEY` | The backdrop: `lake`, `midday`, `golden`, `dusk`, `night` or `forest` |
+| `--backdrop KEY` | The backdrop: `lake`, `midday`, `golden`, `dusk`, `night` or `forest`, or `time` to follow the time of day |
 | `--no-blur` | Does not blur the backdrop |
 | `--no-sidebar` | Opens with the sidebar hidden |
 | `--no-motion` | Nothing in the window moves: every change is drawn at its end at once (see "Motion" below) |
+| `--no-update-check` | Does not look for a newer version at this start, whatever the settings say, as the terminal app's option of that name |
 | `--demo` | Shows twelve made-up repositories instead of yours. It reads no folder (a folder typed into a dialog is checked by its text alone), no settings file (so it opens in the default look, unless `--light`, `--dark` or `--backdrop` say otherwise) and asks no network, so it suits screenshots. All work is held, and with `--demo` alone an update and a fetch of forks are played (see below). |
 | `--page NAME` | Opens the window on this page instead of Repositories: `home`, `repositories`, `queue` or `last-update`, with or without `--demo`. An unknown name is refused with the list of names; `--page` with `--bench` is refused (the frame log's script starts on Repositories), as is `--no-sidebar` with `--bench` (the script clicks the sidebar's rows) |
-| `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `progress-hidden` (the same run with its dialog hidden, for the Last update page), `running` (Home as the design draws it: one update under way, one waiting), `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused). `progress`, `progress-hidden` and `running` show on the page `--page` names; every other name opens on Repositories whatever `--page` says |
+| `--show NAME` | With `--demo` only: opens one menu or dialog at start, so a picture can show it. The names are `progress`, `progress-hidden` (the same run with its dialog hidden, for the Last update page), `running` (Home as the design draws it: one update under way, one waiting), `remove`, `group`, `menu`, `migrate` (the menu with its side menu), `add`, `add-folder` (Add with the folder field's suggestions showing), `import`, `move`, `push`, `forks` (the forks screen, with the forks of the demo's `api`) and `forks-fetching` (the same, with a fetch of those forks held in the progress dialog, 24 of 38 done and paused). The window's own dialogs: `settings` (Settings on Appearance), `settings-github`, `settings-updating`, `settings-devassist` (Settings on that category; on DevAssist the version card says this is the latest version), `settings-broken` (Settings over a settings file with a made-up mistake), `version-available`, `version-installing`, `version-installed`, `version-failed` (DevAssist with the version card in that state, for a made-up newer version), `palette` (Go to a tool) and `help`. These, and `progress`, `progress-hidden` and `running`, show on the page `--page` names; every other name opens on Repositories whatever `--page` says |
 
-At start the window reads `theme`, `backdrop` and `blur` from the settings
-file. It cannot change them yet. A settings file with a mistake makes the
-window print one line on standard error and open with the default look. A
+The window reads `theme`, `backdrop` and `blur` from the settings file, and
+its Settings change them while it runs. It works out its look again in every
+frame (`app::look_now`): from the settings, the command line's options over
+them, the computer's light or dark mode as it is now, and the hour; a change
+shows in the next frame, through one bake. A settings file with a mistake
+makes the window print one line on standard error and open with the default
+look. A
 wrong option prints the usage line. Warnings and errors, such as the glass
 falling back to frost or a `--screenshot` that could not be written, go to
 standard error. Set `DEVASSIST_LOG=info` to see the info lines too, such as
@@ -174,13 +185,17 @@ area (the top row's actions, the toolbar and the panel), sliding away
 sidebar swap the same way, up and down (`Way::Down`, `Way::Up`): which way
 follows the order of `Page::ALL`, which a test ties to the sidebar's rows.
 
-At rest the window asks for no frame, with three exceptions that are timed:
+At rest the window asks for no frame, with five exceptions that are timed:
 Home asks for one frame when "Fetched N minutes ago." next says something
 else (once a minute, once an hour after the first hour; none before any
 fetch); a page that shows a run's loader (Home, the Queue page) asks for the
 loader's frames (`SPINNER_FRAME`) while something runs; the Last update page
 asks for one frame a second (`LAST_CLOCK_STEP`) while its run goes on, for the
-run's time.
+run's time; a backdrop that follows the time of day asks for one frame when
+the hour changes; and a download of a newer version asks for frames
+(`TICK_BUSY`) while its numbers change. Settings, Go to a tool and Help ask
+for none while they are open and nothing changes; the text caret does not
+blink, so a field that has the keyboard asks for none either.
 
 A frame that bakes glass is slow, so the time of what starts in it starts in
 the next frame (`baker::baked_now`): a part's opening (`opening_time`), a ghost
@@ -239,13 +254,17 @@ The glass has tests of its own:
   software adapter they skip the glass and say so on their output, because a
   pane can take longer there than the shader waits. With
   `DEVASSIST_REQUIRE_GPU=1` they measure the glass on a software adapter too.
-  The dialogs' sweep draws 98 shots, each on its page (Home, the Queue page
-  and the Last update page among them). Five ignored tests measure one part's
-  shots alone, through the sweep's own code, and print each place's lowest
-  contrast, 5th percentile and median: `the_home_shots…`, `the_queue_shots…`,
-  `the_last_update_shots…`, `the_played_progress_shots…` and
-  `the_progress_shots…` (every shot of the progress dialog). Run one after a
-  change to that part:
+  The dialogs' sweep draws 117 shots, each on its page (Home, the Queue page
+  and the Last update page among them, and Settings, Go to a tool and Help).
+  Thirteen ignored tests measure one part's shots alone, through the sweep's
+  own code, and print each place's lowest contrast, 5th percentile and median:
+  `the_home_shots…`, `the_queue_shots…`, `the_last_update_shots…`,
+  `the_played_progress_shots…`, `the_progress_shots…` (every shot of the
+  progress dialog), `the_settings_frame…`, `the_appearance_shots…`,
+  `the_github_shots…`, `the_updating_shots…`, `the_devassist_shots…` (with
+  the news of a newer version in the status bar),
+  `the_palette_and_homes_field…` and `the_help…`. Run one after a change to
+  that part:
 
   ```
   cargo test -p devassist-gui --release -- --ignored --nocapture the_home_shots
@@ -272,7 +291,15 @@ such as the table at rest, hovered, scrolled, sorted, folded and filtered, a
 menu or a dialog opening and closing, the swap to the forks and back, and a
 played update, each with the demo's 12 repositories and with 200 and 2,000
 made-up ones. `perf_home`, `perf_queue` and `perf_last_update` draw the three
-newer pages at rest, with a run, with 200 tasks waiting, and scrolled. Each scenario prints a row: how many frames, and the median,
+newer pages at rest, with a run, with 200 tasks waiting, and scrolled.
+`perf_settings_appearance` draws Settings on Appearance at rest and with the
+pointer over its tiles, and times one change of the theme, of the backdrop
+(also the first change to a backdrop the window has not shown yet) and of the
+blur: the frames of the click, the frame that bakes the new look, and the
+frames after it. `perf_palette` draws Go to a tool at rest, with a row
+hovered, while you type in it and with the arrows; `perf_help` draws Help at
+rest, with its Close hovered and its list scrolled by a key. Neither of the
+last two should ever bake. Each scenario prints a row: how many frames, and the median,
 95th percentile and worst of their CPU work in microseconds (the session's
 tick, the egui pass with any bake, and the tessellation), and the bakes apart.
 `perf_bake` times the window's first frame and one pane's bake by size,
@@ -357,7 +384,7 @@ packages make the window: `crates/devassist-glass` is the glass material and
 | `src/shell/chrome.rs` | The top line: where you are and a note |
 | `src/shell/select.rs` | Selecting text with the mouse and copying it |
 | `src/shell/help.rs` | The help dialog |
-| `src/shell/updater.rs` | The version dialog and its state |
+| `src/shell/updater.rs` | The version dialog: its keys and drawing, on top of the core's `update::Updater` |
 | `src/shell/terminal.rs` | Putting the terminal into full-screen mode and back |
 | `src/features/repos/app.rs` | The repository overview: the keys, around the state in the core |
 | `src/features/repos/ui.rs` | Drawing: the overview and every dialog |
@@ -376,7 +403,9 @@ The terminal app reaches the core through re-exports, so `crate::atoms::sys`,
 | File | What is in it |
 |---|---|
 | `config.rs` | The settings file and the command line |
-| `update.rs` | Looking for a newer release and installing it |
+| `update.rs` | Looking for a newer release and installing it: which file of a release each program takes (`devassist-<version>-x64.exe` for the terminal app, `devassist-gui-<version>-win64.exe` for the window), the plan that replaces the running program and the other one beside it, the swap, and the clean-up of what an update left |
+| `update/state.rs` | What is known about a newer version (`UpdateState`), the work that looks and installs on threads (`Updater`), and what each state says; both programs draw it |
+| `places.rs` | How the palette narrows its list as you type (names first, then the words), for both programs |
 | `keys.rs` | Reading a key name such as `ctrl-p` from the settings |
 | `edit.rs` | Editing one line of text |
 | `list.rs` | Moving through a list and keeping the chosen row on screen |
@@ -432,8 +461,8 @@ and a waiting task; a live session ignores them.
 | `src/motion.rs` | How things move: the one switch and the movements that read it |
 | `src/assets.rs` | The built-in fonts, icon font and backdrops |
 | `src/baker.rs` | Makes the glass panes as pictures and keeps them |
-| `src/shell.rs` | The frame: sidebar, panel and status bar. `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed. Also what the newer pages share: `Command` (what a page's presses ask, done by `app::apply`), `run_asked` (`l` and a click on the status bar), `frosted_panel`, the Queue's badge, and `Page::key` (the names `--page` takes) |
-| `src/home_screen.rs` | Home: the welcome, the two tool cards and "Running now" |
+| `src/shell.rs` | The frame: sidebar (with the settings' title in its top row, and Go to a tool, Settings and Help at its foot), panel and status bar (with the news of a newer version at its right end). `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed. Also what the newer pages share: `Command` (what a page's presses ask, done by `app::apply`), `run_asked` (`l` and a click on the status bar), `frosted_panel`, the Queue's badge, and `Page::key` (the names `--page` takes) |
+| `src/home_screen.rs` | Home: the welcome, the two tool cards, "Running now", and the "Go to a tool" field in its top row |
 | `src/queue_screen.rs` | The Queue page: what runs and what waits, the run's tasks under it, scrolled by the wheel and the keys; also the head ("Running now", "Cancel all") and the rows Home draws |
 | `src/last_screen.rs` | The Last update page: the last run, its tasks and the picked task's output |
 | `src/frost.rs` | Draws a frosted pane from the baker's sheet |
@@ -443,7 +472,7 @@ and a waiting task; a live session ignores them.
 | `src/repos_view.rs` | What each row of the table says, decided from the core's state |
 | `src/columns.rs` | Where the table's columns sit for a row of any width |
 | `src/table.rs` | Draws the table and says what was clicked |
-| `src/widgets.rs` | The small pieces the screens are drawn with: checkbox, cut-off text, capsule of actions, text field, the folder field with its suggestions (`folder_field`), the plain button (`plain`, `plain_off`) and the loader (`spinner`) |
+| `src/widgets.rs` | The small pieces the screens are drawn with: checkbox, cut-off text, capsule of actions, text field, the folder field with its suggestions (`folder_field`), the plain button (`plain`, `plain_off`), the loader (`spinner`), and what Settings is drawn with: the switch (`switch`), the chip with its "x" (`chip`), the choice of segments (`choice`) and the round button (`round_button`) |
 | `src/repos_screen.rs` | The Repositories screen: its toolbar, its keys and what it shows when there is no table |
 | `src/forks_screen.rs` | The forks of one repository, a screen of the Repositories page that takes the table's place while the core has an overview of forks open: its top row, toolbar, columns, keys and status bar |
 | `src/overlay.rs` | What every menu and dialog shares: the shield, the scrim, the pane's glass, the buttons and how Tab walks them, and how they spring open and shrink shut |
@@ -457,6 +486,18 @@ and a waiting task; a live session ignores them.
 | `src/dialogs/folder.rs` | The folder question: Import, and Move with its rows of what moves |
 | `src/dialogs/push.rs` | Push to another service: the address and what a push does |
 | `src/dialogs/testing.rs` | A test-only module: the dialogs' tests share its window, held run and temporary checkouts |
+| `src/panels/mod.rs` | The window's own dialogs, which open also when the settings file has a mistake: which one is open, the keys that open them (`,`, `?`, the palette key), and the bridge to the overlay, beside the dialogs' own. It also keeps the window's updater |
+| `src/panels/settings.rs` | Settings: its frame, the column of categories, "Open the settings file", and the mistake of a broken settings file with "Read it again" |
+| `src/panels/rows.rs` | What the categories share: a setting's row (its title, its words and its control), the sentence under a control, and how a category scrolls when it does not fit |
+| `src/panels/appearance.rs` | Settings, Appearance: the theme and backdrop tiles, the time of day, the blur |
+| `src/panels/github.rs` | Settings, GitHub: who is signed in, the accounts and pinned repositories as chips, how clones are fetched, the pull requests |
+| `src/panels/updating.rs` | Settings, Updating: the minutes between pulls of the watched repositories |
+| `src/panels/devassist.rs` | Settings, DevAssist: the version card, the look for a newer version at start, the title, the settings file |
+| `src/panels/version.rs` | The version card, and the window's updater: when it looks, what its buttons do, the restart into a new version |
+| `src/panels/palette.rs` | Go to a tool: the places, the field, the rows, and the palette key |
+| `src/panels/help.rs` | Help: the dialog that lists the window's keys |
+| `src/panels/tests.rs`, `help_tests.rs`, `palette_tests.rs` | The tests of the window's own dialogs |
+| `src/keys.rs` | Help's lists of keys, gathered from the screens: each screen keeps its own list (`KEYS`) beside the code that handles those keys, and the tests in `src/keys/tests.rs` check the two match |
 | `src/app.rs` | The window and its drawing loop |
 | `src/screenshot.rs` | `--screenshot`: saves a picture of the window |
 | `src/contrast.rs` | A test-only module that checks every text's contrast on all six backdrops |
@@ -467,7 +508,12 @@ An overlay is opened only through `overlay::open`, which keeps the key or click
 that opened it from acting in it. A control on an overlay asks
 `overlay::fresh_click`, never `clicked` alone. The dialogs follow the core's
 mode through the bridge in `dialogs/mod.rs`: the core decides when one is open,
-and the window opens and closes the overlay to match.
+and the window opens and closes the overlay to match. The window's own dialogs
+(Settings, Go to a tool, Help) follow `panels::Panels` through the bridge in
+`panels/mod.rs` the same way. Settings changes a setting only through one of
+the core's setters on `Repos` (such as `set_theme` or `add_owner`), each of
+which writes that one setting through the same merge as every save; the
+window never writes the settings file itself.
 
 ### Elsewhere
 

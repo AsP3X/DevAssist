@@ -59,6 +59,10 @@ These keys work on the welcome screen and in every tool:
 The right end of the top line says when a newer version is out and what a
 copy did.
 
+On Windows, an update replaces the window's program too (`devassist-gui.exe`,
+see "The window" below) when it lies in the same folder as `devassist.exe`
+and the release carries it.
+
 ## The overview
 
 Each row is one local clone.
@@ -553,7 +557,8 @@ cargo run -p devassist-gui
 It reads the same settings file as the terminal app. `--config PATH` reads
 another one. `--demo` shows twelve made-up repositories instead of yours and
 reads no settings file. `--no-motion` stops everything in the window from
-moving (see "Motion" below).
+moving (see "Motion" below). `--no-update-check` does not look for a newer
+version at this start (see "A newer version" below).
 
 The window shows the repositories in their groups. Each row has its name,
 branch, changes (`Clean` or `Uncommitted`), pull requests, and how far it is
@@ -564,8 +569,9 @@ From the window you can update, watch, open, group and remove the repositories
 that are on the list, add repositories from GitHub, import clones you already
 have, move repositories to another folder and push one to another Git
 service. It also shows the forks of a repository, fetches them and brings them
-up to date (see "The forks" below). Settings are still done in the terminal
-app. Folding a group is saved to the settings file, as in
+up to date (see "The forks" below). Its own Settings change the same
+settings as the terminal app's settings dialog, and the look of the window
+(see "Settings" below). Folding a group is saved to the settings file, as in
 the terminal app, and so are clones it takes over from an older place at
 start. What the program does by itself it also does here: it fetches when it
 starts, and it pulls the repositories you watch when their interval is over.
@@ -641,8 +647,11 @@ the dialog goes.
 The sidebar lists the window's pages: **Home**, **Repositories**, **Queue**
 and **Last update**. The window opens on Repositories (`--page NAME` opens it
 on another, see [BUILDING.md](BUILDING.md)). Docker is, for now, only in the
-terminal app. There is no Settings or Help page yet, and no "Go to a tool";
-settings are still done in the terminal app.
+terminal app. At the sidebar's foot, **Go to a tool**, **Settings** and
+**Help** open the window's own dialogs (see below). The sidebar's top row
+shows the title from the settings ("DevAssist" unless you chose another, cut
+with "…" when it is long), and the system's title bar of the window shows the
+same title.
 
 `l`, and a click on the status bar, bring a hidden run's progress dialog back
 on every page. With no run, `l` says "Nothing has been updated or cloned yet."
@@ -708,6 +717,210 @@ cloned yet.". The run is kept in memory only: after a restart the page is
 empty, and a run that follows replaces it (there is no history on disk yet).
 A fetch of forks shows its tasks and output here, but not its count of forks
 or its pause, which the dialog shows.
+
+### Settings
+
+**Settings** at the sidebar's foot, or `,` on any page, opens Settings. Go to
+a tool opens it too, and a click on the news of a newer version opens it on
+DevAssist. It opens on the category you looked at last (Appearance the first
+time).
+
+Its header says "Changes are saved at once": there is no Save button. A
+switch, a choice, a tile or a chip's "x" saves when you press it. A text field
+saves when you press `Enter` or leave the field. Each change is written to the
+settings file at once and shows in the window at once.
+
+The column at the left lists the four categories: **Appearance**, **GitHub**,
+**Updating** and **DevAssist**. A click on one shows it. `↑` `↓` go to the
+category above or below. `Ctrl-Tab` and `Ctrl-Shift-Tab` go to the next or
+the one before, and from the last back to the first. These keys do nothing
+while a text field has the keyboard. `Tab` walks the controls. When a category
+does not fit, it scrolls. **Open the settings file**, at the foot of the
+column, opens the file in the program your system uses for it. When there is
+no file yet, it says "There is no settings file yet. DevAssist writes it the
+first time a setting is changed." `Esc`, a click outside, or the round close
+button closes Settings.
+
+**Appearance**
+
+- **Theme**: three tiles, **Light** ("Bright glass, dark text"), **Dark**
+  ("Dark glass, the backdrop dimmed") and **System** ("Follows your
+  computer"). Each shows a small window on the backdrop you see now. System
+  follows your computer's light or dark mode while the window runs, not only
+  at start.
+- **Backdrop**: six tiles, each with its name and place: Sunrise (Alpine
+  lake), Midday (Sea coast), Golden hour (Oak hills), Blue hour (Fjord), Night
+  (Desert) and Foggy morning (Beech forest).
+- **Change with the time of day**, a switch beside "Backdrop". When it is on,
+  the picture follows your computer's local time: Sunrise from 5, Midday from
+  10, Golden hour from 16, Blue hour from 19 and Night from 22. The tiles then
+  mark the picture the clock chose. A click on a tile turns the switch off and
+  keeps that picture. Foggy morning is only chosen by hand.
+- **Blur the backdrop**, a switch.
+
+The chosen tile has a ring in the accent colour; the chosen theme has a tick
+too. `←` `→` move between the tiles of a row, and `Enter` or `Space` chooses
+one. A look you set on the command line (`--light`, `--dark`, `--backdrop`,
+`--no-blur`) wins: its controls are off and say "Set by the command line".
+
+**GitHub**
+
+At the top, a panel says who DevAssist is signed in to GitHub as: "Signed in
+as NAME", through what ("the GitHub CLI", `GH_TOKEN` or `GITHUB_TOKEN`), and
+"Working". With no token it says "Not signed in" and "Run gh auth login, or
+set GH_TOKEN. Without it DevAssist sees public repositories only and GitHub's
+lower limit applies." When GitHub does not take the token, it says "GitHub
+refused the sign-in" and names the token it refused. DevAssist asks GitHub
+once per start, the first time you open GitHub. The panel only shows; it
+stores no credentials and changes nothing (see "Signing in to GitHub" in
+[Configuration](CONFIGURATION.md)).
+
+- **Accounts**: "The users and organisations whose repositories Add lists."
+  Each account is a chip, and its "x" removes it. The "+" turns into a field
+  ("Name or link"). With the last account removed, Add lists no account.
+- **Pinned repos**: "Single repositories to list as well, as owner/name." The
+  same chips, "x" and "+", with a field for `owner/name`.
+- **How clones are fetched**: Auto, https or ssh. "Auto follows what your
+  existing clones use, and falls back to https."
+- **Save pull requests**, a switch. "Every fetch also saves the commits of all
+  pull requests in the clone. The first time can take a while." Turned on, the
+  status bar says "Pull requests are saved with the next fetch."
+
+In a field of Accounts or Pinned repos, `Enter`, or leaving the field, adds
+what you typed. A mistake, such as `acme/api` under Accounts, stays in the
+field with the reason under it in the danger colour, and nothing is written.
+`Esc` puts the field away and drops what you typed.
+
+**Updating**
+
+**Pull watched repositories every** has a field of minutes, from 1 to 1440.
+Under the title it says "Minutes between pulls of the watched repositories."
+An empty field means the default, 5. Under the row it says how many
+repositories are watched now ("Watching 3 repositories", "No repository is
+watched"); `w` on Repositories chooses them. `Enter`, or leaving the field,
+saves, and the new interval counts from then. A mistake, such as 0, stays in
+the field with the reason under it, and nothing is written. `Esc` puts the
+old value back.
+
+**DevAssist**
+
+- The version card (see "A newer version" below).
+- **Look for a newer version at start**, a switch. "Each start asks GitHub
+  quietly. A newer version shows at the right end of the status bar."
+- **Title**, a field. "Shown in the top left. Empty uses DevAssist." The title
+  shows in the sidebar's top row and in the window's title bar. `Enter`, or
+  leaving the field, saves it. Any text is taken. `Esc` puts the old title
+  back.
+- **Settings file**: the path of the file, with **Open the settings file**. A
+  long path is cut in the middle; point at it to see all of it.
+
+**A field you leave half typed.** When Settings closes, shows another
+category, or gives way to Go to a tool or to a dialog, a field that holds
+something not saved yet is saved when it is right and dropped when it is not;
+the old value then stays. The same happens when the window closes. When the
+window only loses the focus (you switch to another program), the field keeps
+what you typed and saves nothing.
+
+**The terminal app at the same time.** Each change writes only that one
+setting. DevAssist reads the file again first, so what the terminal app or a
+hand edit changed in the meantime stays (see "Where the settings are" in
+[Configuration](CONFIGURATION.md)). If the file has got a mistake in the
+meantime, nothing is written over it: the setting goes back to what it was,
+and the reason shows at the bottom of Settings in the danger colour.
+
+**A settings file with a mistake.** Settings still opens. In place of the
+controls it shows "The settings file has a mistake" with the reason, and two
+buttons: **Open the settings file** and **Read it again**. Read it again reads
+the file again; once the mistake is gone, the window loads your repositories
+as it does at start. Nothing that would write to the file is shown. Go to a
+tool and Help work as well.
+
+### Go to a tool
+
+Go to a tool is a list of the places the window can take you to. It opens
+with the palette key (`Ctrl-P`, or the key in `palette_key` in
+[Configuration](CONFIGURATION.md); `Ctrl-P` while the settings file has a
+mistake), with **Go to a tool** at the sidebar's foot, and with the "Go to a
+tool" field at the right end of Home's top row. That field shows the palette
+key; a click on it opens Go to a tool, and typing on Home does not. The
+palette key works on every page and over Settings, where Go to a tool takes
+Settings' place. It does nothing while another text field has the keyboard,
+or while a menu or a dialog is open.
+
+It lists Home, Repositories, Queue and Last update, the four categories of
+Settings, Help, and Version (DevAssist in Settings, where the version card is),
+each with a few words on what is there. It opens with the page you are on
+highlighted.
+
+- Type to narrow the list: places whose name holds what you typed come first,
+  then those whose words hold it. The highlight goes to the first. With no
+  match it says "No place by that name."
+- `↑` `↓` move the highlight, and from one end to the other.
+- `Enter`, or a click on a row, goes there.
+- `Esc`, a click outside, or the palette key again closes it.
+
+Everything you type is the field's: `,` and `?` are text there, and no key
+reaches the page under it. If `palette_key` is also a key a page uses, the
+palette key wins, and Help lists it for Go to a tool only.
+
+### Help
+
+`?` on any page, **Help** at the sidebar's foot, or Help in Go to a tool
+opens "Keys": the window's keys and what each does. It lists them in sections:
+
+1. **Everywhere**: the palette key, `?`, `,` (Settings) and `l`.
+2. The page you are on. On Repositories with the forks open, "Forks of a
+   repository" comes first, then Repositories.
+3. The other pages, in the sidebar's order. Home has no keys of its own.
+
+The wheel, `↑` `↓` (a row), `PgUp` `PgDn` (a view) and `Home` `End` scroll
+the list. `?`, `Esc`, `Enter`, **Close** or a click outside close it. `?` and
+`,` do nothing while a text field has the keyboard or a menu or dialog is
+open. Help works while the settings file has a mistake too.
+
+### A newer version
+
+The window looks for a newer DevAssist when it starts, quietly: only when
+"Look for a newer version at start" is on and `--no-update-check` is not
+given, and a failure says nothing. A demo, a `--screenshot` run and a
+`--bench` run never look. When a newer version is out, the right end of the
+status bar says so ("Version 0.8.0 is out"; once it is installed, "Version
+0.8.0 runs after a restart"). A click on it opens Settings on DevAssist.
+
+The version card is at the top of DevAssist. Opening DevAssist looks again,
+unless a newer version is already known or being installed. Under its
+headline it names the version you run ("DevAssist 0.7.0 is running."). It
+says one of these:
+
+- "Looking for a newer version…"
+- "This is the latest version.", with **Look again**.
+- "Version 0.8.0 is available.", with the release's notes, which scroll inside
+  the card when they are long, and **Install**. When the release has no
+  window program for your system, or no checksum file, the card offers **Open
+  the release page** instead. Releases do not carry the window yet, so for
+  now this is what it offers.
+- "Downloading version 0.8.0…", with a bar and how far it is ("14.0 MB of 23.0
+  MB").
+- "Version 0.8.0 is installed." and "It runs the next time DevAssist starts.",
+  with **Restart now**.
+- "That did not work.", with the reason and **Try again**.
+
+**Install** downloads into the folder the window's program is in, checks
+each file against the release's checksum file, and only then puts the files
+in place. It replaces the window (`devassist-gui.exe`), and the terminal app
+(`devassist.exe`) too when it lies in the same folder. If one file cannot be
+put in place, the ones before it are put back, so the old version still runs.
+Files an update leaves behind are cleared away at the next start. When the
+folder cannot be written to (a copy installed for all users), the card says
+that updating needs the installer and names the release page.
+
+**Restart now** starts the new version with the same options and closes this
+window. A field you were typing in is settled first, as on a normal close:
+saved when it is right, dropped when it is not.
+While work runs or waits, the button reads "Waits for the running work" and
+is off. If the new version cannot be started, the card says why and the
+window stays open. A window closed while an update moves its files into place
+waits for that to finish, five seconds at most.
 
 ### Motion
 
@@ -1164,8 +1377,14 @@ suggestions showing), `import`, `move`, `push`, `forks` (the forks of `api`,
 with `bob` highlighted), `forks-fetching` (those forks with a fetch of them
 held in the progress dialog), `progress-hidden` (the run of `progress` with
 its dialog hidden, for the Last update page) or `running` (Home as the design
-draws it: one update under way, one waiting). `progress`, `progress-hidden`
-and `running` show on the page `--page` names; every other name opens on
+draws it: one update under way, one waiting). The window's own dialogs open
+by these names: `settings`, `settings-github`, `settings-updating` and
+`settings-devassist` (Settings on that category), `settings-broken` (Settings
+over a settings file with a made-up mistake), `version-available`,
+`version-installing`, `version-installed` and `version-failed` (DevAssist with
+the version card in that state, for a made-up newer version), `palette` (Go
+to a tool) and `help`. These, and `progress`, `progress-hidden` and
+`running`, show on the page `--page` names; every other name opens on
 Repositories, whatever `--page` says. With `--show` or `--screenshot`
 everything stands still and nothing plays, and "Cancel all" there says the
 demo's notice. The demo reads no folder and runs no Git, so its
@@ -1193,6 +1412,11 @@ What the demo plays, with the progress dialog as a real run has it:
 Nothing is run, read or written while it plays, and no network is reached.
 Every other action still says "This is a demo. Nothing is run or changed.":
 cloning from Add, Import, Move, Push, Remove and the rest.
+
+Settings in the demo shows made-up accounts and someone signed in through
+the GitHub CLI. A change there shows in the window (a new theme or backdrop
+changes the demo's look) but is not written anywhere. "Open the settings file"
+opens nothing, and the demo never looks for a newer version.
 
 ## Docker
 
