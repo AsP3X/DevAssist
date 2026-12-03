@@ -30,16 +30,17 @@ pub const TITLE: &str = "Keys";
 /// Its one button.
 pub const CLOSE: &str = "Close";
 
-/// A line of Help's list, placed from the list's top as if it were not scrolled. Its words are laid out once, when
-/// the list is made ([`Kept`]), and drawn as they are in every frame.
+/// A line of Help's list, placed from the list's top as if it were not scrolled. It keeps its words, not their
+/// layout: a layout points into egui's font atlas, which egui makes again when the look's text options change or the
+/// atlas fills, so the lines in view are laid out in every frame they are drawn, from egui's own cache of layouts.
 #[derive(Clone, Debug)]
 pub enum Line {
     /// A section's title.
     Heading {
         /// Where its line starts.
         top: f32,
-        /// The section's title, laid out.
-        title: Arc<Galley>,
+        /// The section's title.
+        title: &'static str,
     },
     /// A key and its words.
     Row {
@@ -47,10 +48,10 @@ pub enum Line {
         top: f32,
         /// How high it is: its words may take more than one line.
         height: f32,
-        /// Every key of the row, each as its caps, each cap's name laid out.
-        keys: Vec<Vec<Arc<Galley>>>,
+        /// Every key of the row, each as its caps, each cap's name.
+        keys: Vec<Vec<String>>,
         /// Its words, wrapped to their column.
-        words: Arc<Galley>,
+        words: &'static str,
     },
 }
 
@@ -88,6 +89,8 @@ pub struct Places {
     pub lines: Vec<Line>,
     /// How high all the lines are together.
     pub total: f32,
+    /// How wide the words' column is: the words wrap to it.
+    pub words_width: f32,
 }
 
 impl Places {
@@ -103,29 +106,26 @@ fn lines_of(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
-/// The lines of `sections` laid out in `painter`'s faces, the words wrapped to `words_width`, and how high they are
+/// The words of a row of Help, wrapped to `width`, laid out with `painter`'s faces (from egui's cache when they were
+/// laid out alike in this frame or the one before).
+fn words_galley(painter: &Painter, words: &str, width: f32) -> Arc<Galley> {
+    painter.layout(words.to_owned(), font(TEXT, FontFamily::Proportional), Color32::PLACEHOLDER, width.max(1.0))
+}
+
+/// The lines of `sections` placed with `painter`'s faces, the words wrapped to `words_width`, and how high they are
 /// together: each section's title, then its rows, [`HELP_SECTION_GAP`] between two sections.
 fn lines(painter: &Painter, sections: &[keys::Section], words_width: f32) -> (Vec<Line>, f32) {
-    let regular = font(TEXT, FontFamily::Proportional);
-    let medium = font(TEXT, assets::medium_family());
-    let small = font(KEY_TEXT, assets::medium_family());
     let mut lines = Vec::new();
     let mut top = 0.0;
     for (index, section) in sections.iter().enumerate() {
         if index > 0 {
             top += HELP_SECTION_GAP;
         }
-        let title = painter.layout_no_wrap(section.title.to_owned(), medium.clone(), Color32::PLACEHOLDER);
-        lines.push(Line::Heading { top, title });
+        lines.push(Line::Heading { top, title: section.title });
         top += HELP_HEADING;
         for (keys, words) in &section.keys {
-            let words = painter.layout((*words).to_owned(), regular.clone(), Color32::PLACEHOLDER, words_width.max(1.0));
-            let height = (words.size().y + 2.0 * HELP_ROW_PAD).max(HELP_ROW);
-            let keys = keys::alternatives(keys)
-                .into_iter()
-                .map(|caps| caps.into_iter().map(|name| painter.layout_no_wrap(name, small.clone(), Color32::PLACEHOLDER)).collect())
-                .collect();
-            lines.push(Line::Row { top, height, keys, words });
+            let height = (words_galley(painter, words, words_width).size().y + 2.0 * HELP_ROW_PAD).max(HELP_ROW);
+            lines.push(Line::Row { top, height, keys: keys::alternatives(keys), words });
             top += height;
         }
     }
@@ -148,8 +148,8 @@ pub struct For {
     pub pixels_per_point: f32,
 }
 
-/// Help's list as it was last laid out, and what for: it is laid out again only when that changes. An open Help at
-/// rest lays out nothing.
+/// Help's list as it was last placed, and what for: it is placed again only when that changes. It keeps no layout
+/// (see [`Line`]): an open Help at rest takes its lines' layouts from egui's cache.
 #[derive(Debug, Default)]
 pub struct Kept {
     /// The places last made, and what for.
@@ -198,7 +198,7 @@ pub fn places(painter: &Painter, window: Rect, (page, forks): (Page, bool), pale
     let buttons = Rect::from_min_max(pos2(inside.left(), (inside.bottom() - BUTTON_HEIGHT).max(title.bottom())), inside.max);
     let list_top = title.bottom() + DIALOG_GAP;
     let list = Rect::from_min_max(pos2(inside.left(), list_top), pos2(inside.right(), (buttons.top() - DIALOG_GAP).max(list_top)));
-    Places { pane: whole, title, list, buttons, lines, total }
+    Places { pane: whole, title, list, buttons, lines, total, words_width }
 }
 
 /// The id of the "Close" button.
@@ -263,10 +263,12 @@ pub(crate) fn show(ui: &mut Ui, places: &Places, palette: Palette, scroll: &mut 
 }
 
 /// Draws the lines of `places` that lie in its list's room, scrolled `scroll` points down, with `painter` (cut to the
-/// room): a section's title in the quiet colour; a row's keys as caps in the keys' column, its words beside them. All
-/// of it was laid out when the list was made: nothing is laid out here.
-fn draw_list(painter: &Painter, places: &Places, scroll: f32, palette: Palette) {
+/// room): a section's title in the quiet colour; a row's keys as caps in the keys' column, its words beside them. Only
+/// the lines in view are laid out, in this frame's font atlas.
+pub(super) fn draw_list(painter: &Painter, places: &Places, scroll: f32, palette: Palette) {
     let list = places.list;
+    let medium = font(TEXT, assets::medium_family());
+    let small = font(KEY_TEXT, assets::medium_family());
     for line in &places.lines {
         let top = list.top() + line.top() - scroll;
         if top > list.bottom() || top + line.height() < list.top() {
@@ -274,8 +276,9 @@ fn draw_list(painter: &Painter, places: &Places, scroll: f32, palette: Palette) 
         }
         match line {
             Line::Heading { title, .. } => {
+                let title = painter.layout_no_wrap((*title).to_owned(), medium.clone(), Color32::PLACEHOLDER);
                 let at = pos2(list.left(), top + (HELP_HEADING - title.size().y) / 2.0);
-                painter.galley(at, Arc::clone(title), palette.quiet);
+                painter.galley(at, title, palette.quiet);
             }
             Line::Row { height, keys, words, .. } => {
                 let y = top + height / 2.0;
@@ -284,16 +287,18 @@ fn draw_list(painter: &Painter, places: &Places, scroll: f32, palette: Palette) 
                 let mut left = list.left();
                 for key in keys {
                     for name in key {
+                        let name = caps.layout_no_wrap(name.clone(), small.clone(), Color32::PLACEHOLDER);
                         let width = name.size().x + 2.0 * KEY_CAP_PAD;
                         let cap = Rect::from_min_size(pos2(left, y - KEY_CAP_HEIGHT / 2.0), vec2(width, KEY_CAP_HEIGHT));
                         caps.rect_filled(cap, KEY_CAP_RADIUS, palette.selection);
-                        caps.galley(cap.center() - name.size() / 2.0, Arc::clone(name), palette.on_glass);
+                        caps.galley(cap.center() - name.size() / 2.0, Arc::clone(&name), palette.on_glass);
                         left = cap.right() + HELP_CAP_GAP;
                     }
                     left += HELP_KEY_GAP - HELP_CAP_GAP;
                 }
+                let words = words_galley(painter, words, places.words_width);
                 let at = pos2(list.left() + HELP_KEYS + HELP_GAP, y - words.size().y / 2.0);
-                painter.galley(at, words.clone(), palette.on_glass);
+                painter.galley(at, words, palette.on_glass);
             }
         }
     }

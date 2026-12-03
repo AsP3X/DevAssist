@@ -156,8 +156,8 @@ pub struct Panels {
     palette: palette::State,
     /// How far Help's list is scrolled down, in points: back at the top each time Help opens.
     help: f32,
-    /// Help's list as last laid out: laid out again only when the window, the page, the palette key or the pixels per
-    /// point change.
+    /// Help's list as last placed: placed again only when the window, the page, the palette key or the pixels per point
+    /// change. It keeps no laid-out text: that lives only as long as egui's font atlas.
     help_list: help::Kept,
 }
 
@@ -289,7 +289,7 @@ impl Panels {
         self.help
     }
 
-    /// How many times Help's list was laid out, for the tests.
+    /// How many times Help's list was placed, for the tests.
     #[cfg(test)]
     pub(crate) fn help_builds(&self) -> usize {
         self.help_list.builds
@@ -451,7 +451,7 @@ enum Of {
     Settings(Box<settings::Plan>),
     /// Go to a tool.
     Palette(palette::Places),
-    /// Help, its list as [`Panels`] keeps it (shared: it is not laid out again each frame).
+    /// Help, its list as [`Panels`] keeps it (shared: it is not placed again each frame).
     Help(std::sync::Arc<help::Places>),
 }
 
@@ -511,8 +511,8 @@ pub fn before(ctx: &Context, session: &Session, panels: &mut Panels, page: Page)
 }
 
 /// Where the open panel stands in `window` for `session` on `page` (Help lists what the window shows first: the forks'
-/// keys while they are shown in the table's place), its words laid out with `painter`'s faces; Help's list is laid out
-/// again only when what it was laid out for changed (`help::Kept`). `None` when no panel is open.
+/// keys while they are shown in the table's place), its words laid out with `painter`'s faces; Help's list is placed
+/// again only when what it was placed for changed (`help::Kept`). `None` when no panel is open.
 #[must_use]
 pub fn plan(painter: &egui::Painter, window: egui::Rect, (session, page): (&Session, Page), panels: &mut Panels) -> Option<Plan> {
     match panels.open? {

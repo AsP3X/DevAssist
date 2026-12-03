@@ -397,6 +397,75 @@ fn a_demo_shown_with_help_opens_it_and_reads_nothing() {
     assert!(session.is_demo() && !session.has_player(), "a picture of Help stands still");
 }
 
+/// The shapes drawn on `layer` in the frame `ctx` runs now.
+fn layer_shapes(ctx: &egui::Context, layer: egui::LayerId) -> Vec<egui::epaint::ClippedShape> {
+    ctx.graphics(|layers| layers.get(layer).map_or_else(Vec::new, |list| list.all_entries().cloned().collect()))
+}
+
+/// `shapes` painted as a picture `size` big, at one pixel a point, from the pictures in `textures`.
+fn painted(
+    ctx: &egui::Context,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    size: egui::Vec2,
+    textures: &std::collections::HashMap<egui::TextureId, egui::ColorImage>,
+) -> devassist_glass::raster::Bitmap {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a window of a few thousand points")]
+    let mut bitmap = devassist_glass::raster::Bitmap::new(size.x as usize, size.y as usize);
+    crate::picture::paint(&mut bitmap, &ctx.tessellate(shapes, 1.0), textures);
+    bitmap
+}
+
+#[test]
+fn a_kept_list_draws_the_same_pixels_as_one_laid_out_in_the_frame_after_the_font_atlas_is_made_again() {
+    // As the window and its pictures do: the list is laid out under one look, then the look changes. Light and dark
+    // have other text options, so egui makes its font atlas again; what Help kept must still draw the right letters.
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(WINDOW[0], WINDOW[1]));
+    let ctx = crate::widgets::tests::context();
+    let mut pinned = None;
+    crate::app::pin_visuals(&ctx, crate::theme::Mode::Dark, &mut pinned);
+    let input = || egui::RawInput { screen_rect: Some(window), ..Default::default() };
+    let wanted = |ctx: &egui::Context| help::For {
+        window,
+        page: Page::Repositories,
+        forks: false,
+        palette_key: KeyCombo::default(),
+        pixels_per_point: ctx.pixels_per_point(),
+    };
+    let mut kept = help::Kept::default();
+    let mut textures = std::collections::HashMap::new();
+    let output = ctx.run_ui(input(), |ui| {
+        kept.places(ui.painter(), wanted(ui.ctx()));
+    });
+    crate::picture::take_textures(output.textures_delta, &mut textures);
+    crate::app::pin_visuals(&ctx, crate::theme::Mode::Light, &mut pinned);
+    let palette = crate::theme::palette(crate::theme::Mode::Light);
+    let (kept_layer, fresh_layer) = (
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("kept")),
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("fresh")),
+    );
+    let mut shapes = (Vec::new(), Vec::new());
+    let output = ctx.run_ui(input(), |ui| {
+        // Other words first, as the window draws its pages before Help: the new atlas puts the letters elsewhere.
+        let _ = ui.painter().layout_no_wrap(
+            "Quick zephyrs blow, vexing daft Jim 0123456789".to_owned(),
+            egui::FontId::proportional(31.0),
+            egui::Color32::PLACEHOLDER,
+        );
+        let places = kept.places(ui.painter(), wanted(ui.ctx()));
+        help::draw_list(&ui.painter().clone().with_layer_id(kept_layer), &places, 0.0, palette);
+        let fresh = help::places(ui.painter(), window, (Page::Repositories, false), &KeyCombo::default());
+        help::draw_list(&ui.painter().clone().with_layer_id(fresh_layer), &fresh, 0.0, palette);
+        shapes = (layer_shapes(ui.ctx(), kept_layer), layer_shapes(ui.ctx(), fresh_layer));
+    });
+    crate::picture::take_textures(output.textures_delta, &mut textures);
+    assert!(!shapes.1.is_empty(), "the fresh list drew nothing");
+    let (kept_picture, fresh_picture) = (painted(&ctx, shapes.0, window.size(), &textures), painted(&ctx, shapes.1, window.size(), &textures));
+    let differ = kept_picture.px.iter().zip(&fresh_picture.px).filter(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits)).count();
+    assert_eq!(differ, 0, "the kept list's letters are not the fresh list's: {differ} pixels differ");
+    // The kept list is still laid out once: the frame after drew from what was kept.
+    assert_eq!(kept.builds, 1);
+}
+
 #[test]
 fn the_demo_walks_help_and_nothing_is_reached() {
     // The tests that run git on real checkouts take turns with this one: the counts are the whole process's.
