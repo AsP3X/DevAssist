@@ -424,8 +424,8 @@ Windows recognises a newer version of the same program: the `UpgradeCode` in
 
 ### The icon
 
-DevAssist's icon was drawn in Quill (`docs/design/devassist-gui.quill`, board
-"App icon", frame "icon-final"). Its files are in the repository:
+DevAssist's icon was drawn in Quill. The drawing is not in the repository;
+the files below are what the icon is made from:
 
 | File | What it is |
 |---|---|

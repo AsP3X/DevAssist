@@ -2,8 +2,8 @@
 
 usage: python installer/icon/make-ico.py OUT.ico devassist-16.png devassist-24.png ...
 
-Nothing is scaled here: the pictures are drawn for their sizes in Quill (docs/design/devassist-gui.quill, board "App icon", frame
-"icon-final"). A file must be a square PNG of the size its name ends in
+Nothing is scaled here: each picture is drawn for its size (in Quill; the
+drawing is not in the repository). A file must be a square PNG of the size its name ends in
 (devassist-48.png is 48 by 48), at most 256, with 8 bits each of red, green,
 blue and alpha and no interlacing. The 256 picture goes in as PNG data; the
 smaller ones as uncompressed 32-bit bitmaps, which is what every reader of

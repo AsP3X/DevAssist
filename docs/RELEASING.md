@@ -96,6 +96,10 @@ Things that follow from this design:
   setup. If the window's file ended that way, such a terminal app could
   download the window in its own place. That is why the window's file ends
   in `-win64.exe`.
+- A copy that updates itself from 0.7.0 or older has only the terminal app
+  beside it, so it keeps only the terminal app and its old Start menu entry.
+  The window and both entries come with the setup wizard or the MSI. The
+  release notes say so.
 - A release must have all five files. A program whose file is missing from
   the release cannot install the update. `check.ps1` stops a release that
   misses one.
@@ -133,9 +137,13 @@ the five files with `installer\build.ps1`, check them with
 - The first CI run after the icon was added shows that the runner has the
   Windows SDK's `rc.exe`. If it is missing there, the build stops and says
   so.
-- Run the MSI on a machine or account where an install for all users is
-  wanted. An update there should say that it needs the installer and name
-  the release page.
+- Run the MSI over an installed 0.7.0 MSI, on a machine or account where an
+  install for all users is wanted. Check the same things as for the wizard:
+  both Start menu entries, the icon, `devassist` in a new terminal, and one
+  entry in Programs and Features. An update there should say that it needs
+  the installer and name the release page.
+- Uninstall while the window is still open. Its file and the install folder
+  may stay behind until it is closed; nothing else should.
 - Start the window on your real settings file and change a setting.
 
 A real self-update of the window can first be tried with the release after

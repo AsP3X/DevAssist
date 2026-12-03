@@ -84,8 +84,9 @@ window, and **DevAssist Terminal** opens the terminal app. The MSI always puts
 the install folder on your `PATH`; the wizard asks first. Then `devassist` in
 a terminal starts the terminal app.
 
-If you take the two plain programs, put them in the same folder. Then an
-update in one of them updates both.
+If you take the two plain programs, put them in the same folder as
+`devassist.exe` and `devassist-gui.exe`. Then an update in one of them
+updates both.
 
 Each release lists the SHA-256 of its files in `SHA256SUMS.txt`. The files are
 not code-signed, so Windows SmartScreen may ask for confirmation on first run.

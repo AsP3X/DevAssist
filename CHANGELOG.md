@@ -132,7 +132,10 @@ What changed in each version of DevAssist. The format follows
   `version-failed`, `palette` and `help`.
 - **The window is in the downloads.** The setup wizard and the MSI install
   both programs, the window and the terminal app. A release also offers the
-  window on its own, as `devassist-gui-<version>-win64.exe`.
+  window on its own, as `devassist-gui-<version>-win64.exe`. A copy that
+  updates itself from 0.7.0 or older keeps only the terminal app and its old
+  Start menu entry. Run the setup wizard or the MSI of this version once to
+  get the window and both entries.
 - **DevAssist has its own icon.** The installers, both programs and the
   window's title bar show it.
 - Task Manager and a file's Properties name the programs "DevAssist" (the
@@ -237,9 +240,9 @@ What changed in each version of DevAssist. The format follows
   name.
 - A settings file with `backdrop = time` is refused by a DevAssist older than
   this version.
-- In the Start menu, "DevAssist" now opens the window. The terminal app is
-  "DevAssist Terminal". `devassist` in a terminal is still the terminal app.
-- In a low window, Settings no longer lies over the status bar.
+- After the setup wizard or the MSI, "DevAssist" in the Start menu opens the
+  window. The terminal app is "DevAssist Terminal". `devassist` in a terminal
+  is still the terminal app.
 
 ### Fixed
 
