@@ -5,7 +5,7 @@ use super::*;
 use crate::app::tests::Running;
 use crate::demo;
 use crate::shell::{self, Foot, Page};
-use crate::theme::{MIN_WINDOW, SETTINGS_CATEGORIES, SETTINGS_SIZE, STATUS_HEIGHT, WINDOW};
+use crate::theme::{MIN_WINDOW, SETTINGS_CATEGORIES, SETTINGS_SIZE, WINDOW};
 
 /// The window of `size`.
 fn window_of(size: [f32; 2]) -> Rect {
@@ -72,12 +72,31 @@ fn the_pane_lies_under_the_top_row_and_its_window_buttons() {
     }
 }
 
+/// The bottom of the page's panel in `window`, as the shell lays it out (the same with or without the sidebar and the
+/// toolbar), and the status bar's top.
+fn panel_and_status(window: Rect) -> (f32, f32) {
+    let mut bottoms = Vec::new();
+    for (sidebar, toolbar) in [(true, false), (false, false), (true, true), (false, true)] {
+        let layout = shell::layout(window.size(), sidebar, toolbar);
+        bottoms.push((layout.panel.bottom(), layout.status.top()));
+    }
+    assert!(bottoms.windows(2).all(|pair| pair[0] == pair[1]), "the panel's bottom or the status bar moves with the sidebar or toolbar");
+    bottoms[0]
+}
+
 #[test]
 fn settings_never_lies_over_the_status_bar() {
     for size in [MIN_WINDOW, [960.0, 640.0], [1280.0, 720.0], WINDOW] {
         let window = window_of(size);
-        assert!(places(window).pane.bottom() <= window.bottom() - STATUS_HEIGHT, "{size:?}");
+        let (panel, status) = panel_and_status(window);
+        let pane = places(window).pane;
+        assert!(pane.bottom() <= status, "{size:?}: over the status bar");
+        // Nor over the bare wallpaper between the panel and the status bar: it keeps the inset above the panel's bottom.
+        assert!(pane.bottom() <= panel - crate::theme::INSET, "{size:?}: not the inset above the panel's bottom");
     }
+    // The lowest window: the pane ends exactly there, its height cut.
+    let window = window_of(MIN_WINDOW);
+    assert_eq!(places(window).pane.bottom(), panel_and_status(window).0 - crate::theme::INSET);
 }
 
 #[test]
@@ -112,19 +131,32 @@ fn every_row_of_every_category_can_be_reached_in_the_lowest_window() {
     let window = window_of(MIN_WINDOW);
     let at = places(window);
     let content = at.content;
-    // The categories, and "Open the settings file" at their foot, in the pane above the status bar.
+    let (panel, _) = panel_and_status(window);
+    // The categories, and "Open the settings file" at their foot, in the pane over the page's panel.
     for (index, row) in at.rows.iter().chain([&at.file]).enumerate() {
-        assert!(at.categories.contains_rect(*row) && row.bottom() <= window.bottom() - STATUS_HEIGHT, "row {index} of the categories is cut off");
+        assert!(at.categories.contains_rect(*row) && row.bottom() <= panel, "row {index} of the categories is cut off");
     }
     assert!(at.file.top() >= at.rows[3].bottom(), "the file's row is not under the categories");
     // What is drawn of the detail: under the header's line (Settings' own `view`).
     let seen = Rect::from_min_max(pos2(at.detail.left(), at.detail.top() + crate::theme::HAIRLINE), at.detail.max);
-    assert!(seen.bottom() <= window.bottom() - STATUS_HEIGHT, "the detail lies over the status bar");
+    assert!(seen.bottom() <= panel, "the detail lies off the panel");
     // How far the detail scrolls: what does not fit of the content (each category's `steer`).
     let check = |what: &str, controls: &[Rect], height: f32| {
         let most = (height - content.height()).max(0.0);
         for (index, control) in controls.iter().enumerate() {
             assert!(reachable(*control, seen, most), "{what}: control {index} at {control:?} cannot be reached in {seen:?}, scrolling {most}");
+        }
+    };
+    // The contrast test measures a switch's track (and a chosen tile's ring, and a progress bar) whole, wherever it is
+    // drawn, even where the view cuts it. At the detail's first scroll and its last, one that is drawn must not reach
+    // below what is seen (there it would lie off the pane's glass). Scrolled up, it may pass under the header's line:
+    // that is still the pane's glass. `drawn` is the row it is drawn with (a row partly seen is drawn whole); `None`
+    // for a detail that draws every control, cut to the view.
+    let on_glass = Rect::from_min_max(pos2(seen.left(), at.pane.top()), seen.max);
+    let track = |hit: Rect| Rect::from_center_size(hit.center(), vec2(crate::theme::SWITCH[0], crate::theme::SWITCH[1]));
+    let whole = |what: &str, graphic: Rect, drawn: Option<Rect>| {
+        if drawn.is_none_or(|drawn| drawn.intersects(seen)) {
+            assert!(on_glass.contains_rect(graphic), "{what}: {graphic:?} is drawn but not wholly on the glass above {on_glass:?}");
         }
     };
 
@@ -133,6 +165,15 @@ fn every_row_of_every_category_can_be_reached_in_the_lowest_window() {
     let mut controls: Vec<Rect> = appearance.themes.iter().chain(&appearance.backdrops).map(appearance::Tile::whole).collect();
     controls.extend([appearance.time_switch, appearance.blur_switch]);
     check("Appearance", &controls, appearance.height);
+    for scroll in [0.0, appearance::most_scroll(content)] {
+        let at = appearance::places(content, scroll);
+        let what = format!("Appearance at scroll {scroll}");
+        whole(&what, track(at.time_switch), Some(at.backdrop_heading));
+        whole(&what, track(at.blur_switch), Some(at.foot));
+        for tile in at.themes.iter().chain(&at.backdrops) {
+            whole(&what, tile.picture, Some(tile.whole()));
+        }
+    }
 
     // GitHub: the chips and "+" of both lists, the choice and the switch.
     let mut github = window_on(Category::GitHub);
@@ -141,6 +182,9 @@ fn every_row_of_every_category_can_be_reached_in_the_lowest_window() {
     let mut controls: Vec<Rect> = at.accounts.chips.iter().chain(&at.pinned.chips).copied().collect();
     controls.extend([at.accounts.add, at.pinned.add, at.choice, at.switch]);
     check("GitHub", &controls, at.height);
+    for scroll in [0.0, (at.height - content.height()).max(0.0)] {
+        whole(&format!("GitHub at scroll {scroll}"), track(at.switch).translate(vec2(0.0, -scroll)), None);
+    }
 
     // Updating: its field.
     let mut updating = window_on(Category::Updating);
@@ -157,6 +201,14 @@ fn every_row_of_every_category_can_be_reached_in_the_lowest_window() {
         let mut controls: Vec<Rect> = at.card.buttons.iter().map(|(rect, ..)| *rect).collect();
         controls.extend([at.switch, at.field, at.open]);
         check(&what, &controls, at.height);
+        // The switch, and the card's progress bar while it installs.
+        let mut graphics = vec![track(at.switch)];
+        graphics.extend(at.card.bar.map(|(rect, _)| rect));
+        for scroll in [0.0, (at.height - content.height()).max(0.0)] {
+            for graphic in &graphics {
+                whole(&format!("{what} at scroll {scroll}"), graphic.translate(vec2(0.0, -scroll)), None);
+            }
+        }
     }
 
     // The broken file's mistake: its two buttons, under its words, with nothing to scroll.

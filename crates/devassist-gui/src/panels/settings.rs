@@ -22,7 +22,7 @@ use crate::theme::{
     APPEARANCE_GAP, BAR_HEIGHT, BUTTON_GAP, BUTTON_HEIGHT, BUTTON_PAD, DIALOG_GAP, DIALOG_MARGIN, DIALOG_TITLE, FOCUS_GAP, FOCUS_RING, HAIRLINE,
     HOVER_OPACITY, ICON, ICON_GAP, INSET, LINE_OPACITY, Palette, RADIUS_ROW, SETTINGS_CATEGORIES, SETTINGS_CATEGORY_GAP, SETTINGS_CATEGORY_PAD,
     SETTINGS_CATEGORY_ROW, SETTINGS_CATEGORY_ROW_PAD, SETTINGS_CLOSE, SETTINGS_DETAIL_PAD, SETTINGS_HEADER, SETTINGS_HEADER_GAP, SETTINGS_HEADER_PAD,
-    SETTINGS_SIZE, STATUS_HEIGHT, TEXT, TEXT_SMALL,
+    SETTINGS_SIZE, TEXT, TEXT_SMALL,
 };
 use crate::widgets::{self, draw_icon, font};
 
@@ -126,18 +126,22 @@ fn rows(count: usize) -> f32 {
 
 /// Where the parts of Settings are in `window`: a [`SETTINGS_SIZE`] pane centred in it (cut to the room a dialog has in
 /// a smaller window, `overlay::dialog_rect`), but never higher than the top row's bottom and the inset under it (the
-/// window's own buttons stay pressable above an overlay), and cut at the bottom to the room left, its bottom never
-/// lower than the status bar's top (its words keep their contrast on the glass; what no longer fits in the detail
-/// scrolls); the header [`SETTINGS_HEADER`] high across its top, the categories' column [`SETTINGS_CATEGORIES`] wide at
-/// its left (its rows from the top, "Open the settings file" at its foot), the detail beside it.
+/// window's own buttons stay pressable above an overlay), and cut at the bottom to the room left. Its bottom is never
+/// lower than [`INSET`] above the bottom of the page's panel (`shell::layout`): all of Settings lies over the panel,
+/// and its glass, which blurs what lies near it, keeps clear of the bare wallpaper and the status bar under the
+/// panel, where its quiet words and switches would miss their contrast in the dark theme. What no longer fits in the
+/// detail scrolls. The header [`SETTINGS_HEADER`] high across its top, the categories' column [`SETTINGS_CATEGORIES`]
+/// wide at its left (its rows from the top, "Open the settings file" at its foot), the detail beside it.
 #[must_use]
 pub fn places(window: Rect) -> Places {
     // Under the top row, whose window buttons and drag area stay pressable above an overlay: its top at least the
-    // row's bottom and the inset under it, cut at the bottom to the room a dialog keeps there and to the status bar's
-    // top. Where the window has room for the drawing's size above the status bar, neither cut moves it.
+    // row's bottom and the inset under it, cut at the bottom to the room a dialog keeps there and to the inset above
+    // the panel's bottom. The panel's bottom does not depend on the sidebar or the toolbar. Where the window has room
+    // for the drawing's size there, neither cut moves it.
     let centred = overlay::dialog_rect(window, Vec2::from(SETTINGS_SIZE));
     let top = centred.top().max(window.top() + INSET + BAR_HEIGHT + INSET);
-    let floor = (window.bottom() - DIALOG_MARGIN).min(window.bottom() - STATUS_HEIGHT);
+    let panel_bottom = window.top() + crate::shell::layout(window.size(), true, false).panel.bottom();
+    let floor = (window.bottom() - DIALOG_MARGIN).min(panel_bottom - INSET);
     let bottom = (top + centred.height()).min(floor).max(top);
     let pane = Rect::from_min_max(pos2(centred.left(), top), pos2(centred.right(), bottom));
     let header = Rect::from_min_size(pane.min, vec2(pane.width(), SETTINGS_HEADER.min(pane.height())));
