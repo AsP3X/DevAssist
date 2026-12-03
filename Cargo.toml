@@ -21,6 +21,8 @@ png = "=0.18.1"
 log = "=0.4.34"
 # MUST stay the exact version eframe resolves to, or two wgpu copies would be built and their types differ.
 wgpu = { version = "=30.0.2", default-features = false, features = ["glsl"] }
+# Puts the icon and the name into the Windows program files (build scripts only), the version Quill uses.
+winresource = { version = "=0.1.34", default-features = false }
 
 # The code-quality gate for the new crates only (they opt in with `[lints] workspace = true`).
 [workspace.lints.rust]
@@ -63,6 +65,9 @@ devassist-core.workspace = true
 
 [dev-dependencies]
 devassist-core = { workspace = true, features = ["testing"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 # Not inheriting the workspace lints on purpose (they are for the two new crates only).
 [lints]

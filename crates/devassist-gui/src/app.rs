@@ -148,8 +148,12 @@ fn unusable(why: &str) -> String {
 /// # Errors
 /// A sentence saying why the window could not be opened.
 pub fn run(launch: Launch, settings: Result<Settings, String>, checked: Checked) -> Result<(), String> {
-    let mut viewport =
-        egui::ViewportBuilder::default().with_title(TITLE).with_app_id(APP_ID).with_inner_size(theme::WINDOW).with_min_inner_size(theme::MIN_WINDOW);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_app_id(APP_ID)
+        .with_inner_size(theme::WINDOW)
+        .with_min_inner_size(theme::MIN_WINDOW)
+        .with_icon(assets::window_icon());
     if cfg!(target_os = "macos") {
         // The top row is the title bar, with the window buttons inset at its start.
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);

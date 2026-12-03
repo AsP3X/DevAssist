@@ -148,6 +148,23 @@ icons! {
     CircleAlert => 0xe077, "circle-alert",
 }
 
+/// The picture of the `DevAssist` icon, 256 by 256, the one the installers and the program files carry too.
+const WINDOW_ICON: &[u8] = include_bytes!("../../../installer/icon/devassist-256.png");
+
+/// The `DevAssist` icon for the window (title bar, taskbar, Alt+Tab), decoded from the picture built into the program,
+/// so a demo gets it too. Should the picture not decode, the icon is empty and the system shows its own.
+#[must_use]
+pub fn window_icon() -> egui::IconData {
+    image::load_from_memory(WINDOW_ICON).map_or_else(
+        |_| egui::IconData::default(),
+        |picture| {
+            let picture = picture.into_rgba8();
+            let (width, height) = picture.dimensions();
+            egui::IconData { rgba: picture.into_raw(), width, height }
+        },
+    )
+}
+
 /// The JPEG bytes of the backdrop picture for `key`, one of `devassist_core::config::BACKDROPS`.
 #[must_use]
 pub fn backdrop(key: &str) -> Option<&'static [u8]> {
@@ -209,6 +226,14 @@ mod tests {
             assert_eq!((picture.width(), picture.height()), (1440, 900), "{key}");
         }
         assert!(backdrop("moon").is_none());
+    }
+
+    #[test]
+    fn the_windows_icon_is_the_256_picture() {
+        let icon = window_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        assert!(icon.rgba.chunks(4).any(|p| p[3] == 255) && icon.rgba.chunks(4).any(|p| p[3] == 0), "a drawn mark on a clear ground");
     }
 
     #[test]
