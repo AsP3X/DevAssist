@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  MSI installer for devassist. Built with the WiX Toolset (v4 or v5):
+  MSI installer for DevAssist: the window (devassist-gui.exe) and the
+  terminal app (devassist.exe). Built with the WiX Toolset (v4 or v5):
 
     wix build installer\devassist.wxs -arch x64 ^
-      -d Version=0.2.0 -d ExePath=target\release\devassist.exe ^
-      -o target\installer\devassist-0.2.0-x64.msi
+      -d Version=0.8.0 -d ExePath=target\release\devassist.exe ^
+      -d GuiPath=target\release\devassist-gui.exe ^
+      -d IconPath=installer\devassist.ico ^
+      -o target\installer\devassist-0.8.0-x64.msi
 
   installer\build.ps1 does this with the version from Cargo.toml.
 
-  Installs for all users into Program Files, adds a Start menu shortcut and
-  puts the folder on the system PATH. A newer version replaces an older one.
+  Installs for all users into Program Files, adds two Start menu shortcuts
+  ("DevAssist" opens the window, "DevAssist Terminal" the terminal app) and
+  puts the folder on the system PATH, so `devassist` in a terminal is the
+  terminal app. A newer version replaces an older one.
   The UpgradeCode must never change: it is how Windows knows two versions
   are the same product.
 -->
@@ -24,8 +29,15 @@
       InstallerVersion="500">
 
     <SummaryInformation Description="Manager for local GitHub repositories" />
+    <!-- The old version is removed before the new one goes in, so an
+         install over 0.7.0 (terminal app only, "DevAssist" opening it)
+         leaves only the new shortcuts. -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of DevAssist is already installed." />
     <MediaTemplate EmbedCab="yes" />
+
+    <!-- The icon in Programs and Features. -->
+    <Icon Id="DevAssist.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="DevAssist.ico" />
 
     <!-- The app has no repair or change options: Programs and Features only
          offers Uninstall. -->
@@ -45,16 +57,31 @@
               Action="set"
               System="yes"
               Permanent="no" />
+          <!-- Self-update leaves the replaced program beside the new one as
+               .old, .old1 ... .old9 while it still runs. They go with the
+               uninstall, or the folder would stay. -->
+          <RemoveFile Id="OldTerminalApp" Name="devassist.exe.old*" On="uninstall" />
+          <RemoveFile Id="OldWindow" Name="devassist-gui.exe.old*" On="uninstall" />
+        </Component>
+        <Component Id="WindowExecutable" Guid="*">
+          <File Id="GuiExe" Name="devassist-gui.exe" Source="$(var.GuiPath)" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
+      <!-- The component and its registry key path are the ones of 0.7.0, so
+           an upgrade replaces the old "DevAssist" shortcut. -->
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut
             Id="AppShortcut"
             Name="DevAssist"
             Description="Manage local GitHub repositories"
+            Target="[INSTALLFOLDER]devassist-gui.exe" />
+        <Shortcut
+            Id="TerminalShortcut"
+            Name="DevAssist Terminal"
+            Description="Manage local GitHub repositories in the terminal"
             Target="[INSTALLFOLDER]devassist.exe" />
         <RegistryValue
             Root="HKCU"
@@ -68,6 +95,7 @@
 
     <Feature Id="Main" Title="DevAssist" Level="1">
       <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="WindowExecutable" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>

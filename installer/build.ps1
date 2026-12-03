@@ -1,16 +1,18 @@
 <#
 .SYNOPSIS
-  Builds the release executable and both installers.
+  Builds both programs (the window and the terminal app) and both installers.
 
 .DESCRIPTION
   Writes to target\installer:
-    devassist-<version>-x64.msi     Windows Installer package (WiX)
-    devassist-<version>-setup.exe   setup wizard (Inno Setup)
-    devassist-<version>-x64.exe     the plain program; self-update downloads this
-    SHA256SUMS.txt                  the SHA-256 of the files above
+    devassist-<version>-x64.msi        Windows Installer package (WiX), both programs
+    devassist-<version>-setup.exe      setup wizard (Inno Setup), both programs
+    devassist-<version>-x64.exe        the plain terminal app; its self-update downloads this
+    devassist-gui-<version>-win64.exe  the plain window; its self-update downloads this
+    SHA256SUMS.txt                     the SHA-256 of the files above
 
   The version comes from Cargo.toml. An installer whose tool is missing is
   skipped with a note on how to get the tool; the script then exits with 1.
+  installer\check.ps1 checks the result before it is published.
 
   Tools:
     WiX Toolset 4 or 5    dotnet tool install --global wix --version 5.0.2
@@ -21,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    # Use the executable that is already in target\release.
+    # Use the executables that are already in target\release.
     [switch]$SkipBuild
 )
 
@@ -35,14 +37,20 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 }
 $version = $Matches[1]
 $exe = Join-Path $root 'target\release\devassist.exe'
+$gui = Join-Path $root 'target\release\devassist-gui.exe'
+$icon = Join-Path $PSScriptRoot 'devassist.ico'
 $out = Join-Path $root 'target\installer'
 
 if (-not $SkipBuild) {
-    Write-Host "Building devassist $version (release)"
-    cargo build --release
+    Write-Host "Building devassist and devassist-gui $version (release)"
+    cargo build --release --locked -p devassist -p devassist-gui
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed.' }
 }
-if (-not (Test-Path $exe)) { throw "$exe is missing. Run without -SkipBuild." }
+# A release without one of the two would break the self-update of every
+# installed copy, so both are required.
+foreach ($program in @($exe, $gui)) {
+    if (-not (Test-Path $program)) { throw "$program is missing. Run without -SkipBuild." }
+}
 New-Item -ItemType Directory -Force $out | Out-Null
 # Files of other versions would end up in a release. Start clean.
 Get-ChildItem $out -File | Remove-Item -Force
@@ -55,7 +63,8 @@ if ($wix) {
     $msi = Join-Path $out "devassist-$version-x64.msi"
     Write-Host "Building $msi"
     & $wix.Source build (Join-Path $PSScriptRoot 'devassist.wxs') `
-        -arch x64 -pdbtype none -d "Version=$version" -d "ExePath=$exe" -o $msi
+        -arch x64 -pdbtype none -d "Version=$version" -d "ExePath=$exe" `
+        -d "GuiPath=$gui" -d "IconPath=$icon" -o $msi
     if ($LASTEXITCODE -ne 0) { throw 'wix build failed.' }
 } else {
     $missing += 'MSI skipped: the WiX Toolset is not installed. Get it with: dotnet tool install --global wix --version 5.0.2'
@@ -72,16 +81,20 @@ if (-not $iscc) {
 }
 if ($iscc) {
     Write-Host "Building the setup wizard with $iscc"
-    & $iscc /Qp "/DAppVersion=$version" "/DExePath=$exe" (Join-Path $PSScriptRoot 'devassist.iss')
+    & $iscc /Qp "/DAppVersion=$version" "/DExePath=$exe" "/DGuiPath=$gui" "/DIconPath=$icon" `
+        (Join-Path $PSScriptRoot 'devassist.iss')
     if ($LASTEXITCODE -ne 0) { throw 'ISCC failed.' }
 } else {
     $missing += 'setup.exe skipped: Inno Setup is not installed. Get it with: winget install JRSoftware.InnoSetup'
 }
 
-# ---- the plain program
-# For people who want no installer, and what self-update downloads. The name
-# must end in -x64.exe: crates/devassist-core/src/update.rs looks for that.
+# ---- the plain programs
+# For people who want no installer, and what self-update downloads. The names
+# are fixed by crates/devassist-core/src/update.rs and must not change. The
+# terminal app's ends in -x64.exe. The window's must not: a terminal app of
+# 0.7.0 or older takes the first file whose name ends so.
 Copy-Item $exe (Join-Path $out "devassist-$version-x64.exe") -Force
+Copy-Item $gui (Join-Path $out "devassist-gui-$version-win64.exe") -Force
 
 # ---- checksums
 # One "<sha256>  <name>" line per file, with LF endings, as sha256sum writes

@@ -1,22 +1,36 @@
-; Setup wizard for devassist. Built with Inno Setup 6.3 or newer:
+; Setup wizard for DevAssist: the window (devassist-gui.exe) and the terminal
+; app (devassist.exe). Built with Inno Setup 6.3 or newer:
 ;
-;   ISCC /DAppVersion=0.2.0 /DExePath=..\target\release\devassist.exe installer\devassist.iss
+;   ISCC /DAppVersion=0.8.0 /DExePath=..\target\release\devassist.exe
+;        /DGuiPath=..\target\release\devassist-gui.exe /DIconPath=devassist.ico
+;        installer\devassist.iss
 ;
 ; installer\build.ps1 does this with the version from Cargo.toml.
 ;
 ; The wizard asks whether to install for this user only (no administrator
-; rights needed) or for everyone. It adds a Start menu entry, optionally a
-; desktop icon, and optionally puts the folder on PATH.
+; rights needed) or for everyone. It adds two Start menu entries ("DevAssist"
+; opens the window, "DevAssist Terminal" the terminal app), optionally a
+; desktop icon for the window, and optionally puts the folder on PATH, so
+; `devassist` in a terminal is the terminal app.
 ; The AppId must never change: it is how an update finds the old install.
+; Over 0.7.0 (terminal app only) the old "DevAssist" entry is written again
+; and then opens the window.
 
 #define AppName "DevAssist"
 #define AppExe "devassist.exe"
+#define GuiExe "devassist-gui.exe"
 #define Publisher "DevAssist"
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef ExePath
   #define ExePath "..\target\release\devassist.exe"
+#endif
+#ifndef GuiPath
+  #define GuiPath "..\target\release\devassist-gui.exe"
+#endif
+#ifndef IconPath
+  #define IconPath "devassist.ico"
 #endif
 
 [Setup]
@@ -37,8 +51,15 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ChangesEnvironment=yes
+SetupIconFile={#IconPath}
 UninstallDisplayName={#AppName}
-UninstallDisplayIcon={app}\{#AppExe}
+; The icon in Programs and Features: the window carries DevAssist's icon.
+UninstallDisplayIcon={app}\{#GuiExe}
+; A running window or terminal app holds its file. The wizard offers to close
+; both before it copies anything, so it never stops with one file old and one
+; new. It does not start them again: "Start DevAssist" below does that.
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -48,14 +69,22 @@ Name: "addtopath"; Description: "Add to PATH, so devassist works in any terminal
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
+Source: "{#GuiPath}"; DestDir: "{app}"; DestName: "{#GuiExe}"; Flags: ignoreversion
 Source: "{#ExePath}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Comment: "Manage local GitHub repositories"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#GuiExe}"; Comment: "Manage local GitHub repositories"
+Name: "{autoprograms}\{#AppName} Terminal"; Filename: "{app}\{#AppExe}"; Comment: "Manage local GitHub repositories in the terminal"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#GuiExe}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#GuiExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; Self-update leaves the replaced program beside the new one as .old,
+; .old1 ... .old9 while it still runs. They go with the uninstall, or the
+; folder would stay.
+Type: files; Name: "{app}\*.old*"
 
 [Code]
 // PATH lives in the machine environment for an install for everyone, and
