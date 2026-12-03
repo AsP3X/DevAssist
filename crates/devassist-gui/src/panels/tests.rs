@@ -5,7 +5,7 @@ use super::*;
 use crate::app::tests::Running;
 use crate::demo;
 use crate::shell::{self, Foot, Page};
-use crate::theme::{MIN_WINDOW, SETTINGS_CATEGORIES, SETTINGS_SIZE, WINDOW};
+use crate::theme::{MIN_WINDOW, SETTINGS_CATEGORIES, SETTINGS_SIZE, STATUS_HEIGHT, WINDOW};
 
 /// The window of `size`.
 fn window_of(size: [f32; 2]) -> Rect {
@@ -70,6 +70,102 @@ fn the_pane_lies_under_the_top_row_and_its_window_buttons() {
         assert!(pane.top() >= INSET + BAR_HEIGHT + INSET, "{what}: the pane is higher than the top row and the inset");
         assert!(pane.bottom() <= window.bottom() - DIALOG_MARGIN && pane.is_positive(), "{what}: the pane leaves the room under the top row");
     }
+}
+
+#[test]
+fn settings_never_lies_over_the_status_bar() {
+    for size in [MIN_WINDOW, [960.0, 640.0], [1280.0, 720.0], WINDOW] {
+        let window = window_of(size);
+        assert!(places(window).pane.bottom() <= window.bottom() - STATUS_HEIGHT, "{size:?}");
+    }
+}
+
+#[test]
+fn settings_keeps_the_drawings_size_where_the_window_has_room_above_the_status_bar() {
+    assert_eq!(places(window_of([1280.0, 720.0])).pane.size(), vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1]));
+    // And its place: where a dialog of the drawing's size stands, as before.
+    for size in [[1280.0, 720.0], WINDOW] {
+        let window = window_of(size);
+        assert_eq!(places(window).pane, crate::overlay::dialog_rect(window, vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1])), "{size:?}");
+    }
+}
+
+/// Whether `control`, where it stands unscrolled, lies across inside `seen` (the detail under its header's line, what
+/// is drawn of it), and some scroll from 0 to `most` brings it wholly into `seen`'s height.
+fn reachable(control: Rect, seen: Rect, most: f32) -> bool {
+    let across = control.left() >= seen.left() - 1e-3 && control.right() <= seen.right() + 1e-3;
+    // The least scroll that shows its bottom, and the most that still shows its top.
+    let least = (control.bottom() - seen.bottom()).max(0.0);
+    let latest = (control.top() - seen.top()).min(most);
+    across && least <= latest + 1e-3
+}
+
+/// `window` made the lowest window, a frame later, its detail not scrolled.
+fn lowest(window: &mut Running) {
+    window.size = vec2(MIN_WINDOW[0], MIN_WINDOW[1]);
+    window.frame(0.1, Vec::new());
+    assert_eq!(window.pages.panels.scroll(), 0.0, "the detail is scrolled");
+}
+
+#[test]
+fn every_row_of_every_category_can_be_reached_in_the_lowest_window() {
+    let window = window_of(MIN_WINDOW);
+    let at = places(window);
+    let content = at.content;
+    // The categories, and "Open the settings file" at their foot, in the pane above the status bar.
+    for (index, row) in at.rows.iter().chain([&at.file]).enumerate() {
+        assert!(at.categories.contains_rect(*row) && row.bottom() <= window.bottom() - STATUS_HEIGHT, "row {index} of the categories is cut off");
+    }
+    assert!(at.file.top() >= at.rows[3].bottom(), "the file's row is not under the categories");
+    // What is drawn of the detail: under the header's line (Settings' own `view`).
+    let seen = Rect::from_min_max(pos2(at.detail.left(), at.detail.top() + crate::theme::HAIRLINE), at.detail.max);
+    assert!(seen.bottom() <= window.bottom() - STATUS_HEIGHT, "the detail lies over the status bar");
+    // How far the detail scrolls: what does not fit of the content (each category's `steer`).
+    let check = |what: &str, controls: &[Rect], height: f32| {
+        let most = (height - content.height()).max(0.0);
+        for (index, control) in controls.iter().enumerate() {
+            assert!(reachable(*control, seen, most), "{what}: control {index} at {control:?} cannot be reached in {seen:?}, scrolling {most}");
+        }
+    };
+
+    // Appearance: its tiles and its two switches.
+    let appearance = appearance::places(content, 0.0);
+    let mut controls: Vec<Rect> = appearance.themes.iter().chain(&appearance.backdrops).map(appearance::Tile::whole).collect();
+    controls.extend([appearance.time_switch, appearance.blur_switch]);
+    check("Appearance", &controls, appearance.height);
+
+    // GitHub: the chips and "+" of both lists, the choice and the switch.
+    let mut github = window_on(Category::GitHub);
+    lowest(&mut github);
+    let at = github_places(&github);
+    let mut controls: Vec<Rect> = at.accounts.chips.iter().chain(&at.pinned.chips).copied().collect();
+    controls.extend([at.accounts.add, at.pinned.add, at.choice, at.switch]);
+    check("GitHub", &controls, at.height);
+
+    // Updating: its field.
+    let mut updating = window_on(Category::Updating);
+    lowest(&mut updating);
+    let at = updating_places(&updating);
+    check("Updating", &[at.line.control], at.height);
+
+    // DevAssist, in every state of its card: the card's buttons, the switch, the field and "Open the settings file".
+    for (index, state) in every_state().into_iter().enumerate() {
+        let what = format!("DevAssist, the card's state {index}");
+        let mut devassist = devassist_window(state);
+        lowest(&mut devassist);
+        let at = devassist_places(&devassist);
+        let mut controls: Vec<Rect> = at.card.buttons.iter().map(|(rect, ..)| *rect).collect();
+        controls.extend([at.switch, at.field, at.open]);
+        check(&what, &controls, at.height);
+    }
+
+    // The broken file's mistake: its two buttons, under its words, with nothing to scroll.
+    let mut broken = Running::new(false, true, Session::Broken(demo::BROKEN_SETTINGS.to_owned()));
+    broken.pages.panels.ask(Panel::Settings(Category::Appearance));
+    broken.frame(0.0, Vec::new());
+    lowest(&mut broken);
+    let (open, read) = super::settings::broken_buttons(&broken_plan(&broken)).expect("the mistake's buttons");
+    check("The broken file", &[open, read], 0.0);
 }
 
 #[test]
