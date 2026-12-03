@@ -7,8 +7,12 @@
   the tests.
 
 Everything else comes from crates.io, apart from the window's forks (below).
-One crate (`ring`, for TLS) compiles C code, which uses the C compiler the
-Rust toolchain already requires: the MSVC build tools on Windows.
+On Windows, the MSVC build tools the Rust toolchain needs must include a
+Windows SDK (their installer picks one by default). `ring` (for TLS) compiles
+C code with them. The build scripts put the icon into each `.exe` with the
+SDK's resource compiler `rc.exe`. The build finds it through the registry, or
+you can name it in `RC_PATH`. If it cannot be run, the build stops and says
+so.
 
 ## Build and run
 
@@ -376,10 +380,27 @@ a program. It exits with 0 when all is well. Otherwise it prints one
 - the two plain programs are byte for byte the files in `target\release`;
 - the MSI installs both programs, its shortcut "DevAssist" opens the window
   and "DevAssist Terminal" the terminal app, its `UpgradeCode` and version
-  are right, and it has the one PATH entry;
+  are right, and its `Environment` table has exactly one row: the install
+  folder added to the end of the system PATH (`=-*PATH` =
+  `[~];[INSTALLFOLDER]`), taken off again on uninstall;
+- the MSI's `RemoveFile` table deletes exactly self-update's leftovers (below)
+  from the install folder on uninstall, and nothing else;
 - `devassist.iss` has the fixed `AppId`, both programs, the same two Start
-  menu entries, `CloseApplications=yes`, the clean-up of `*.old*` files on
-  uninstall, and the icon.
+  menu entries, `CloseApplications=yes`, an `[UninstallDelete]` for exactly
+  self-update's leftovers in `{app}` and nothing else, and the icon.
+
+Self-update's leftovers are six name patterns:
+
+- `devassist.exe.old*` and `devassist-gui.exe.old*`: a replaced program
+  (`.old` to `.old9`) that was still running;
+- `devassist.exe.*.new` and `devassist-gui.exe.*.new`: an unfinished download
+  (`<exe>.<pid>.new`);
+- `devassist.exe.new` and `devassist-gui.exe.new`: the same from older
+  versions.
+
+They go with the uninstall, or the install folder would stay behind. Nothing
+wider is deleted, because the wizard lets the user pick a folder that may
+hold other files.
 
 ```
 powershell -ExecutionPolicy Bypass -File installer\check.ps1
@@ -424,9 +445,25 @@ inside `devassist-gui.exe`.
 
 Each program carries the icon inside its `.exe`. A build script puts it
 there: `build.rs` in the root package and in `crates/devassist-gui`. It uses
-the build dependency `winresource` (`=0.1.34`, under
-`[target.'cfg(windows)'.build-dependencies]`, so only Windows builds use it).
-The window also shows the 256 pixel picture in its title bar.
+the build dependency `winresource` (`=0.1.34`, without its default features,
+under `[target.'cfg(windows)'.build-dependencies]`). Only a build on Windows
+for Windows runs it. A build for another system, or a Windows `.exe` built on
+another system, has no icon in the file.
+
+The build script also writes the names Windows shows in the Task Manager and
+in the file's Properties:
+
+| | ProductName | FileDescription |
+|---|---|---|
+| `devassist-gui.exe` (the window) | DevAssist | DevAssist |
+| `devassist.exe` (the terminal app) | DevAssist | DevAssist Terminal |
+
+The file version is the version in `Cargo.toml`. The script runs the Windows
+SDK's `rc.exe`. If that fails, the build fails.
+
+The window also shows the 256 pixel picture
+(`installer/icon/devassist-256.png`, built into the program) in its title bar,
+on its taskbar button and in Alt+Tab. Windows scales it down there.
 
 ## Project layout
 
@@ -524,7 +561,7 @@ and a waiting task; a live session ignores them.
 | `src/launch.rs` | The command line, the look the window opens in, and whether things move |
 | `src/theme.rs` | Every colour, radius, size and duration. The pages' sizes are the design's numbers, as `HOME_*`, `QUEUE_*` and `LAST_*`. Two colours are for the shown task's row of a run in the dark theme only, on the selection's fill: `DANGER_SELECTED_DARK` ("failed", so it holds its contrast) and `PROGRESS_SELECTED_DARK` (a finished task's bar) |
 | `src/motion.rs` | How things move: the one switch and the movements that read it |
-| `src/assets.rs` | The built-in fonts, icon font and backdrops |
+| `src/assets.rs` | The built-in fonts, icon font and backdrops, and the window's icon (`window_icon`, from `installer/icon/devassist-256.png`) |
 | `src/baker.rs` | Makes the glass panes as pictures and keeps them |
 | `src/shell.rs` | The frame: sidebar (with the settings' title in its top row, and Go to a tool, Settings and Help at its foot), panel and status bar (with the news of a newer version at its right end). `shell::layout` is the one place that gives every rectangle. While a screen of a page is open (the forks), the sidebar button's place holds the round button back, and `shell::draw` says when it was pressed. Also what the newer pages share: `Command` (what a page's presses ask, done by `app::apply`), `run_asked` (`l` and a click on the status bar), `frosted_panel`, the Queue's badge, and `Page::key` (the names `--page` takes) |
 | `src/home_screen.rs` | Home: the welcome, the two tool cards, "Running now", and the "Go to a tool" field in its top row |

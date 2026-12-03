@@ -119,9 +119,20 @@ the five files with `installer\build.ps1`, check them with
 - Run `devassist-<version>-setup.exe` "just for me" over an installed 0.7.0.
   Then check: "DevAssist" in the Start menu opens the window, and "DevAssist
   Terminal" opens the terminal app. The icon shows. `devassist` in a new
-  terminal starts the terminal app. An uninstall leaves no folder behind.
-- Start both programs, then run the wizard. It should offer to close them
-  before it copies anything.
+  terminal starts the terminal app.
+- Put a few of self-update's leftovers in the install folder (for example
+  `devassist.exe.old`, `devassist-gui.exe.old1`, `devassist.exe.1234.new`),
+  then uninstall. The leftovers are gone, and so is the install folder.
+- Start both programs, the terminal app in its full-screen mode, then run the
+  wizard. It should close them, or ask you to, before it copies anything.
+- Look at the icon in the window's title bar, on its taskbar button and in
+  Alt+Tab. The window gives Windows the 256 pixel picture, and Windows scales
+  it down. Check that it still reads well at those small sizes.
+- Task Manager and the file's Properties show "DevAssist" for the window and
+  "DevAssist Terminal" for the terminal app.
+- The first CI run after the icon was added shows that the runner has the
+  Windows SDK's `rc.exe`. If it is missing there, the build stops and says
+  so.
 - Run the MSI on a machine or account where an install for all users is
   wanted. An update there should say that it needs the installer and name
   the release page.

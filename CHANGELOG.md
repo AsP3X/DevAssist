@@ -135,6 +135,9 @@ What changed in each version of DevAssist. The format follows
   window on its own, as `devassist-gui-<version>-win64.exe`.
 - **DevAssist has its own icon.** The installers, both programs and the
   window's title bar show it.
+- Task Manager and a file's Properties name the programs "DevAssist" (the
+  window) and "DevAssist Terminal" (the terminal app), not just their file
+  names.
 
 ### Changed
 
