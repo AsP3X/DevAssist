@@ -136,8 +136,8 @@ fn rows(count: usize) -> f32 {
 pub fn places(window: Rect) -> Places {
     // Under the top row, whose window buttons and drag area stay pressable above an overlay: its top at least the
     // row's bottom and the inset under it, cut at the bottom to the room a dialog keeps there and to the inset above
-    // the panel's bottom. The panel's bottom does not depend on the sidebar or the toolbar. Where the window has room
-    // for the drawing's size there, neither cut moves it.
+    // the panel's bottom. In any window the app allows, the panel's bottom does not depend on the sidebar or the
+    // toolbar. Where the window has room for the drawing's size there, neither cut moves it.
     let centred = overlay::dialog_rect(window, Vec2::from(SETTINGS_SIZE));
     let top = centred.top().max(window.top() + INSET + BAR_HEIGHT + INSET);
     let panel_bottom = window.top() + crate::shell::layout(window.size(), true, false).panel.bottom();

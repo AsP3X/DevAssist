@@ -100,6 +100,22 @@ fn settings_never_lies_over_the_status_bar() {
 }
 
 #[test]
+fn settings_moves_with_a_window_that_does_not_start_at_the_top_left() {
+    // In the lowest window both cuts move the pane: the top row's inset and the panel's bottom. A window moved down
+    // and right puts every part of Settings in the same place relative to it.
+    let shift = vec2(20.0, 30.0);
+    let at_zero = places(window_of(MIN_WINDOW));
+    let moved = places(window_of(MIN_WINDOW).translate(shift));
+    let parts = |at: &Places| [at.pane, at.header, at.title, at.close, at.categories, at.file, at.detail, at.content];
+    for (index, (zero, moved)) in parts(&at_zero).into_iter().zip(parts(&moved)).enumerate() {
+        assert_eq!(moved, zero.translate(shift), "part {index} does not move with the window");
+    }
+    for (index, (zero, moved)) in at_zero.rows.into_iter().zip(moved.rows).enumerate() {
+        assert_eq!(moved, zero.translate(shift), "category row {index} does not move with the window");
+    }
+}
+
+#[test]
 fn settings_keeps_the_drawings_size_where_the_window_has_room_above_the_status_bar() {
     assert_eq!(places(window_of([1280.0, 720.0])).pane.size(), vec2(SETTINGS_SIZE[0], SETTINGS_SIZE[1]));
     // And its place: where a dialog of the drawing's size stands, as before.
