@@ -1464,6 +1464,78 @@ fn a_double_click_on_the_last_chips_x_removes_one_chip() {
 }
 
 #[test]
+fn two_different_chips_x_clicked_fast_remove_both() {
+    let mut window = window_on(Category::GitHub);
+    // The first chip's "x", then at once the other's: the line ends at the right, so the other chip stays where it was,
+    // far from the first click. Two presses in two places, not a double click.
+    let first = crate::widgets::chip_remove(github_places(&window).accounts.chips[0]).center();
+    window.click(first, 0.6);
+    assert_eq!(owners(&window).len(), 1, "the first click removed no chip");
+    let other = crate::widgets::chip_remove(github_places(&window).accounts.chips[0]).center();
+    assert!(other.distance(first) > 20.0, "the other chip slid under the first click");
+    window.click(other, 0.02);
+    window.frame(0.5, Vec::new());
+    assert_eq!(owners(&window), Vec::<String>::new(), "a fast click on another chip's x was refused");
+}
+
+#[test]
+fn a_fresh_esc_puts_away_a_field_that_kept_its_text_without_the_keyboard_and_saves_nothing() {
+    // Each field with a half-typed value, then the window loses its focus and gets it back: the field keeps its text
+    // but not the keyboard. A fresh Esc then puts the field away (the old value back) and saves nothing; Settings stays
+    // open. The next Esc closes Settings, and still nothing is saved.
+    let come_back = |window: &mut Running| {
+        go_away(window, Away::Unfocused);
+        window.frame(0.01, vec![Event::WindowFocused(true)]);
+        window.frame(0.01, Vec::new());
+    };
+    // GitHub's accounts.
+    let mut window = window_on(Category::GitHub);
+    let before = (owners(&window), stamp(&window));
+    open_field(&mut window, List::Accounts);
+    type_text(&mut window, "art");
+    come_back(&mut window);
+    assert!(window.pages.panels.github.accounts.open && focused(&window) != Some(gh::field_id(List::Accounts)));
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(!window.pages.panels.github.accounts.open, "Esc did not put the accounts' field away");
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::GitHub)), "Esc closed Settings instead");
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none(), "the next Esc did not close Settings");
+    assert_eq!((owners(&window), stamp(&window)), before, "the half-typed account was saved");
+    // Updating's minutes.
+    let mut window = window_on(Category::Updating);
+    let before = stamp(&window);
+    into_interval(&mut window);
+    type_text(&mut window, "1");
+    come_back(&mut window);
+    assert!(window.pages.panels.updating.editing && focused(&window) != Some(updating::field_id()));
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert_eq!(window.pages.panels.updating.text, DEFAULT_WATCH_INTERVAL.to_string(), "Esc did not put the old value back");
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::Updating)), "Esc closed Settings instead");
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none(), "the next Esc did not close Settings");
+    assert_eq!((window.session.repos().unwrap().watch_interval, stamp(&window)), (DEFAULT_WATCH_INTERVAL, before), "the minutes were saved");
+    // DevAssist's title.
+    let mut window = window_on(Category::DevAssist);
+    let (title, before) = (window.session.repos().unwrap().title.clone(), stamp(&window));
+    into_title(&mut window);
+    type_text(&mut window, "Mine");
+    come_back(&mut window);
+    assert!(window.pages.panels.title_draft().editing && focused(&window) != Some(devassist::field_id()));
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(!window.pages.panels.title_draft().editing, "Esc did not put the old title back");
+    assert_eq!(window.pages.panels.open(), Some(Panel::Settings(Category::DevAssist)), "Esc closed Settings instead");
+    press(&mut window, Key::Escape, None);
+    window.frame(0.01, Vec::new());
+    assert!(window.pages.panels.open().is_none(), "the next Esc did not close Settings");
+    assert_eq!((window.session.repos().unwrap().title.clone(), stamp(&window)), (title, before), "the half-typed title was saved");
+}
+
+#[test]
 fn enter_and_tab_in_one_frame_add_once_and_press_nothing_else() {
     let mut window = window_on(Category::GitHub);
     open_field(&mut window, List::Accounts);

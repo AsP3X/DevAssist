@@ -1151,6 +1151,36 @@ mod tests {
     }
 
     #[test]
+    fn the_refused_sign_in_line_holds_no_token() {
+        // A token that looks real, refused by GitHub for each place it can come
+        // from: the headline and the line name the place and GitHub's reason,
+        // never the token itself.
+        let token = "ghp_0123456789abcdefSECRETtokenABCDEFGHIJ";
+        for source in [
+            TokenSource::GhToken,
+            TokenSource::GithubToken,
+            TokenSource::Cli,
+        ] {
+            let refused = who_is_signed_in(Some((token.to_string(), source)), |given| {
+                assert_eq!(given, token, "GitHub was not asked with the token");
+                Err("GitHub HTTP 401: Bad credentials".into())
+            });
+            let words = refused.words();
+            for said in [&words.headline, &words.line] {
+                assert!(
+                    !said.contains(token),
+                    "{source:?}: the token is shown: {said}"
+                );
+                assert!(
+                    !said.contains("SECRET"),
+                    "{source:?}: part of the token is shown: {said}"
+                );
+            }
+            assert!(matches!(refused, SignedIn::Failed { .. }), "{source:?}");
+        }
+    }
+
+    #[test]
     fn the_sign_in_panel_says_who_and_through_what() {
         let signed = SignedIn::As {
             login: "AsP3X".into(),

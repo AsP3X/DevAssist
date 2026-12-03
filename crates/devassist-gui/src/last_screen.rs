@@ -157,7 +157,7 @@ fn kept(ctx: &Context, run: u64) -> Kept {
 }
 
 /// How long until the time of `job` is next said otherwise: the rest of its second ([`LAST_CLOCK_STEP`]).
-fn next_second(job: &Job) -> Duration {
+pub(crate) fn next_second(job: &Job) -> Duration {
     LAST_CLOCK_STEP.saturating_sub(Duration::from_nanos(u64::from(job.elapsed().subsec_nanos())))
 }
 

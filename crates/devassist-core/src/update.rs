@@ -684,6 +684,11 @@ fn swap_aside(fresh: &Path, exe: &Path, running: bool, rename: Rename) -> Result
             format!("could not move {} aside: {err}", file_name(exe))
         }
     };
+    // No file to move: an old copy beside it may be the only program left, so
+    // nothing is removed.
+    if fs::symlink_metadata(exe).is_err() {
+        return Err(aside_failed(&"the file is not there"));
+    }
     let aside = free_aside(exe).ok_or_else(|| aside_failed(&"every name beside it is taken"))?;
     rename(exe, &aside).map_err(|err| aside_failed(&err))?;
     if let Err(err) = rename(fresh, exe) {
@@ -1554,6 +1559,50 @@ mod tests {
         // The program now lies only under its old name, as the sentence says.
         assert!(!exe.exists());
         assert_eq!(fs::read_to_string(&aside).unwrap(), "old terminal");
+    }
+
+    #[test]
+    fn a_program_file_that_is_not_there_leaves_an_old_copy_beside_it_alone() {
+        let folder = both_programs();
+        let exe = folder.program(Program::Terminal);
+        let fresh = fresh_for(&exe);
+        fs::write(&fresh, "new terminal").unwrap();
+        // The program's file is gone; an old copy beside it is all that is
+        // left of the program.
+        let aside = sibling(&exe, "old");
+        fs::rename(&exe, &aside).unwrap();
+        let mut rename = |from: &Path, to: &Path| fs::rename(from, to);
+        let err = swap_aside(&fresh, &exe, false, &mut rename).unwrap_err();
+        let name = Program::Terminal.file_name();
+        assert_eq!(
+            err,
+            format!("could not move {name} aside: the file is not there")
+        );
+        assert_eq!(
+            fs::read_to_string(&aside).unwrap(),
+            "old terminal",
+            "the old copy was removed"
+        );
+        assert!(
+            !exe.exists() && fresh.exists(),
+            "something was put in place"
+        );
+    }
+
+    #[test]
+    fn the_running_program_that_cannot_be_moved_aside_is_said_in_its_own_words() {
+        let folder = both_programs();
+        let exe = folder.program(Program::Terminal);
+        let fresh = fresh_for(&exe);
+        fs::write(&fresh, "new terminal").unwrap();
+        let mut rename = failing(vec![(exe.clone(), sibling(&exe, "old"))]);
+        let err = swap_aside(&fresh, &exe, true, &mut rename).unwrap_err();
+        assert_eq!(err, "could not move the running program aside: made up");
+        assert_eq!(
+            fs::read_to_string(&exe).unwrap(),
+            "old terminal",
+            "the running program moved"
+        );
     }
 
     #[test]

@@ -193,7 +193,10 @@ pub(super) fn steer(ui: &Ui, content: Rect, view_rect: Rect, view: &View, state:
     }
     let has = ui.memory(|memory| memory.has_focus(field_id()));
     let mut asked = None;
-    if has && rows::take_key(ui, Key::Escape) {
+    // Esc also while the field holds a title not saved without the keyboard (kept when the window lost its focus):
+    // taken before Settings sees it, it puts the old title back and does not close Settings.
+    let open = draft.editing || draft.error.is_some();
+    if (has || open) && rows::take_key(ui, Key::Escape) {
         draft.put_back(&view.title);
         widgets::put_cursor_at_end(ui.ctx(), field_id(), &draft.text);
         ui.memory_mut(|memory| memory.surrender_focus(field_id()));

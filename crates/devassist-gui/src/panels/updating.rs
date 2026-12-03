@@ -90,7 +90,8 @@ pub fn places(painter: &Painter, content: Rect, scroll: f32, draft: &Draft) -> P
 }
 
 /// Before Updating is drawn, after the controls' Tab walk: the field follows the core while nothing is typed in it;
-/// Enter asks to save what is typed and Esc puts the old value back (both taken before the field sees them); a field
+/// Enter asks to save what is typed and Esc puts the old value back (both taken before the field sees them; Esc also
+/// while a value typed and not saved waits in the field without the keyboard); a field
 /// that lost the keyboard asks to save as Enter does. Then the wheel over `view_rect` (the detail's room) and the field
 /// given the keyboard out of view move `scroll`, kept within what does not fit of `content`. Gives the places at the
 /// new scroll, and what the field asked for.
@@ -103,7 +104,10 @@ pub(super) fn steer(ui: &Ui, content: Rect, view_rect: Rect, view: View, draft: 
     }
     let has = ui.memory(|memory| memory.has_focus(field_id()));
     let mut asked = None;
-    if has && rows::take_key(ui, Key::Escape) {
+    // Esc also while the field holds a value not saved without the keyboard (kept when the window lost its focus):
+    // taken before Settings sees it, it puts the old value back and does not close Settings.
+    let open = draft.editing || draft.error.is_some();
+    if (has || open) && rows::take_key(ui, Key::Escape) {
         draft.put_back(view);
         widgets::put_cursor_at_end(ui.ctx(), field_id(), &draft.text);
         ui.memory_mut(|memory| memory.surrender_focus(field_id()));
@@ -152,21 +156,17 @@ pub(super) fn apply(Asked(text): Asked, repos: &mut Repos, draft: &mut Draft) {
     }
 }
 
-/// What the field holds when Updating is no longer shown (Settings closed, another category, a dialog of the core's
-/// took the overlay) or the window lost its focus: saved when it is right, dropped when it is not; the field then
-/// follows the core again. A right one the core could not write is said on the status line, in the core's words.
-pub(super) fn settle(draft: &mut Draft, repos: &mut Repos) {
-    settled(draft, repos);
-}
-
 /// The window lost its focus: the field keeps its text and its mistake and saves nothing; it only gives up the
 /// keyboard (the caller takes it), and its losing it is not taken for moving on.
 pub(super) fn window_left(draft: &mut Draft) {
     draft.had_focus = false;
 }
 
-/// [`settle`]'s work.
-fn settled(draft: &mut Draft, repos: &mut Repos) {
+/// What the field holds when Updating is no longer shown (Settings closed, another category, a dialog of the core's
+/// took the overlay): saved when it is right, dropped when it is not; the field then follows the core again. A right
+/// one the core could not write is said on the status line, in the core's words. (When the window loses its focus,
+/// nothing is settled: [`window_left`].)
+pub(super) fn settle(draft: &mut Draft, repos: &mut Repos) {
     if draft.editing
         && config::parse_watch_interval(&draft.text).is_ok()
         && let Err(error) = repos.set_watch_interval_text(&draft.text)

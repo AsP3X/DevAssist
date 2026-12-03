@@ -1641,6 +1641,25 @@ pub(crate) mod tests {
         assert!(window.layout().actions.contains_rect(*clip), "the main button is cut to {clip:?}");
     }
 
+    /// Draws one more frame of `window`, on the Last update page with a run under way, and checks that it asks for its
+    /// next frame only when the run's clock reaches its next second: never at once, and at most a second later. The
+    /// run's clock runs in real time, so the wait must lie between what is left of the second just before the frame and
+    /// just after it (as Home's clock is checked), whichever second the frame falls in.
+    fn assert_waits_for_the_runs_next_second(window: &mut Running) {
+        let rest = |window: &Running| last_screen::next_second(window.session.repos().unwrap().job.as_ref().unwrap());
+        let before = rest(window);
+        window.frame(0.5, Vec::new());
+        let after = rest(window);
+        let kept = if after <= before {
+            after <= window.delay && window.delay <= before
+        } else {
+            // A second ended during the frame.
+            window.delay <= before || window.delay >= after
+        };
+        assert!(!window.repaint && kept, "the Last update page asks for a frame in {:?}, its clock in {after:?} to {before:?}", window.delay);
+        assert!(window.delay <= std::time::Duration::from_secs(1), "the clock is not kept: {:?}", window.delay);
+    }
+
     /// The window's own overlays, as `--show` opens them (Settings over the demo, and over a broken settings file), at
     /// rest: each asks for no frame.
     fn panel_shows_at_rest() {
@@ -1749,11 +1768,10 @@ pub(crate) mod tests {
         demo::show(&mut repos, demo::PROGRESS_HIDDEN).unwrap();
         let mut window = Running::new(true, true, Session::demo(repos));
         window.pages.page = Page::LastUpdate;
-        for after in [0.0, 0.01, 0.5, 0.5, 0.5] {
+        for after in [0.0, 0.01, 0.5, 0.5] {
             window.frame(after, Vec::new());
         }
-        assert!(!window.repaint && window.delay > theme::SPINNER_FRAME, "the Last update page asks for frames: {:?}", window.delay);
-        assert!(window.delay <= std::time::Duration::from_secs(1), "the clock is not kept: {:?}", window.delay);
+        assert_waits_for_the_runs_next_second(&mut window);
         // The run ends while the page shows it: "Show progress" goes in that frame, and no frame is asked for after.
         assert!(window.ink(last_screen::SHOW_PROGRESS).is_some());
         window.session.repos_mut().unwrap().end_held_job(Ok("Updated 2 repositories.".to_owned()));
@@ -2582,6 +2600,9 @@ pub(crate) mod tests {
 
     #[test]
     fn the_last_update_shows_the_runs_tasks_and_the_picked_tasks_output() {
+        // How long the run's frames take is read around them: the time drawn is what the run's clock said in one of
+        // those frames, whichever second it then was.
+        let started = Instant::now();
         let window = last(|repos| demo::show(repos, demo::PROGRESS_HIDDEN).unwrap(), Session::demo);
         let said = |words: &str| window.ink(words).unwrap_or_else(|| panic!("{words} is not drawn: {:?}", window.inks));
         let repos = window.session.repos().unwrap();
@@ -2594,8 +2615,16 @@ pub(crate) mod tests {
         assert!(places.header.contains(title), "{title:?} in {places:?}");
         let (line, line_ink) = said(&job.summary().to_string());
         assert!(line.y > title.y && line_ink == theme::palette(Mode::Light).quiet);
-        let time = devassist_core::task::job::clock(job.elapsed());
-        assert!(window.ink(&time).is_some_and(|(at, _)| places.clock.contains(at)), "no time: {:?}", window.inks);
+        // Any second from now back to when the frames began (and one more, for a second begun in between).
+        let (now, frames) = (job.elapsed(), started.elapsed());
+        let times: Vec<String> = (0..=frames.as_secs() + 1)
+            .map(|back| devassist_core::task::job::clock(now.saturating_sub(std::time::Duration::from_secs(back))))
+            .collect();
+        assert!(
+            times.iter().any(|time| window.ink(time).is_some_and(|(at, _)| places.clock.contains(at))),
+            "none of {times:?} is drawn: {:?}",
+            window.inks
+        );
         assert!(window.ink(last_screen::SHOW_PROGRESS).is_some_and(|(at, _)| places.button.unwrap().contains(at)));
         // The tasks, in the dialog's look: each name and state in its row, in order.
         let (api, _) = said("api");

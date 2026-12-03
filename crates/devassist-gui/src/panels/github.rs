@@ -467,11 +467,13 @@ fn draw_panel(painter: &Painter, panel: &Panel, signed_in: &SignedIn, palette: P
 }
 
 /// Takes Enter and Esc from this frame's input while `list`'s field has the keyboard (before the field sees them): Enter
-/// asks to add what is typed; Esc puts the field away and gives the keyboard to the "+". Then, when the field had the
-/// keyboard and lost it (Tab, a click elsewhere), asks to add what is typed as Enter does.
+/// asks to add what is typed; Esc puts the field away, drops what is typed, and gives the keyboard to the "+". Esc does
+/// so also while the field is open without the keyboard (it kept its text when the window lost its focus): taken
+/// before Settings sees it, it does not close Settings. Then, when the field had the keyboard and lost it (Tab, a click
+/// elsewhere), asks to add what is typed as Enter does.
 fn field_keys(ui: &Ui, list: List, adder: &mut Adder, asked: &mut Vec<Asked>) {
     let has = ui.memory(|memory| memory.has_focus(field_id(list)));
-    if has && rows::take_key(ui, Key::Escape) {
+    if (has || adder.open) && rows::take_key(ui, Key::Escape) {
         adder.put_away();
         ui.memory_mut(|memory| memory.request_focus(add_id(list)));
         return;
@@ -581,8 +583,9 @@ pub(super) fn apply(asked: Asked, repos: &mut Repos, state: &mut State) -> Resul
 }
 
 /// What the fields hold when GitHub is no longer shown (Settings closed, another category, a dialog of the core's took
-/// the overlay) or the window lost its focus: what is right is added, what is not is dropped, and the fields are put
-/// away. A right one the core could not write is said on the status line, in the core's words.
+/// the overlay): what is right is added, what is not is dropped, and the fields are put away. A right one the core
+/// could not write is said on the status line, in the core's words. (When the window loses its focus, nothing is
+/// settled: [`window_left`].)
 pub(super) fn settle(state: &mut State, repos: &mut Repos) {
     for list in [List::Accounts, List::Pinned] {
         let adder = state.adder_mut(list);
