@@ -20,11 +20,19 @@
       devassist-gui.exe; its Shortcut table has "DevAssist" opening the window
       and "DevAssist Terminal" opening the terminal app; its UpgradeCode is
       the fixed one; its ProductVersion is the version; its Environment table
-      has the one PATH entry.
+      has the one PATH entry, removed again on uninstall; its RemoveFile
+      table removes exactly self-update's leftovers (below) from the install
+      folder on uninstall.
     - installer\devassist.iss: the fixed AppId; both programs under [Files];
       [Icons] "DevAssist" opens devassist-gui.exe and "DevAssist Terminal"
-      opens devassist.exe; CloseApplications=yes; an [UninstallDelete] entry
-      for {app}\*.old*; SetupIconFile names devassist.ico.
+      opens devassist.exe; CloseApplications=yes; [UninstallDelete] removes
+      exactly self-update's leftovers (below) from {app}; SetupIconFile
+      names devassist.ico.
+
+  Self-update's leftovers, for each program: <exe>.old* (the replaced
+  program, .old to .old9), <exe>.*.new (an unfinished download,
+  <exe>.<pid>.new) and <exe>.new (the same from older versions). Nothing
+  wider: the wizard lets the user pick a folder that may hold other files.
 
   Self-update looks for these file names (crates/devassist-core/src/update.rs).
   A release that misses one breaks the update of every installed copy.
@@ -62,6 +70,13 @@ $UpgradeCode = '{F21E52B4-5D95-42C8-9E4A-C266FB78B010}'
 $AppId = '{{1DBB2B4D-916B-47F1-821B-22FF796C63A2}'
 $Terminal = 'devassist.exe'
 $Window = 'devassist-gui.exe'
+# What uninstall removes beside the programs. The names come from fresh_for,
+# free_aside and clean_up_beside in crates/devassist-core/src/update.rs.
+$leftovers = foreach ($program in @($Terminal, $Window)) {
+    "$program.old*"
+    "$program.*.new"
+    "$program.new"
+}
 
 $setup = "devassist-$Version-setup.exe"
 $msi = "devassist-$Version-x64.msi"
@@ -232,10 +247,45 @@ if ($present.ContainsKey($msi)) {
             Add-Problem "the MSI's ProductVersion is not $Version"
         }
 
+        # The one row must be  Name "=-*PATH", Value "[~];[INSTALLFOLDER]":
+        #   =  create or set it on install
+        #   -  remove it on uninstall (Permanent="no"; without the "-" the
+        #      folder would stay on PATH after uninstall)
+        #   *  in the system environment, not the user's
+        #   [~];[INSTALLFOLDER]  the folder added at the end of the PATH
         $environment = @(Read-MsiRows $database 'SELECT `Name`, `Value` FROM `Environment`' 2)
-        $paths = @($environment | Where-Object { $_[0] -match '^[=+\-!*]*PATH$' -and $_[1] -match '\[INSTALLFOLDER\]' })
-        if ($environment.Count -ne 1 -or $paths.Count -ne 1) {
-            Add-Problem "the MSI's Environment table does not hold exactly the one PATH entry for [INSTALLFOLDER]"
+        if ($environment.Count -ne 1 -or $environment[0][0] -cne '=-*PATH' -or $environment[0][1] -cne '[~];[INSTALLFOLDER]') {
+            $seen = ($environment | ForEach-Object { "$($_[0]) = $($_[1])" }) -join '; '
+            Add-Problem "the MSI's Environment table is not the one row =-*PATH = [~];[INSTALLFOLDER] (removed on uninstall); it holds: $seen"
+        }
+
+        # RemoveFile: each of self-update's leftovers, in the install folder,
+        # removed on uninstall (InstallMode 2, or 3 for install and
+        # uninstall), and no other row.
+        $removes = @{}
+        # An MSI without any RemoveFile row has no such table at all.
+        $rows = @()
+        try { $rows = @(Read-MsiRows $database 'SELECT `FileName`, `DirProperty`, `InstallMode` FROM `RemoveFile`' 3) } catch { }
+        foreach ($row in $rows) {
+            $removes[(Get-LongName $row[0])] = $row
+        }
+        foreach ($name in $leftovers) {
+            if (-not $removes.ContainsKey($name)) {
+                Add-Problem "the MSI does not remove $name on uninstall (no RemoveFile row)"
+                continue
+            }
+            $row = $removes[$name]
+            if ($row[1] -cne 'INSTALLFOLDER') {
+                Add-Problem "the MSI removes $name from $($row[1]), not from INSTALLFOLDER"
+            }
+            if (@('2', '3') -notcontains $row[2]) {
+                Add-Problem "the MSI's RemoveFile row $name is not done on uninstall (InstallMode $($row[2]))"
+            }
+        }
+        foreach ($name in $removes.Keys) {
+            if (@($leftovers) -cnotcontains $name) {
+                Add-Problem "the MSI removes a file that is not one of self-update's leftovers: $name"
+            }
         }
     } finally {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
@@ -325,10 +375,19 @@ if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) {
         }
     }
 
-    $deletes = @(@($iss['UninstallDelete']) | ForEach-Object { Get-InnoEntry $_ } |
-        Where-Object { $_['Type'] -eq 'files' -and $_['Name'] -eq '{app}\*.old*' })
-    if ($deletes.Count -eq 0) {
-        Add-Problem 'devassist.iss: [UninstallDelete] has no files entry for {app}\*.old*'
+    # [UninstallDelete]: exactly self-update's leftovers in {app}, as files.
+    $deletes = @(@($iss['UninstallDelete']) | ForEach-Object { Get-InnoEntry $_ })
+    $deleted = @($deletes | Where-Object { $_['Type'] -eq 'files' } | ForEach-Object { $_['Name'] })
+    foreach ($name in $leftovers) {
+        if ($deleted -cnotcontains ('{app}\' + $name)) {
+            Add-Problem "devassist.iss: [UninstallDelete] has no files entry for {app}\$name"
+        }
+    }
+    foreach ($entry in $deletes) {
+        $name = $entry['Name']
+        if ($entry['Type'] -ne 'files' -or @($leftovers | ForEach-Object { '{app}\' + $_ }) -cnotcontains $name) {
+            Add-Problem "devassist.iss: [UninstallDelete] removes something that is not one of self-update's leftovers: $($entry['Type']) $name"
+        }
     }
 }
 

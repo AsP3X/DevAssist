@@ -58,10 +58,17 @@
               System="yes"
               Permanent="no" />
           <!-- Self-update leaves the replaced program beside the new one as
-               .old, .old1 ... .old9 while it still runs. They go with the
-               uninstall, or the folder would stay. -->
+               .old, .old1 ... .old9 while it still runs, and an interrupted
+               download as .<pid>.new (older versions: .new). See fresh_for
+               and clean_up_beside in crates/devassist-core/src/update.rs.
+               They go with the uninstall, or the folder would stay. Only
+               DevAssist's own names: the folder may hold other files. -->
           <RemoveFile Id="OldTerminalApp" Name="devassist.exe.old*" On="uninstall" />
           <RemoveFile Id="OldWindow" Name="devassist-gui.exe.old*" On="uninstall" />
+          <RemoveFile Id="NewTerminalApp" Name="devassist.exe.*.new" On="uninstall" />
+          <RemoveFile Id="NewWindow" Name="devassist-gui.exe.*.new" On="uninstall" />
+          <RemoveFile Id="BareNewTerminalApp" Name="devassist.exe.new" On="uninstall" />
+          <RemoveFile Id="BareNewWindow" Name="devassist-gui.exe.new" On="uninstall" />
         </Component>
         <Component Id="WindowExecutable" Guid="*">
           <File Id="GuiExe" Name="devassist-gui.exe" Source="$(var.GuiPath)" KeyPath="yes" />

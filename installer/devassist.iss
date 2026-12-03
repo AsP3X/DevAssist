@@ -82,9 +82,17 @@ Filename: "{app}\{#GuiExe}"; Description: "Start {#AppName}"; Flags: nowait post
 
 [UninstallDelete]
 ; Self-update leaves the replaced program beside the new one as .old,
-; .old1 ... .old9 while it still runs. They go with the uninstall, or the
-; folder would stay.
-Type: files; Name: "{app}\*.old*"
+; .old1 ... .old9 while it still runs, and an interrupted download as
+; .<pid>.new (older versions: .new). See fresh_for and clean_up_beside in
+; crates/devassist-core/src/update.rs. They go with the uninstall, or the
+; folder would stay. Only DevAssist's own names: the user picks the folder,
+; and it may hold other files.
+Type: files; Name: "{app}\devassist.exe.old*"
+Type: files; Name: "{app}\devassist-gui.exe.old*"
+Type: files; Name: "{app}\devassist.exe.*.new"
+Type: files; Name: "{app}\devassist-gui.exe.*.new"
+Type: files; Name: "{app}\devassist.exe.new"
+Type: files; Name: "{app}\devassist-gui.exe.new"
 
 [Code]
 // PATH lives in the machine environment for an install for everyone, and
