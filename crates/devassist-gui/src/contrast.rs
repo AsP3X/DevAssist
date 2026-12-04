@@ -3136,6 +3136,15 @@ fn measure_take_of(take: Take, only: fn(&Shot) -> bool) -> Vec<ShotProbes> {
         .collect()
 }
 
+/// `what` as the two modes' drawings are compared: a run's clock (digits with `h`, `m`, `s`, `:` and spaces, such as
+/// "2s" or "1m 05s") as one word, whatever it reads, and every other text as it is.
+fn timeless(what: &str) -> &str {
+    let clock = what.ends_with('s')
+        && what.starts_with(|first: char| first.is_ascii_digit())
+        && what.chars().all(|part| part.is_ascii_digit() || matches!(part, 'h' | 'm' | 's' | ':' | ' '));
+    if clock { "a clock" } else { what }
+}
+
 /// The rows of the takes on one backdrop drawn as one rendering draws it, `light` and `dark` their two modes at the
 /// same sizes in the same order. The places are named in the light mode; the dark mode measures the same texts in
 /// the same order under those names. Places sharing a name give their lowest.
@@ -3148,8 +3157,10 @@ fn rows_of(light: Vec<Taken>, dark: Vec<Taken>) -> Vec<ShotRow> {
             let names = light_names
                 .entry((shot, take.size[0].to_bits()))
                 .or_insert_with(|| probes.iter().map(|probe| (probe.name.clone(), probe.what.clone(), probe.least)).collect());
-            let said: Vec<&str> = probes.iter().map(|probe| probe.what.as_str()).collect();
-            let whats: Vec<&str> = names.iter().map(|(_, what, _)| what.as_str()).collect();
+            // A run's clock reads the real time since the run began, which differs between two draws on a slow
+            // machine ("0s" in the light mode, "2s" in the dark): any clock is the same thing drawn.
+            let said: Vec<&str> = probes.iter().map(|probe| timeless(&probe.what)).collect();
+            let whats: Vec<&str> = names.iter().map(|(_, what, _)| timeless(what)).collect();
             assert_eq!(said, whats, "{shot} {} {:?}: the dark mode drew other things than the light", take.backdrop, take.rendering);
             for (probe, (name, _, least)) in probes.into_iter().zip(names.iter()) {
                 match rows[first..].iter_mut().find(|row| row.row.name == *name && row.row.mode == take.mode) {
